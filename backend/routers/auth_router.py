@@ -496,6 +496,7 @@ async def refresh_access_token(
     db: AsyncSession = Depends(get_db),
 ):
     rotated_key = f"rotated_refresh:{data.refresh_token}"
+    inflight_key = f"refresh_inflight:{data.refresh_token}"
 
     async def _try_rotated_grace() -> dict | None:
         try:
@@ -519,9 +520,31 @@ async def refresh_access_token(
             logger.warning("Redis rotated_refresh read error: %s", exc)
             return None
 
+    async def _wait_for_rotated_grace() -> dict | None:
+        grace = await _try_rotated_grace()
+        if grace:
+            return grace
+        for _ in range(80):
+            try:
+                inflight = bool(_get_redis_client().exists(inflight_key))
+            except Exception:
+                inflight = False
+            if not inflight:
+                break
+            await asyncio.sleep(0.025)
+            grace = await _try_rotated_grace()
+            if grace:
+                return grace
+        return await _try_rotated_grace()
+
+    # Сначала проверяем grace-кэш (повторный или параллельный запрос уже ротированного токена)
+    early_grace = await _try_rotated_grace()
+    if early_grace:
+        return early_grace
+
     token_obj = await validate_refresh_token(db, data.refresh_token)
     if not token_obj:
-        grace = await _try_rotated_grace()
+        grace = await _wait_for_rotated_grace()
         if grace:
             return grace
         raise HTTPException(
@@ -537,11 +560,15 @@ async def refresh_access_token(
             detail="Пользователь деактивирован",
         )
 
-    # Атомарный отзыв: если два запроса гоняются одновременно, второй заберёт grace-ответ
+    try:
+        _get_redis_client().set(inflight_key, "1", ex=5, nx=True)
+    except Exception:
+        pass
+
+    # Атомарный отзыв: победитель создаёт новый refresh и пишет grace-кэш; остальные ждут и получают его
     revoked_now = await revoke_refresh_token(db, data.refresh_token)
     if not revoked_now:
-        await asyncio.sleep(0.05)
-        grace = await _try_rotated_grace()
+        grace = await _wait_for_rotated_grace()
         if grace:
             return grace
         raise HTTPException(
@@ -549,28 +576,34 @@ async def refresh_access_token(
             detail="Refresh-токен недействителен или истёк",
         )
 
-    new_session_id = secrets.token_hex(16)
-    _invalidate_session_cache(user.id)
-    set_active_session(user.id, new_session_id)
-    new_access_token = create_access_token(
-        data={"sub": user.email, "role": user.role.value, "sid": new_session_id},
-        expires_delta=timedelta(minutes=RT_ACCESS_EXPIRE),
-    )
-
-    client_ip = _get_client_ip(request)
-    new_refresh_token = await create_refresh_token(db, user.id, ip=client_ip)
-
-    response_data = {
-        "access_token": new_access_token,
-        "refresh_token": new_refresh_token,
-        "token_type": "bearer",
-    }
     try:
-        r = _get_redis_client()
-        r.setex(rotated_key, 60, json.dumps({**response_data, "_user_id": user.id}))
-    except Exception as exc:
-        logger.warning("Redis rotated_refresh write error: %s", exc)
-    return response_data
+        new_session_id = secrets.token_hex(16)
+        _invalidate_session_cache(user.id)
+        set_active_session(user.id, new_session_id)
+        new_access_token = create_access_token(
+            data={"sub": user.email, "role": user.role.value, "sid": new_session_id},
+            expires_delta=timedelta(minutes=RT_ACCESS_EXPIRE),
+        )
+
+        client_ip = _get_client_ip(request)
+        new_refresh_token = await create_refresh_token(db, user.id, ip=client_ip)
+
+        response_data = {
+            "access_token": new_access_token,
+            "refresh_token": new_refresh_token,
+            "token_type": "bearer",
+        }
+        try:
+            r = _get_redis_client()
+            r.setex(rotated_key, 60, json.dumps({**response_data, "_user_id": user.id}))
+        except Exception as exc:
+            logger.warning("Redis rotated_refresh write error: %s", exc)
+        return response_data
+    finally:
+        try:
+            _get_redis_client().delete(inflight_key)
+        except Exception:
+            pass
 
 @router.post("/logout")
 async def logout(

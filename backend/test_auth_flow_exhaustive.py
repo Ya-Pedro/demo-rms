@@ -91,6 +91,13 @@ class FakeRedis:
         self._guard()
         return self.kv.get(k)
 
+    def set(self, k, val, ex=None, nx=False):
+        self._guard()
+        if nx and k in self.kv:
+            return False
+        self.kv[k] = val
+        return True
+
     def setex(self, k, ttl, val):
         self._guard()
         self.kv[k] = val
@@ -239,11 +246,20 @@ async def run_tests():
         assert r_logout1.status_code == 200
         assert (await client.get("/api/auth/me", headers={"Authorization": f"Bearer {tab2['access_token']}"})).status_code == 200
 
-        # 5. Конкурентный /api/auth/refresh двумя одновременными запросами
-        r1, r2 = await asyncio.gather(
-            client.post("/api/auth/refresh", json={"refresh_token": tab2["refresh_token"]}),
-            client.post("/api/auth/refresh", json={"refresh_token": tab2["refresh_token"]}),
-        )
+        # 5. Конкурентный /api/auth/refresh двумя одновременными запросами (с имитацией задержки БД 120мс)
+        import services.refresh_token as rt_svc
+        orig_create_rt = rt_svc.create_refresh_token
+        async def slow_create_rt(db, uid, ip=None):
+            await asyncio.sleep(0.12)
+            return await orig_create_rt(db, uid, ip=ip)
+        rt_svc.create_refresh_token = slow_create_rt
+        try:
+            r1, r2 = await asyncio.gather(
+                client.post("/api/auth/refresh", json={"refresh_token": tab2["refresh_token"]}),
+                client.post("/api/auth/refresh", json={"refresh_token": tab2["refresh_token"]}),
+            )
+        finally:
+            rt_svc.create_refresh_token = orig_create_rt
         assert r1.status_code == 200, f"Concurrent refresh 1 failed: {r1.status_code} {r1.text}"
         assert r2.status_code == 200, f"Concurrent refresh 2 failed: {r2.status_code} {r2.text}"
         assert r1.json()["refresh_token"] == r2.json()["refresh_token"]
