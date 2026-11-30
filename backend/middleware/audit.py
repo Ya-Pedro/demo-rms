@@ -111,7 +111,11 @@ _RESOURCE_MAP = {
 }
 
 def _get_client_ip(request: Request) -> str:
-                                                                             
+    forwarded = request.headers.get("X-Forwarded-For")
+    if forwarded:
+        client_ip = forwarded.split(",")[0].strip()
+        if client_ip:
+            return client_ip
     real_ip = request.headers.get("X-Real-IP")
     if real_ip:
         return real_ip.strip()
@@ -168,14 +172,15 @@ class AuditMiddleware(BaseHTTPMiddleware):
         if action is None:
             return response
 
-        user = getattr(request.state, "current_user", None)
+        user = getattr(request.state, "current_user", None) or getattr(request.state, "audit_user", None)
+        audit_email = getattr(user, "email", None) or getattr(request.state, "audit_user_email", None)
         ip = _get_client_ip(request)
 
                                              
         logger.info(
             "AUDIT | action=%-30s user=%-30s ip=%-15s status=%s path=%s duration=%dms",
             action,
-            getattr(user, "email", "anonymous"),
+            audit_email or "anonymous",
             ip,
             response.status_code,
             path,
@@ -190,7 +195,7 @@ class AuditMiddleware(BaseHTTPMiddleware):
                     entry = AuditLog(
                         action=action,
                         user_id=getattr(user, "id", None),
-                        user_email=getattr(user, "email", None),
+                        user_email=audit_email,
                         user_role=getattr(user, "role", None) and getattr(user.role, "value", str(user.role)),
                         method=method,
                         path=path,

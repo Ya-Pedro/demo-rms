@@ -39,6 +39,9 @@ def _make_limiter() -> Limiter:
     return Limiter(
         key_func=get_real_client_ip,
         storage_uri=REDIS_URL,
+        storage_options={"socket_connect_timeout": 2, "socket_timeout": 2},
+        swallow_errors=True,
+        in_memory_fallback_enabled=True,
         default_limits=[],
         headers_enabled=False,
     )

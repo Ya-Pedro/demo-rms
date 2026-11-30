@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from database import Base
 
@@ -74,16 +74,17 @@ async def validate_refresh_token(
     return token
 
 async def revoke_refresh_token(db: AsyncSession, token_value: str) -> bool:
-                                                                             
-    result = await db.execute(
-        select(RefreshToken).where(RefreshToken.token == token_value)
+    stmt = (
+        update(RefreshToken)
+        .where(
+            RefreshToken.token == token_value,
+            RefreshToken.revoked == False,
+        )
+        .values(revoked=True)
     )
-    token = result.scalar_one_or_none()
-    if not token:
-        return False
-    token.revoked = True
+    result = await db.execute(stmt)
     await db.commit()
-    return True
+    return (result.rowcount or 0) > 0
 
 async def revoke_all_user_tokens(db: AsyncSession, user_id: int) -> int:
                                                                            

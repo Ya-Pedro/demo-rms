@@ -14,6 +14,9 @@
 \
 \
    
+import asyncio
+import json
+import logging
 import re
 import os
 import hmac
@@ -22,7 +25,7 @@ import time
 import secrets
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func
 
 from database import get_db
 from models import User, UserRole
@@ -35,13 +38,27 @@ from schemas import (
 from auth import (
     verify_password, create_access_token, get_current_user,
     get_password_hash, generate_random_password,
-    set_active_session, _invalidate_session_cache,
+    set_active_session, remove_active_session, _invalidate_session_cache,
+    _get_redis as _auth_get_redis,
 )
 from email_service import send_password_reset_email
 from limiter import limiter, get_real_client_ip
 from services.totp import generate_totp_secret, get_totp_uri, generate_qr_svg, verify_totp_code
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Аутентификация"])
+
+
+async def _find_user_by_email(db: AsyncSession, raw_email: str) -> User | None:
+    email_clean = (raw_email or "").strip().lower()
+    if not email_clean:
+        return None
+    result = await db.execute(
+        select(User)
+        .where(func.lower(func.trim(User.email)) == email_clean)
+        .order_by(User.is_active.desc(), User.id.asc())
+    )
+    return result.scalars().first()
 
                                                                                 
                                                                   
@@ -109,6 +126,7 @@ async def login(
 \
        
     email_clean = (login_data.email or "").strip().lower()
+    request.state.audit_user_email = email_clean
     fail_key = f"login_fails:{email_clean}"
     try:
         r = _get_redis_client()
@@ -123,25 +141,29 @@ async def login(
     except Exception as e:
         logger.warning("Redis check login_fails error: %s", e)
 
-    result = await db.execute(
-        select(User).where(User.email == login_data.email)
+    user = await _find_user_by_email(db, email_clean)
+    password_ok = (
+        await asyncio.to_thread(verify_password, login_data.password, user.hashed_password)
+        if user
+        else False
     )
-    user = result.scalar_one_or_none()
 
-    if not user or not verify_password(login_data.password, user.hashed_password):
+    if not user or not password_ok:
         try:
             r = _get_redis_client()
             p = r.pipeline()
             p.incr(fail_key)
             p.expire(fail_key, 300)
             p.execute()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Redis incr login_fails error: %s", e)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Неверный email или пароль",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    request.state.audit_user = user
 
     try:
         r = _get_redis_client()
@@ -243,10 +265,7 @@ async def _issue_tokens(db: AsyncSession, user: User, request: Request) -> dict:
 _TOTP_SETUP_TTL = 600
 
 def _get_redis_client():
-                                                                       
-    import redis as _redis
-    from limiter import REDIS_URL
-    return _redis.from_url(REDIS_URL, decode_responses=True)
+    return _auth_get_redis()
 
 @router.get("/2fa/setup", response_model=TwoFactorSetupResponse)
 async def setup_2fa(
@@ -383,7 +402,7 @@ async def change_password(
             detail=pwd_error
         )
 
-    current_user.hashed_password = get_password_hash(data.new_password)
+    current_user.hashed_password = await asyncio.to_thread(get_password_hash, data.new_password)
     current_user.is_temporary_password = False
     await db.commit()
 
@@ -402,7 +421,7 @@ async def change_own_password(
             detail="Смена пароля доступна только уполномоченным администраторам"
         )
                                                                
-    if not verify_password(data.current_password, current_user.hashed_password):
+    if not await asyncio.to_thread(verify_password, data.current_password, current_user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Неверный текущий пароль"
@@ -421,7 +440,7 @@ async def change_own_password(
             detail=pwd_error
         )
 
-    current_user.hashed_password = get_password_hash(data.new_password)
+    current_user.hashed_password = await asyncio.to_thread(get_password_hash, data.new_password)
     current_user.is_temporary_password = False
     await db.commit()
 
@@ -440,19 +459,16 @@ async def forgot_password(
 \
 \
        
-    result = await db.execute(
-        select(User).where(User.email == data.email)
-    )
-    user = result.scalar_one_or_none()
+    user = await _find_user_by_email(db, data.email)
 
     if user and user.is_active:
         new_password = generate_random_password()
-        user.hashed_password = get_password_hash(new_password)
+        user.hashed_password = await asyncio.to_thread(get_password_hash, new_password)
         user.is_temporary_password = True
         await db.commit()
 
         await send_password_reset_email(
-            email=data.email,
+            email=user.email,
             full_name=user.full_name,
             password=new_password
         )
@@ -479,15 +495,35 @@ async def refresh_access_token(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
-\
-\
-\
-\
-\
-\
-       
+    rotated_key = f"rotated_refresh:{data.refresh_token}"
+
+    async def _try_rotated_grace() -> dict | None:
+        try:
+            r = _get_redis_client()
+            cached_raw = r.get(rotated_key)
+            if not cached_raw:
+                return None
+            cached = json.loads(cached_raw)
+            uid = cached.get("_user_id")
+            if uid is not None:
+                u_res = await db.execute(select(User).where(User.id == uid))
+                u = u_res.scalar_one_or_none()
+                if not u or not u.is_active:
+                    return None
+            return {
+                "access_token": cached["access_token"],
+                "refresh_token": cached["refresh_token"],
+                "token_type": cached.get("token_type", "bearer"),
+            }
+        except Exception as exc:
+            logger.warning("Redis rotated_refresh read error: %s", exc)
+            return None
+
     token_obj = await validate_refresh_token(db, data.refresh_token)
     if not token_obj:
+        grace = await _try_rotated_grace()
+        if grace:
+            return grace
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Refresh-токен недействителен или истёк",
@@ -501,19 +537,26 @@ async def refresh_access_token(
             detail="Пользователь деактивирован",
         )
 
-                                                   
-    await revoke_refresh_token(db, data.refresh_token)
+    # Атомарный отзыв: если два запроса гоняются одновременно, второй заберёт grace-ответ
+    revoked_now = await revoke_refresh_token(db, data.refresh_token)
+    if not revoked_now:
+        await asyncio.sleep(0.05)
+        grace = await _try_rotated_grace()
+        if grace:
+            return grace
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh-токен недействителен или истёк",
+        )
 
-                               
     new_session_id = secrets.token_hex(16)
-    _invalidate_session_cache(user.id)   # сначала чистим старую запись из кэша
-    set_active_session(user.id, new_session_id)  # потом записываем новую сессию
+    _invalidate_session_cache(user.id)
+    set_active_session(user.id, new_session_id)
     new_access_token = create_access_token(
         data={"sub": user.email, "role": user.role.value, "sid": new_session_id},
         expires_delta=timedelta(minutes=RT_ACCESS_EXPIRE),
     )
 
-                                
     client_ip = _get_client_ip(request)
     new_refresh_token = await create_refresh_token(db, user.id, ip=client_ip)
 
@@ -524,19 +567,30 @@ async def refresh_access_token(
     }
     try:
         r = _get_redis_client()
-        r.setex(f"rotated_refresh:{data.refresh_token}", 60, json.dumps(response_data))
-    except Exception:
-        pass
+        r.setex(rotated_key, 60, json.dumps({**response_data, "_user_id": user.id}))
+    except Exception as exc:
+        logger.warning("Redis rotated_refresh write error: %s", exc)
     return response_data
 
 @router.post("/logout")
 async def logout(
     data: RefreshRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-                                                
     await revoke_refresh_token(db, data.refresh_token)
+    try:
+        from jose import jwt as _jwt
+        from auth import SECRET_KEY as _SK, ALGORITHM as _ALG
+        auth_hdr = request.headers.get("Authorization", "")
+        if auth_hdr.startswith("Bearer "):
+            payload = _jwt.decode(auth_hdr[7:].strip(), _SK, algorithms=[_ALG])
+            sid = payload.get("sid")
+            if sid:
+                remove_active_session(current_user.id, sid)
+    except Exception:
+        pass
     return {"message": "Выход выполнен"}
 
 @router.post("/logout-all")

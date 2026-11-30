@@ -53,14 +53,45 @@ const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || '';
 const idleMinutes = Number(process.env.REACT_APP_IDLE_TIMEOUT_MINUTES);
 const IDLE_TIMEOUT_MS = (idleMinutes && idleMinutes >= 60 ? idleMinutes : 12 * 60) * 60 * 1000;
 
+export const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      refetchOnWindowFocus: false,
+      retry: 1,
+    },
+  },
+});
+
+const PUBLIC_AUTH_ENDPOINTS = [
+  '/auth/login',
+  '/auth/2fa/verify',
+  '/auth/refresh',
+  '/auth/forgot-password',
+];
+
+const isPublicAuthRequest = (url = '') =>
+  PUBLIC_AUTH_ENDPOINTS.some((endpoint) => url.includes(endpoint));
+
 const api = axios.create({
   baseURL: BACKEND_URL ? `${BACKEND_URL}/api` : '/api',
+  timeout: 20000,
 });
 
 api.interceptors.request.use((config) => {
+  if (isPublicAuthRequest(config.url)) {
+    if (config.headers) {
+      if (typeof config.headers.delete === 'function') {
+        config.headers.delete('Authorization');
+      } else {
+        delete config.headers.Authorization;
+      }
+    }
+    return config;
+  }
   const token = tokenStorage.getAccess();
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
+    config._sentWithToken = token;
   }
   return config;
 });
@@ -84,6 +115,8 @@ export const APP_VERSION = rawVersion.startsWith('v') ? rawVersion : `v${rawVers
 
 const forceLogout = () => {
   if (window.location.pathname === '/login') return;
+  delete api.defaults.headers.common.Authorization;
+  queryClient.clear();
   tokenStorage.clear();
   window.location.href = '/login';
 };
@@ -94,16 +127,30 @@ api.interceptors.response.use(
     const originalRequest = error.config;
 
     const isLoginPage = window.location.pathname === '/login';
-    const isRefreshEndpoint = originalRequest?.url?.includes('/auth/refresh');
+    const isPublicAuth = isPublicAuthRequest(originalRequest?.url);
 
     const isTokenError = error.response?.status === 401;
 
-    if (!isTokenError || isLoginPage || isRefreshEndpoint) {
+    if (!isTokenError || isLoginPage || isPublicAuth) {
       return Promise.reject(error);
     }
 
     if (originalRequest._retry) {
       return Promise.reject(error);
+    }
+
+    // Если токен в storage уже обновился (другой вкладкой или свежим логином), повторяем с ним
+    const currentAccess = tokenStorage.getAccess();
+    if (originalRequest._sentWithToken && currentAccess && originalRequest._sentWithToken !== currentAccess) {
+      originalRequest._retry = true;
+      if (originalRequest.headers) {
+        if (typeof originalRequest.headers.set === 'function') {
+          originalRequest.headers.set('Authorization', `Bearer ${currentAccess}`);
+        } else {
+          originalRequest.headers.Authorization = `Bearer ${currentAccess}`;
+        }
+      }
+      return api(originalRequest);
     }
 
     if (isRefreshing) {
@@ -328,8 +375,9 @@ const MainLayout = ({ children }) => {
   useEffect(() => {
     const storedUser = tokenStorage.getAccess() ? tokenStorage.getUser() : null;
     if (storedUser) {
-
       setUser(storedUser);
+    } else if (tokenStorage.getAccess()) {
+      refreshUser();
     }
   }, []);
 
@@ -345,6 +393,8 @@ const MainLayout = ({ children }) => {
   };
 
   const handleLogout = useCallback(() => {
+    delete api.defaults.headers.common.Authorization;
+    queryClient.clear();
     tokenStorage.clear();
     navigate('/login');
   }, [navigate]);
@@ -654,15 +704,6 @@ const ProtectedRoute = ({ children }) => {
   
   return <MainLayout>{children}</MainLayout>;
 };
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      refetchOnWindowFocus: false,
-      retry: 1,
-    },
-  },
-});
 
 function App() {
   const [isDarkMode, setIsDarkMode] = useState(() => localStorage.getItem('theme') === 'dark');

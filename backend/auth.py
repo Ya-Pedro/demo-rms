@@ -8,7 +8,7 @@ from passlib.context import CryptContext
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func
 import os
 import secrets
 import string
@@ -52,7 +52,12 @@ ACCESS_TOKEN_EXPIRE_MINUTES = max(60, int(os.environ.get("ACCESS_TOKEN_EXPIRE_MI
 def _get_redis() -> "_redis_sync.Redis":
     import os as _os
     _redis_url = _os.environ.get("REDIS_URL", "redis://localhost:6379/0")
-    return _redis_sync.from_url(_redis_url, decode_responses=True, socket_connect_timeout=2)
+    return _redis_sync.from_url(
+        _redis_url,
+        decode_responses=True,
+        socket_connect_timeout=2,
+        socket_timeout=2,
+    )
 
 REDIS_SESSIONS_KEY = "active_sessions:{user_id}"
 REDIS_SESSION_KEY  = "active_session:{user_id}"  # для обратной совместимости
@@ -81,10 +86,11 @@ def add_active_session(user_id: int, session_id: str) -> None:
     try:
         with _session_cache_lock:
             cached = _session_cache.get(user_id)
+            now = _time.monotonic()
             if cached is not None:
-                cached[0].add(session_id)
+                _session_cache[user_id] = (cached[0] | {session_id}, now)
             else:
-                _session_cache[user_id] = ({session_id}, _time.monotonic())
+                _session_cache[user_id] = ({session_id}, now)
     except Exception:
         pass
 
@@ -104,7 +110,7 @@ def remove_active_session(user_id: int, session_id: str) -> None:
         with _session_cache_lock:
             cached = _session_cache.get(user_id)
             if cached is not None:
-                cached[0].discard(session_id)
+                _session_cache[user_id] = (cached[0] - {session_id}, cached[1])
     except Exception:
         pass
 
@@ -159,7 +165,7 @@ def _check_session_cached(user_id: int, token_session_id: str) -> bool:
             with _session_cache_lock:
                 cached = _session_cache.get(user_id)
                 if cached is not None:
-                    cached[0].add(token_session_id)
+                    _session_cache[user_id] = (cached[0] | {token_session_id}, now)
                 else:
                     _session_cache[user_id] = ({token_session_id}, now)
             return True
@@ -201,8 +207,12 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 security = HTTPBearer()
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-                                            
-    return pwd_context.verify(plain_password, hashed_password)
+    if not plain_password or not hashed_password:
+        return False
+    try:
+        return pwd_context.verify(plain_password, hashed_password)
+    except Exception:
+        return False
 
 def get_password_hash(password: str) -> str:
                          
@@ -268,8 +278,13 @@ async def get_current_user(
     except JWTError:
         raise credentials_exception
 
-    result = await db.execute(select(User).where(User.email == email))
-    user = result.scalar_one_or_none()
+    email_clean = (email or "").strip().lower()
+    result = await db.execute(
+        select(User)
+        .where(func.lower(func.trim(User.email)) == email_clean)
+        .order_by(User.id.asc())
+    )
+    user = result.scalars().first()
 
     if user is None:
         raise credentials_exception

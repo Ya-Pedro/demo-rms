@@ -1,10 +1,36 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Form, Input, Button, message, Spin, Modal, Alert } from 'antd';
 import { UserOutlined, LockOutlined, MailOutlined, SafetyCertificateOutlined, CloseCircleOutlined } from '@ant-design/icons';
-import { api, APP_VERSION } from '../App';
+import { api, queryClient, APP_VERSION } from '../App';
 import { tokenStorage } from '../tokenStorage';
 import ChangePasswordModal from './ChangePasswordModal';
+
+const cleanEmailInput = (value) =>
+  typeof value === 'string' ? value.replace(/[\s\u200B-\u200D\uFEFF]+/g, '') : '';
+
+const isTransientLoginError = (error) => {
+  if (!error.response) return true;
+  const st = error.response.status;
+  return st === 502 || st === 503 || st === 504;
+};
+
+const postAuthWithRetry = async (url, payload, maxRetries = 2) => {
+  let lastError;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await api.post(url, payload);
+    } catch (err) {
+      lastError = err;
+      if (attempt < maxRetries && isTransientLoginError(err)) {
+        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError;
+};
 
 const LoginPage = () => {
   const navigate = useNavigate();
@@ -18,6 +44,9 @@ const LoginPage = () => {
   const [tempToken, setTempToken] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [twoFaLoading, setTwoFaLoading] = useState(false);
+
+  const loginSubmittingRef = useRef(false);
+  const twoFaSubmittingRef = useRef(false);
 
   React.useEffect(() => {
     document.documentElement.setAttribute('data-theme', 'light');
@@ -34,12 +63,15 @@ const LoginPage = () => {
   }, []);
 
   const onFinish = async (values) => {
-    if (loading) return;
+    if (loginSubmittingRef.current) return;
+    loginSubmittingRef.current = true;
     setLoading(true);
     setLoginError('');
+    let keepLockedOnNavigate = false;
     try {
-      const loginResponse = await api.post('/auth/login', {
-        email: values.email,
+      const cleanEmail = cleanEmailInput(values.email).toLowerCase();
+      const loginResponse = await postAuthWithRetry('/auth/login', {
+        email: cleanEmail,
         password: values.password,
       });
 
@@ -48,40 +80,50 @@ const LoginPage = () => {
       if (data.requires_2fa) {
         setTempToken(data.temp_token);
         setRequires2fa(true);
-        setLoading(false);
         return;
       }
 
-      await _finalizeLogin(data);
+      keepLockedOnNavigate = await _finalizeLogin(data);
     } catch (error) {
       handleLoginError(error);
     } finally {
-      setLoading(false);
+      if (!keepLockedOnNavigate) {
+        setLoading(false);
+        loginSubmittingRef.current = false;
+      }
     }
   };
 
   const handleTwoFaSubmit = async () => {
+    if (twoFaSubmittingRef.current) return;
     if (!totpCode || totpCode.length !== 6) {
       setLoginError('Введите 6-значный код из приложения-аутентификатора');
       return;
     }
+    twoFaSubmittingRef.current = true;
     setTwoFaLoading(true);
     setLoginError('');
+    let keepLockedOnNavigate = false;
     try {
-      const resp = await api.post('/auth/2fa/verify', {
+      const resp = await postAuthWithRetry('/auth/2fa/verify', {
         temp_token: tempToken,
         code: totpCode,
       });
-      await _finalizeLogin(resp.data);
+      keepLockedOnNavigate = await _finalizeLogin(resp.data);
     } catch (error) {
       handleLoginError(error);
     } finally {
-      setTwoFaLoading(false);
+      if (!keepLockedOnNavigate) {
+        setTwoFaLoading(false);
+        twoFaSubmittingRef.current = false;
+      }
     }
   };
 
   const _finalizeLogin = async (data) => {
     const { access_token, refresh_token, is_temporary_password, user } = data;
+    queryClient.clear();
+    tokenStorage.clear();
     tokenStorage.setAccess(access_token);
     if (refresh_token) {
       tokenStorage.setRefresh(refresh_token);
@@ -95,23 +137,39 @@ const LoginPage = () => {
 
     if (is_temporary_password) {
       setForceChangeOpen(true);
-    } else {
-      message.success('Вход выполнен');
-      navigate('/');
+      return false;
     }
+
+    message.success('Вход выполнен');
+    navigate('/');
+    return true;
   };
 
   const handleLoginError = (error) => {
-    if (error.response?.status === 401) {
-      const detail = error.response?.data?.detail || 'Неверный логин или пароль';
-      setLoginError(detail);
-    } else if (error.response?.status === 429) {
-      setLoginError('Слишком много попыток. Подождите несколько минут.');
-    } else if (error.response?.status === 422) {
-      setLoginError('Проверьте правильность введённых данных');
+    if (!error.response) {
+      if (error.code === 'ECONNABORTED') {
+        setLoginError('Сервер не ответил вовремя. Попробуйте войти ещё раз.');
+      } else {
+        setLoginError('Нет соединения с сервером. Проверьте подключение или обновите страницу.');
+      }
+      return;
+    }
+
+    const st = error.response.status;
+    const detail = typeof error.response?.data?.detail === 'string' ? error.response.data.detail : '';
+
+    if (st === 401) {
+      setLoginError(detail || 'Неверный email или пароль');
+    } else if (st === 403) {
+      setLoginError(detail || 'Учётная запись деактивирована. Обратитесь к администратору.');
+    } else if (st === 429) {
+      setLoginError(detail || 'Слишком много попыток входа. Подождите несколько минут.');
+    } else if (st === 422) {
+      setLoginError('Проверьте правильность формата email и пароля');
+    } else if (st >= 500) {
+      setLoginError(detail || 'Сервер временно недоступен. Попробуйте ещё раз через несколько секунд.');
     } else {
-      const errorMsg = error.response?.data?.detail || 'Ошибка авторизации';
-      setLoginError(typeof errorMsg === 'string' ? errorMsg : 'Ошибка авторизации');
+      setLoginError(detail || 'Ошибка авторизации');
     }
   };
 
@@ -162,6 +220,7 @@ const LoginPage = () => {
             >
               <Form.Item
                 name="email"
+                normalize={(v) => (typeof v === 'string' ? cleanEmailInput(v) : v)}
                 rules={[
                   { required: true, message: 'Введите email' },
                   { type: 'email', message: 'Неверный формат email' },
@@ -170,6 +229,8 @@ const LoginPage = () => {
                 <Input
                   prefix={<UserOutlined />}
                   placeholder="Email"
+                  autoComplete="username"
+                  inputMode="email"
                   data-testid="login-email"
                 />
               </Form.Item>
@@ -181,6 +242,7 @@ const LoginPage = () => {
                 <Input.Password
                   prefix={<LockOutlined />}
                   placeholder="Пароль"
+                  autoComplete="current-password"
                   data-testid="login-password"
                 />
               </Form.Item>
@@ -228,6 +290,7 @@ const LoginPage = () => {
               block
               size="large"
               loading={twoFaLoading}
+              disabled={twoFaLoading}
               onClick={handleTwoFaSubmit}
               data-testid="totp-submit"
             >

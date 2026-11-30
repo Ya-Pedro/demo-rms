@@ -72,6 +72,7 @@ apiClient.interceptors.request.use((config) => {
   const token = tokenStore.getAccess();
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
+    config._sentWithToken = token;
   }
   return config;
 });
@@ -81,7 +82,14 @@ apiClient.interceptors.response.use(
   async (error) => {
     const originalRequest = error.config;
 
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    if (error.response?.status === 401 && !originalRequest._retry && window.location.pathname !== '/login') {
+      const latestAccess = tokenStore.getAccess();
+      if (originalRequest._sentWithToken && latestAccess && originalRequest._sentWithToken !== latestAccess) {
+        originalRequest._retry = true;
+        originalRequest.headers.Authorization = `Bearer ${latestAccess}`;
+        return apiClient(originalRequest);
+      }
+
       const refreshToken = tokenStore.getRefresh();
 
       if (!refreshToken) {
@@ -122,11 +130,13 @@ apiClient.interceptors.response.use(
         return apiClient(originalRequest);
       } catch (refreshError) {
         processQueue(refreshError, null);
-        tokenStore.clear();
-        if (onSessionExpiredCallback) {
-          onSessionExpiredCallback();
-        } else {
-          window.location.href = '/login';
+        if (refreshError.response && (refreshError.response.status === 401 || refreshError.response.status === 403)) {
+          tokenStore.clear();
+          if (onSessionExpiredCallback) {
+            onSessionExpiredCallback();
+          } else {
+            window.location.href = '/login';
+          }
         }
         return Promise.reject(refreshError);
       } finally {

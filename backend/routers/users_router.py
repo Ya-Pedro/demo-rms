@@ -2,6 +2,7 @@
 \
 \
    
+import asyncio
 from fastapi import APIRouter, Depends, HTTPException, status, Query, BackgroundTasks, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
@@ -95,10 +96,11 @@ async def create_user(
         )
     
                                    
+    email_clean = (user_data.email or "").strip().lower()
     existing = await db.execute(
-        select(User).where(User.email == user_data.email)
+        select(User).where(func.lower(func.trim(User.email)) == email_clean)
     )
-    if existing.scalar_one_or_none():
+    if existing.scalars().first():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Пользователь с таким email уже существует"
@@ -111,11 +113,11 @@ async def create_user(
         )
     
     password = user_data.password
-    hashed_password = get_password_hash(password)
+    hashed_password = await asyncio.to_thread(get_password_hash, password)
     
                  
     new_user = User(
-        email=user_data.email,
+        email=email_clean,
         full_name=user_data.full_name,
         role=user_data.role,
         hashed_password=hashed_password,
@@ -203,6 +205,20 @@ async def update_user(
     
                                  
     update_data = user_data.model_dump(exclude_unset=True)
+    if "email" in update_data and update_data["email"]:
+        email_clean = update_data["email"].strip().lower()
+        dup = await db.execute(
+            select(User).where(
+                func.lower(func.trim(User.email)) == email_clean,
+                User.id != user_id,
+            )
+        )
+        if dup.scalars().first():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Пользователь с таким email уже существует"
+            )
+        update_data["email"] = email_clean
     for field, value in update_data.items():
         setattr(user, field, value)
     

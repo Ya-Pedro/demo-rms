@@ -126,7 +126,7 @@ export default {
  * @returns {Promise<object>} обновлённый объект пользователя
  */
 export async function completeTour(tour) {
-  const apiClient = (await import('./apiClient')).default;
-  const response = await apiClient.post('/users/complete-tour', { tour });
+  const { api } = await import('./App');
+  const response = await api.post('/users/complete-tour', { tour });
   return response.data;
 }

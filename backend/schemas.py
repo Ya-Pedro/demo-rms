@@ -5,7 +5,17 @@
 from pydantic import BaseModel, EmailStr, ConfigDict, model_validator, field_validator
 from typing import Optional, List, Union
 from datetime import date, datetime
+import re
 from models import UserRole, DictionaryType
+
+
+_ZERO_WIDTH_RE = re.compile(r"[\s\u200b-\u200d\ufeff]+")
+
+
+def normalize_email_value(v):
+    if isinstance(v, str):
+        return _ZERO_WIDTH_RE.sub("", v).lower()
+    return v
 
                                         
 class Token(BaseModel):
@@ -19,6 +29,11 @@ class TokenData(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _clean_email(cls, v):
+        return normalize_email_value(v)
 
 class TwoFactorVerifyRequest(BaseModel):
                                                     
@@ -46,10 +61,20 @@ class UserBase(BaseModel):
     full_name: str
     role: UserRole = UserRole.RECRUITER
 
+    @field_validator("email", mode="before")
+    @classmethod
+    def _clean_email(cls, v):
+        return normalize_email_value(v)
+
 class UserCreate(BaseModel):
     email: EmailStr
     full_name: str
     role: UserRole = UserRole.RECRUITER
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _clean_email(cls, v):
+        return normalize_email_value(v)
 
 class UserCreateWithPassword(BaseModel):
                                                     
@@ -58,11 +83,21 @@ class UserCreateWithPassword(BaseModel):
     role: UserRole = UserRole.RECRUITER
     password: str
 
+    @field_validator("email", mode="before")
+    @classmethod
+    def _clean_email(cls, v):
+        return normalize_email_value(v)
+
 class UserUpdate(BaseModel):
     email: Optional[EmailStr] = None
     full_name: Optional[str] = None
     role: Optional[UserRole] = None
     is_active: Optional[bool] = None
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _clean_email(cls, v):
+        return normalize_email_value(v)
 
 class ChangePasswordRequest(BaseModel):
     new_password: str
@@ -74,6 +109,11 @@ class CompleteTourRequest(BaseModel):
 
 class ForgotPasswordRequest(BaseModel):
     email: EmailStr
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _clean_email(cls, v):
+        return normalize_email_value(v)
 
 class ChangeOwnPasswordRequest(BaseModel):
     current_password: str

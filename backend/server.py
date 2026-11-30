@@ -181,6 +181,8 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_handler)
 _raw_origins = os.environ.get('CORS_ORIGINS', 'http://localhost:3000,http://localhost:5173')
 cors_origins = [o.strip() for o in _raw_origins.split(',') if o.strip()]
 
+app.add_middleware(AuditMiddleware)
+
 if '*' in cors_origins:
     _env = os.environ.get('ENV', 'production')
     if _env == 'development':
@@ -222,9 +224,6 @@ app.include_router(dashboards_router, prefix="/api")
 app.include_router(notes_router, prefix="/api")
 app.include_router(notifications_router, prefix="/api")
 app.include_router(integration_router, prefix="/api")
-
-                           
-app.add_middleware(AuditMiddleware)
 
 @app.get("/api")
 async def root():
