@@ -27,6 +27,22 @@ from auth import get_current_user
 from services.vacancy_filter import apply_vacancy_filters, _is_empty_kw, _empty_text_cond
 from services.repositories.vacancy_repository import order_expr
 from services.delegation_service import DelegationService
+from services.vacancy_snapshot_service import (
+    local_today,
+    resolve_period_bounds,
+    load_reference_maps,
+    reconstruct_vacancy_snapshots,
+    row_matches_dict_filter,
+    row_matches_recruiter_filter,
+    row_matches_rejection_filter,
+    row_matches_text_filter,
+    row_matches_vacancy_ext_filter,
+    row_matches_num_filter,
+    row_matches_date_filters,
+    row_matches_inactive_period_rule,
+    sort_snapshot_rows,
+    compute_faceted_options,
+)
 
 router = APIRouter(prefix="/reports", tags=["Еженедельные отчеты"])
 logger = logging.getLogger(__name__)
@@ -122,6 +138,8 @@ async def create_report(
     db.add(new_report)
 
     # If offer_rejection_reason or comment provided, update vacancy-level as well
+    prev_offer_rejection_reason = vacancy.offer_rejection_reason
+    prev_comment = vacancy.comment
     if getattr(report_data, 'offer_rejection_reason', None):
         vacancy.offer_rejection_reason = report_data.offer_rejection_reason
     if getattr(report_data, 'comment', None):
@@ -149,6 +167,8 @@ async def create_report(
             user=current_user,
             offer_rejection_reason=getattr(report_data, 'offer_rejection_reason', None),
             comment=getattr(report_data, 'comment', None),
+            old_offer_rejection_reason=prev_offer_rejection_reason,
+            old_comment=prev_comment,
         )
         await db.commit()
         await FastAPICache.clear(namespace="dashboards")
@@ -316,10 +336,25 @@ def _apply_reports_sorting(agg_q, sort_field: Optional[str], sort_order: Optiona
     return agg_q.order_by(Vacancy.id.desc())
 
 
-async def _build_reports_agg_query(
-    db: AsyncSession,
+_REPORT_FACET_SPECS = [
+    ("level_name",             "dict",      "level_id"),
+    ("status_name",            "dict",      "status_id"),
+    ("it_role_name",           "dict",      "it_role_id"),
+    ("customer",               "dict",      "admin_manager_id"),
+    ("project_name",           "dict",      "project_id"),
+    ("source_name",            "dict",      "source_id"),
+    ("internal_transfer_name", "dict",      "internal_transfer_id"),
+    ("replacement_type_name",  "dict",      "replacement_type_id"),
+    ("employment_type_name",   "dict",      "employment_type_id"),
+    ("block_name",             "dict",      "block_id"),
+    ("recruiter_name",         "recruiter", "recruiter_id"),
+    ("co_recruiter_name",      "user",      "co_recruiter_id"),
+    ("offer_rejection_reason", "rejection", "offer_rejection_reason"),
+]
+
+
+def _parse_reports_filter_spec(
     request: Request,
-    current_user: User,
     *,
     year: Optional[int] = None,
     week_number: Optional[int] = None,
@@ -335,8 +370,7 @@ async def _build_reports_agg_query(
     search_vacancy_name: Optional[str] = None,
     search_recruiter: Optional[str] = None,
     search_candidate: Optional[str] = None,
-):
-    conditions = []
+) -> dict:
     qp = request.query_params
 
     def get_list(key: str):
@@ -359,50 +393,205 @@ async def _build_reports_agg_query(
     co_rec_str = next((v for v in co_rec_vals if not v.lstrip('-').isdigit() and v.strip()), None) or get_str('search_co_recruiter')
 
     rej_vals = qp.getlist('offer_rejection_reason') or None
+    eff_rej_list = rej_vals or ([get_str('search_offer_rejection_reason')] if get_str('search_offer_rejection_reason') else None)
+
+    p_start, p_end = resolve_period_bounds(
+        year=year,
+        week_number=week_number,
+        month=month,
+        start_date=start_date,
+        end_date=end_date,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    today = local_today()
+    cutoff_date = p_end if (p_end is not None and p_end < today) else None
+
+    top_rec_ids = recruiter_id or get_list('recruiter_id')
+    top_proj_ids = project_id or get_list('project_id')
+    eff_rec_ids = rec_ids or top_rec_ids
+    eff_proj_ids = get_list('project_name') or top_proj_ids
+
+    facets = {
+        "level_name":             get_list('level_name') or get_list('level_id'),
+        "status_name":            get_list('status_name') or get_list('status_id'),
+        "it_role_name":           get_list('it_role_name') or get_list('it_role_id'),
+        "customer":               get_list('customer') or get_list('admin_manager_id'),
+        "project_name":           eff_proj_ids,
+        "source_name":            get_list('source_name') or get_list('source_id'),
+        "internal_transfer_name": get_list('internal_transfer_name') or get_list('internal_transfer_id'),
+        "replacement_type_name":  get_list('replacement_type_name') or get_list('replacement_type_id'),
+        "employment_type_name":   get_list('employment_type_name') or get_list('employment_type_id'),
+        "block_name":             get_list('block_name') or get_list('block_id'),
+        "recruiter_name":         eff_rec_ids,
+        "co_recruiter_name":      co_rec_ids or get_list('co_recruiter_id'),
+        "offer_rejection_reason": eff_rej_list,
+    }
+
+    return {
+        "year": year,
+        "week_number": week_number,
+        "p_start": p_start,
+        "p_end": p_end,
+        "cutoff_date": cutoff_date,
+        "facets": facets,
+        "top_recruiter_id": top_rec_ids,
+        "top_project_id": top_proj_ids,
+        "rec_ids": rec_ids,
+        "co_rec_ids": co_rec_ids,
+        "rej_vals": rej_vals,
+        "rec_str": rec_str,
+        "co_rec_str": co_rec_str,
+        "search_feasibility_text": get_str('feasibility_name') or get_str('feasibility_text'),
+        "vacancy_ext_id": get_str('vacancy_ext_id'),
+        "vacancy_name": get_str('vacancy_name'),
+        "candidate_name": get_str('candidate_name'),
+        "recommender_name": get_str('recommender_name') or get_str('search_recommender_name'),
+        "team_lead_name": get_str('team_lead_name'),
+        "city_name": get_str('city_name'),
+        "candidate_company": get_str('candidate_company'),
+        "ex_employee_name": get_str('ex_employee_name'),
+        "unit_id": get_str('unit_id'),
+        "iqhr_link": get_str('iqhr_link'),
+        "comment": get_str('comment'),
+        "search_offer_rejection_reason": get_str('search_offer_rejection_reason'),
+        "quantity": get_str('quantity'),
+        "salary_gross": get_str('salary_gross'),
+        "work_duration_days": get_str('work_duration_days'),
+        "open_date": get_str('open_date') or get_str('search_open_date'),
+        "open_date_from": get_str('open_date_from') or get_str('search_open_date_from'),
+        "open_date_to": get_str('open_date_to') or get_str('search_open_date_to'),
+        "close_date": get_str('close_date') or get_str('search_close_date'),
+        "close_date_from": get_str('close_date_from') or get_str('search_close_date_from'),
+        "close_date_to": get_str('close_date_to') or get_str('search_close_date_to'),
+        "status_changed_at": get_str('status_changed_at') or get_str('search_status_changed_at'),
+        "status_changed_at_from": get_str('status_changed_at_from') or get_str('search_status_changed_at_from'),
+        "status_changed_at_to": get_str('status_changed_at_to') or get_str('search_status_changed_at_to'),
+        "vacancy_search": vacancy_search or get_str('vacancy_search'),
+        "search_vacancy_id": search_vacancy_id or get_str('search_vacancy_id'),
+        "search_vacancy_name": search_vacancy_name or get_str('search_vacancy_name'),
+        "search_candidate": search_candidate or get_str('search_candidate'),
+        "only_active_work": (get_str('only_active_work') or get_str('only_with_movements')) in ('true', '1', 'True'),
+        "having_metrics": {
+            'total_resumes_sent':         get_str('total_resumes_sent'),
+            'total_candidates_agreed':    get_str('total_candidates_agreed'),
+            'total_interviews_planned':   get_str('total_interviews_planned'),
+            'total_interviews_conducted': get_str('total_interviews_conducted'),
+            'total_offer_made':           get_str('total_offer_made'),
+            'total_offer_accepted':       get_str('total_offer_accepted'),
+            'report_count':               get_str('report_count'),
+        },
+    }
+
+
+def _build_report_join_conditions(fspec: dict) -> list:
+    conds = [WeeklyReport.vacancy_id == Vacancy.id]
+    week_number = fspec["week_number"]
+    year = fspec["year"]
+    p_start = fspec["p_start"]
+    p_end = fspec["p_end"]
+
+    if week_number is not None:
+        y = year if year is not None else datetime.now().year
+        conds.append(WeeklyReport.week_number == week_number)
+        conds.append(WeeklyReport.year == y)
+    elif p_start and p_end:
+        conds.append(WeeklyReport.week_start >= p_start)
+        conds.append(WeeklyReport.week_start <= p_end)
+    elif p_start:
+        conds.append(WeeklyReport.week_start >= p_start)
+    elif p_end:
+        conds.append(WeeklyReport.week_start <= p_end)
+    return conds
+
+
+async def _build_reports_agg_query(
+    db: AsyncSession,
+    request: Request,
+    current_user: User,
+    *,
+    fspec: Optional[dict] = None,
+    include_facets: bool = True,
+    include_inactive_rule: bool = True,
+    year: Optional[int] = None,
+    week_number: Optional[int] = None,
+    month: Optional[int] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    recruiter_id: Optional[List[int]] = None,
+    project_id: Optional[List[int]] = None,
+    vacancy_search: Optional[str] = None,
+    search_vacancy_id: Optional[str] = None,
+    search_vacancy_name: Optional[str] = None,
+    search_recruiter: Optional[str] = None,
+    search_candidate: Optional[str] = None,
+):
+    if fspec is None:
+        fspec = _parse_reports_filter_spec(
+            request,
+            year=year, week_number=week_number, month=month,
+            start_date=start_date, end_date=end_date, date_from=date_from, date_to=date_to,
+            recruiter_id=recruiter_id, project_id=project_id,
+            vacancy_search=vacancy_search, search_vacancy_id=search_vacancy_id,
+            search_vacancy_name=search_vacancy_name, search_recruiter=search_recruiter,
+            search_candidate=search_candidate,
+        )
+
+    conditions = []
+    facets = fspec["facets"]
+
+    filter_kwargs = {
+        "search_feasibility_text":       fspec["search_feasibility_text"],
+        "search_recruiter":              fspec["rec_str"],
+        "search_co_recruiter":           fspec["co_rec_str"],
+        "search_vacancy_id":             fspec["vacancy_ext_id"],
+        "search_position_name":          fspec["vacancy_name"],
+        "search_candidate_name":         fspec["candidate_name"],
+        "search_recommender_name":       fspec["recommender_name"],
+        "search_team_lead_text":         fspec["team_lead_name"],
+        "search_city_text":              fspec["city_name"],
+        "search_candidate_company":      fspec["candidate_company"],
+        "search_ex_employee_name":       fspec["ex_employee_name"],
+        "search_unit_id":                fspec["unit_id"],
+        "search_iqhr_link":              fspec["iqhr_link"],
+        "search_comment":                fspec["comment"],
+        "search_quantity":               fspec["quantity"],
+        "search_salary_gross":           fspec["salary_gross"],
+        "search_work_duration_days":     fspec["work_duration_days"],
+        "search_open_date":              fspec["open_date"],
+        "search_open_date_from":         fspec["open_date_from"],
+        "search_open_date_to":           fspec["open_date_to"],
+        "search_close_date":             fspec["close_date"],
+        "search_close_date_from":        fspec["close_date_from"],
+        "search_close_date_to":          fspec["close_date_to"],
+        "search_status_changed_at":      fspec["status_changed_at"],
+        "search_status_changed_at_from": fspec["status_changed_at_from"],
+        "search_status_changed_at_to":   fspec["status_changed_at_to"],
+    }
+    if include_facets:
+        filter_kwargs.update({
+            "status_id":                     facets["status_name"],
+            "level_id":                      facets["level_name"],
+            "it_role_id":                    facets["it_role_name"],
+            "project_id":                    facets["project_name"] if not fspec["top_project_id"] else None,
+            "admin_manager_id":              facets["customer"],
+            "source_id":                     facets["source_name"],
+            "block_id":                      facets["block_name"],
+            "employment_type_id":            facets["employment_type_name"],
+            "replacement_type_id":           facets["replacement_type_name"],
+            "internal_transfer_id":          facets["internal_transfer_name"],
+            "recruiter_id":                  fspec["rec_ids"],
+            "co_recruiter_id":               fspec["co_rec_ids"],
+            "offer_rejection_reason":        fspec["rej_vals"],
+            "search_offer_rejection_reason": fspec["search_offer_rejection_reason"],
+        })
 
     _, vacancy_conditions = apply_vacancy_filters(
         query=select(Vacancy),
         current_user=current_user,
-        status_id=get_list('status_name') or get_list('status_id'),
-        level_id=get_list('level_name') or get_list('level_id'),
-        it_role_id=get_list('it_role_name') or get_list('it_role_id'),
-        project_id=get_list('project_name') or get_list('project_id'),
-        admin_manager_id=get_list('customer') or get_list('admin_manager_id'),
-        source_id=get_list('source_name') or get_list('source_id'),
-        block_id=get_list('block_name') or get_list('block_id'),
-        employment_type_id=get_list('employment_type_name') or get_list('employment_type_id'),
-        search_feasibility_text=get_str('feasibility_name') or get_str('feasibility_text'),
-        replacement_type_id=get_list('replacement_type_name') or get_list('replacement_type_id'),
-        internal_transfer_id=get_list('internal_transfer_name') or get_list('internal_transfer_id'),
-        recruiter_id=rec_ids,
-        co_recruiter_id=co_rec_ids,
-        search_recruiter=rec_str,
-        search_co_recruiter=co_rec_str,
-        search_vacancy_id=get_str('vacancy_ext_id'),
-        search_position_name=get_str('vacancy_name'),
-        search_candidate_name=get_str('candidate_name'),
-        search_recommender_name=get_str('recommender_name') or get_str('search_recommender_name'),
-        search_team_lead_text=get_str('team_lead_name'),
-        search_city_text=get_str('city_name'),
-        search_candidate_company=get_str('candidate_company'),
-        search_ex_employee_name=get_str('ex_employee_name'),
-        search_unit_id=get_str('unit_id'),
-        search_iqhr_link=get_str('iqhr_link'),
-        search_comment=get_str('comment'),
-        offer_rejection_reason=rej_vals,
-        search_offer_rejection_reason=get_str('search_offer_rejection_reason'),
-        search_quantity=get_str('quantity'),
-        search_salary_gross=get_str('salary_gross'),
-        search_work_duration_days=get_str('work_duration_days'),
-        search_open_date=get_str('open_date') or get_str('search_open_date'),
-        search_open_date_from=get_str('open_date_from') or get_str('search_open_date_from'),
-        search_open_date_to=get_str('open_date_to') or get_str('search_open_date_to'),
-        search_close_date=get_str('close_date') or get_str('search_close_date'),
-        search_close_date_from=get_str('close_date_from') or get_str('search_close_date_from'),
-        search_close_date_to=get_str('close_date_to') or get_str('search_close_date_to'),
-        search_status_changed_at=get_str('status_changed_at') or get_str('search_status_changed_at'),
-        search_status_changed_at_from=get_str('status_changed_at_from') or get_str('search_status_changed_at_from'),
-        search_status_changed_at_to=get_str('status_changed_at_to') or get_str('search_status_changed_at_to'),
+        **filter_kwargs,
     )
     conditions.extend(vacancy_conditions)
 
@@ -427,50 +616,12 @@ async def _build_reports_agg_query(
             )
         )
 
-    p_start = None
-    p_end = None
-    if week_number is not None:
-        y = year if year is not None else datetime.now().year
-        p_start = _get_week_start(y, week_number)
-        p_end = _get_week_end(y, week_number)
-    elif month is not None:
-        y = year if year is not None else datetime.now().year
-        p_start = date(y, month, 1)
-        p_end = date(y + 1, 1, 1) - timedelta(days=1) if month == 12 else date(y, month + 1, 1) - timedelta(days=1)
-    elif year is not None:
-        p_start = date(year, 1, 1)
-        p_end = date(year, 12, 31)
+    p_start = fspec["p_start"]
+    p_end = fspec["p_end"]
+    report_join_conditions = _build_report_join_conditions(fspec)
 
-    sd_str = start_date or date_from
-    ed_str = end_date or date_to
-    if isinstance(sd_str, str):
-        try:
-            sd_d = date.fromisoformat(sd_str)
-            p_start = max(p_start, sd_d) if p_start else sd_d
-        except (ValueError, TypeError):
-            pass
-    if isinstance(ed_str, str):
-        try:
-            ed_d = date.fromisoformat(ed_str)
-            p_end = min(p_end, ed_d) if p_end else ed_d
-        except (ValueError, TypeError):
-            pass
-
-    report_join_conditions = [WeeklyReport.vacancy_id == Vacancy.id]
-    if week_number is not None:
-        y = year if year is not None else datetime.now().year
-        report_join_conditions.append(WeeklyReport.week_number == week_number)
-        report_join_conditions.append(WeeklyReport.year == y)
-    elif p_start and p_end:
-        report_join_conditions.append(WeeklyReport.week_start >= p_start)
-        report_join_conditions.append(WeeklyReport.week_start <= p_end)
-    elif p_start:
-        report_join_conditions.append(WeeklyReport.week_start >= p_start)
-    elif p_end:
-        report_join_conditions.append(WeeklyReport.week_start <= p_end)
-
-    explicit_status = get_list('status_name')
-    if not explicit_status:
+    explicit_status = facets["status_name"]
+    if include_inactive_rule and not explicit_status:
         inactive_ids = await _get_inactive_status_ids(db)
         if inactive_ids and (p_start or p_end):
             status_or_conditions = []
@@ -513,18 +664,20 @@ async def _build_reports_agg_query(
         elif p_end:
             conditions.append(or_(Vacancy.open_date <= p_end, Vacancy.open_date.is_(None)))
 
-    if recruiter_id:
-        conditions.append(Vacancy.recruiter_id.in_(recruiter_id))
-    if project_id:
-        conditions.append(Vacancy.project_id.in_(project_id))
+    if include_facets:
+        if fspec["top_recruiter_id"]:
+            conditions.append(Vacancy.recruiter_id.in_(fspec["top_recruiter_id"]))
+        if fspec["top_project_id"]:
+            conditions.append(Vacancy.project_id.in_(fspec["top_project_id"]))
 
-    if vacancy_search:
+    if fspec["vacancy_search"]:
+        vs = fspec["vacancy_search"]
         conditions.append(
-            (Vacancy.position_name.ilike(f"%{vacancy_search}%")) |
-            (Vacancy.vacancy_id.ilike(f"%{vacancy_search}%"))
+            (Vacancy.position_name.ilike(f"%{vs}%")) |
+            (Vacancy.vacancy_id.ilike(f"%{vs}%"))
         )
 
-    eff_search_vid = search_vacancy_id or get_str('search_vacancy_id')
+    eff_search_vid = fspec["search_vacancy_id"]
     if eff_search_vid:
         s_vid = str(eff_search_vid).strip()
         if _is_empty_kw(s_vid):
@@ -541,11 +694,11 @@ async def _build_reports_agg_query(
                 and_(Vacancy.vacancy_id.is_(None), cast(Vacancy.id, String) == s_vid),
             ))
 
-    eff_search_vname = search_vacancy_name or get_str('search_vacancy_name')
+    eff_search_vname = fspec["search_vacancy_name"]
     if eff_search_vname:
         conditions.append(Vacancy.position_name.ilike(f"%{eff_search_vname}%"))
 
-    eff_search_cand = search_candidate or get_str('search_candidate')
+    eff_search_cand = fspec["search_candidate"]
     if eff_search_cand:
         conditions.append(Vacancy.candidate_name.ilike(f"%{eff_search_cand}%"))
 
@@ -586,7 +739,7 @@ async def _build_reports_agg_query(
     ]
     having_conditions = []
     for hkey, hexpr in having_specs:
-        hval = get_str(hkey)
+        hval = fspec["having_metrics"].get(hkey)
         if not hval:
             continue
         if _is_empty_kw(hval):
@@ -594,8 +747,7 @@ async def _build_reports_agg_query(
         elif hval.isdigit():
             having_conditions.append(hexpr == int(hval))
 
-    search_only_active_work = get_str('only_active_work') or get_str('only_with_movements')
-    if search_only_active_work in ('true', '1', 'True'):
+    if fspec["only_active_work"]:
         having_conditions.append(
             (
                 func.coalesce(func.sum(WeeklyReport.resumes_sent), 0) +
@@ -611,6 +763,397 @@ async def _build_reports_agg_query(
         agg_q = agg_q.having(and_(*having_conditions))
 
     return agg_q
+
+
+def _matches_historical_fixed_filters(row: dict, fspec: dict) -> bool:
+    if not row_matches_text_filter(row.get("recruiter_name"), fspec["rec_str"], alt_val=row.get("co_recruiter_name")):
+        return False
+    if not row_matches_text_filter(row.get("co_recruiter_name"), fspec["co_rec_str"]):
+        return False
+
+    if fspec["vacancy_search"]:
+        vs = fspec["vacancy_search"].strip().lower()
+        if vs not in (row.get("vacancy_name") or "").lower() and vs not in (row.get("vacancy_ext_id") or "").lower():
+            return False
+
+    if not row_matches_vacancy_ext_filter(row.get("vacancy_ext_id"), row["id"], fspec["vacancy_ext_id"]):
+        return False
+    if not row_matches_vacancy_ext_filter(row.get("vacancy_ext_id"), row["id"], fspec["search_vacancy_id"]):
+        return False
+
+    if not row_matches_text_filter(row.get("vacancy_name"), fspec["vacancy_name"]):
+        return False
+    if not row_matches_text_filter(row.get("vacancy_name"), fspec["search_vacancy_name"]):
+        return False
+
+    if not row_matches_text_filter(row.get("candidate_name"), fspec["candidate_name"]):
+        return False
+    if not row_matches_text_filter(row.get("candidate_name"), fspec["search_candidate"]):
+        return False
+
+    if not row_matches_text_filter(row.get("feasibility_text"), fspec["search_feasibility_text"], alt_val=row.get("_feasibility_dict_name")):
+        return False
+    if not row_matches_text_filter(row.get("team_lead_text"), fspec["team_lead_name"], alt_val=row.get("_team_lead_dict_name")):
+        return False
+    if not row_matches_text_filter(row.get("city_text"), fspec["city_name"], alt_val=row.get("_city_dict_name")):
+        return False
+
+    for rk in ("recommender_name", "candidate_company", "ex_employee_name", "unit_id", "iqhr_link", "comment"):
+        if not row_matches_text_filter(row.get(rk), fspec[rk]):
+            return False
+
+    if not row_matches_num_filter(row.get("quantity"), fspec["quantity"]):
+        return False
+    if not row_matches_num_filter(row.get("salary_gross"), fspec["salary_gross"]):
+        return False
+    if fspec["work_duration_days"]:
+        s_wd = str(fspec["work_duration_days"]).strip()
+        if _is_empty_kw(s_wd):
+            if row.get("open_date") is not None:
+                return False
+        elif not row_matches_num_filter(row.get("work_duration_days"), s_wd):
+            return False
+
+    if not row_matches_date_filters(
+        row.get("open_date"), point=fspec["open_date"],
+        d_from=fspec["open_date_from"], d_to=fspec["open_date_to"],
+    ):
+        return False
+    if not row_matches_date_filters(
+        row.get("close_date"), point=fspec["close_date"],
+        d_from=fspec["close_date_from"], d_to=fspec["close_date_to"],
+    ):
+        return False
+    if not row_matches_date_filters(
+        row.get("status_changed_at"), point=fspec["status_changed_at"],
+        d_from=fspec["status_changed_at_from"], d_to=fspec["status_changed_at_to"],
+    ):
+        return False
+
+    for hkey, hval in fspec["having_metrics"].items():
+        if not row_matches_num_filter(row.get(hkey, 0), hval, empty_is_zero=True):
+            return False
+
+    if fspec["only_active_work"]:
+        movements = (
+            (row.get("total_resumes_sent") or 0) +
+            (row.get("total_candidates_agreed") or 0) +
+            (row.get("total_interviews_planned") or 0) +
+            (row.get("total_interviews_conducted") or 0) +
+            (row.get("total_offer_made") or 0) +
+            (row.get("total_offer_accepted") or 0)
+        )
+        if movements <= 0:
+            return False
+
+    return True
+
+
+def _make_report_facet_matcher(fspec: dict, inactive_ids: set[int]):
+    facets = fspec["facets"]
+    p_start = fspec["p_start"]
+    p_end = fspec["p_end"]
+    explicit_status = facets["status_name"]
+
+    def _matches(row: dict, exclude_key: Optional[str] = None) -> bool:
+        if exclude_key == "status_name" or not explicit_status:
+            if not row_matches_inactive_period_rule(row, inactive_ids, p_start, p_end):
+                return False
+
+        for fkey, kind, attr in _REPORT_FACET_SPECS:
+            if fkey == exclude_key:
+                continue
+            sel = facets.get(fkey)
+            if not sel:
+                continue
+            if kind == "recruiter":
+                if not row_matches_recruiter_filter(row.get("recruiter_id"), row.get("co_recruiter_id"), sel):
+                    return False
+            elif kind == "rejection":
+                if not row_matches_rejection_filter(row.get("offer_rejection_reason"), sel):
+                    return False
+            else:
+                if not row_matches_dict_filter(row.get(attr), sel):
+                    return False
+        return True
+
+    return _matches
+
+
+async def _load_historical_report_state(
+    db: AsyncSession,
+    current_user: User,
+    fspec: dict,
+):
+    """Загружает и восстанавливает срез отчёта на cutoff_date для исторических периодов."""
+    wr_conds = _build_report_join_conditions(fspec)
+    # Отдельно агрегируем WeeklyReport по vacancy_id за выбранный период
+    wr_where = [c for c in wr_conds if c is not wr_conds[0]]
+    metrics_q = select(
+        WeeklyReport.vacancy_id.label('vacancy_db_id'),
+        func.coalesce(func.sum(WeeklyReport.resumes_sent), 0).label('total_resumes_sent'),
+        func.coalesce(func.sum(WeeklyReport.candidates_agreed), 0).label('total_candidates_agreed'),
+        func.coalesce(func.sum(WeeklyReport.interviews_planned), 0).label('total_interviews_planned'),
+        func.coalesce(func.sum(WeeklyReport.interviews_conducted), 0).label('total_interviews_conducted'),
+        func.coalesce(func.sum(WeeklyReport.offer_made), 0).label('total_offer_made'),
+        func.coalesce(func.sum(WeeklyReport.offer_accepted), 0).label('total_offer_accepted'),
+        func.min(WeeklyReport.created_at).label('first_report_date'),
+        func.max(WeeklyReport.updated_at).label('last_updated'),
+        func.min(WeeklyReport.year).label('min_year'),
+        func.max(WeeklyReport.year).label('max_year'),
+        func.count(WeeklyReport.id).label('report_count'),
+    )
+    if wr_where:
+        metrics_q = metrics_q.where(and_(*wr_where))
+    metrics_q = metrics_q.group_by(WeeklyReport.vacancy_id)
+    metrics_rows = (await db.execute(metrics_q)).all()
+    metrics_map = {m.vacancy_db_id: m for m in metrics_rows}
+
+    vac_q = select(Vacancy).options(*_REPORT_VACANCY_LOAD_OPTIONS)
+    if current_user.role == UserRole.RECRUITER:
+        from datetime import date as _date
+        from models import VacancyDelegation
+        today = _date.today()
+        delegated_subq = (
+            select(VacancyDelegation.vacancy_id)
+            .where(
+                VacancyDelegation.delegated_to_id == current_user.id,
+                VacancyDelegation.is_active == True,
+                VacancyDelegation.start_date <= today,
+                VacancyDelegation.end_date >= today,
+            )
+        )
+        vac_q = vac_q.where(
+            or_(
+                Vacancy.recruiter_id == current_user.id,
+                Vacancy.co_recruiter_id == current_user.id,
+                Vacancy.id.in_(delegated_subq),
+            )
+        )
+
+    vacancies = (await db.execute(vac_q)).scalars().all()
+    refs = await load_reference_maps(db)
+    snapshots = await reconstruct_vacancy_snapshots(
+        db, vacancies, fspec["cutoff_date"], metrics_map, refs
+    )
+    base_rows = [s for s in snapshots if _matches_historical_fixed_filters(s, fspec)]
+    inactive_ids = set(await _get_inactive_status_ids(db))
+    matches_facets = _make_report_facet_matcher(fspec, inactive_ids)
+    return base_rows, matches_facets, refs
+
+
+def _snapshot_to_report_item(s: dict) -> dict:
+    od = s.get("open_date")
+    cd = s.get("close_date")
+    sc = s.get("status_changed_at")
+    frd = s.get("first_report_date")
+    lu = s.get("last_updated") or frd
+    return {
+        "id":                         s["id"],
+        "vacancy_id":                 s["vacancy_id"],
+        "vacancy_ext_id":             s.get("vacancy_ext_id"),
+        "vacancy_name":               s.get("vacancy_name"),
+        "open_date":                  od.isoformat() if od else None,
+        "close_date":                 cd.isoformat() if cd else None,
+        "quantity":                   s.get("quantity"),
+        "level_name":                 s.get("level_name"),
+        "status_name":                s.get("status_name"),
+        "it_role_name":               s.get("it_role_name"),
+        "customer":                   s.get("customer"),
+        "admin_manager_name":         s.get("admin_manager_name"),
+        "team_lead_name":             s.get("team_lead_name"),
+        "recruiter_name":             s.get("recruiter_name"),
+        "co_recruiter_name":          s.get("co_recruiter_name"),
+        "co_recruiter_id":            s.get("co_recruiter_id"),
+        "project_name":               s.get("project_name"),
+        "city_name":                  s.get("city_name"),
+        "source_name":                s.get("source_name"),
+        "internal_transfer_name":     s.get("internal_transfer_name"),
+        "recommender_name":           s.get("recommender_name"),
+        "status_changed_at":          sc.isoformat() if sc else None,
+        "candidate_name":             s.get("candidate_name"),
+        "comment":                    s.get("comment"),
+        "candidate_company":          s.get("candidate_company"),
+        "replacement_type_name":      s.get("replacement_type_name"),
+        "ex_employee_name":           s.get("ex_employee_name"),
+        "unit_id":                    s.get("unit_id"),
+        "employment_type_name":       s.get("employment_type_name"),
+        "feasibility_name":           s.get("feasibility_name"),
+        "iqhr_link":                  s.get("iqhr_link"),
+        "offer_rejection_reason":     s.get("offer_rejection_reason"),
+        "block_name":                 s.get("block_name"),
+        "work_duration_days":         s.get("work_duration_days"),
+        "salary_gross":               s.get("salary_gross"),
+        "year":                       s.get("year", "None"),
+        "total_resumes_sent":         s.get("total_resumes_sent", 0),
+        "total_candidates_agreed":    s.get("total_candidates_agreed", 0),
+        "total_interviews_planned":   s.get("total_interviews_planned", 0),
+        "total_interviews_conducted": s.get("total_interviews_conducted", 0),
+        "total_offer_made":           s.get("total_offer_made", 0),
+        "total_offer_accepted":       s.get("total_offer_accepted", 0),
+        "first_report_date":          frd.isoformat() if frd else None,
+        "last_updated":               lu.isoformat() if lu else None,
+        "report_count":               s.get("report_count", 0),
+    }
+
+
+def _snapshot_to_excel_row(s: dict) -> dict:
+    od = s.get("open_date")
+    cd = s.get("close_date")
+    sc = s.get("status_changed_at")
+    frd = s.get("first_report_date")
+    lu = s.get("last_updated")
+    min_y = s.get("min_year")
+    max_y = s.get("max_year")
+    yr_str = f"{min_y}" if (min_y == max_y and min_y is not None) else (f"{min_y}-{max_y}" if min_y and max_y else "")
+    return {
+        "ID вакансии":                s.get("vacancy_ext_id") or "",
+        "Дата открытия":              od.strftime("%d.%m.%Y") if od else "",
+        "Количество":                 s.get("quantity") if s.get("quantity") is not None else "",
+        "Уровень специалиста":        s.get("level_name") or "",
+        "Вакансия":                   s.get("vacancy_name") or "",
+        "Статус вакансии":            s.get("status_name") or "",
+        "ИТ роль":                    s.get("it_role_name") or "",
+        "Адм. руководитель":          s.get("admin_manager_name") or "",
+        "Тимлид":                     s.get("team_lead_name") or "",
+        "Проект":                     s.get("project_name") or "",
+        "Передано заказчику":         s.get("total_resumes_sent", 0),
+        "Резюме одобрено":            s.get("total_candidates_agreed", 0),
+        "Собеседования факт":         s.get("total_interviews_conducted", 0),
+        "Собеседования план":         s.get("total_interviews_planned", 0),
+        "Оффер сделан":               s.get("total_offer_made", 0),
+        "Оффер принят":               s.get("total_offer_accepted", 0),
+        "Причина отказа от Оффера":   s.get("offer_rejection_reason") or "",
+        "Город":                      s.get("city_name") or "",
+        "Источник найма":             s.get("source_name") or "",
+        "Внутренний перевод":         s.get("internal_transfer_name") or "",
+        "ФИО рекомендателя":          s.get("recommender_name") or "",
+        "Дата изм. статуса":          sc.strftime("%d.%m.%Y") if sc else "",
+        "Дата закрытия":              cd.strftime("%d.%m.%Y") if cd else "",
+        "ФИО кандидата":              s.get("candidate_name") or "",
+        "Комментарий":                s.get("comment") or "",
+        "Компания кандидата":         s.get("candidate_company") or "",
+        "Новая / Замена":             s.get("replacement_type_name") or "",
+        "ФИО бывшего сотр.":          s.get("ex_employee_name") or "",
+        "ID ШЕ":                      s.get("unit_id") or "",
+        "Вид занятости":              s.get("employment_type_name") or "",
+        "ТЭО проекта":                s.get("feasibility_name") or "",
+        "Ссылка IQHR":                s.get("iqhr_link") or "",
+        "Рекрутер":                   s.get("recruiter_name") or "",
+        "Доп. рекрутер":              s.get("co_recruiter_name") or "",
+        "Блок":                       s.get("block_name") or "",
+        "Срок работы (дней)":         s.get("work_duration_days") if s.get("work_duration_days") is not None else "",
+        "Зарплата кандидатов Gross":  s.get("salary_gross") or "",
+        "Год":                        yr_str,
+        "Кол-во отчётов":             s.get("report_count", 0),
+        "Дата создания":              frd.strftime("%d.%m.%Y %H:%M") if frd else "",
+        "Дата обновления":            lu.strftime("%d.%m.%Y %H:%M") if lu else "",
+    }
+
+
+def _write_reports_excel_response(excel_rows: list[dict]) -> Response:
+    df = pd.DataFrame(excel_rows)
+    output = BytesIO()
+    with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
+        df.to_excel(writer, sheet_name="Отчеты", index=False)
+        if len(excel_rows) > 0:
+            wb = writer.book
+            ws = writer.sheets["Отчеты"]
+            ws.autofilter(0, 0, len(excel_rows), len(df.columns) - 1)
+            hdr_fmt = wb.add_format({
+                'bold': True, 'bg_color': '#F5F5F5', 'border': 1,
+                'align': 'center', 'valign': 'vcenter', 'text_wrap': True,
+            })
+            for idx, col in enumerate(df.columns):
+                max_len = max(df[col].astype(str).map(len).max() if len(df) > 0 else 0, len(col)) + 2
+                ws.set_column(idx, idx, min(max_len, 40))
+                ws.write(0, idx, col, hdr_fmt)
+            ws.freeze_panes(1, 0)
+    output.seek(0)
+
+    filename = f"reports_export_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+    return Response(
+        content=output.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/filter-options")
+async def get_report_filter_options(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    year: Optional[int] = Query(None),
+    week_number: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
+    recruiter_id: Optional[List[int]] = Query(None),
+    project_id: Optional[List[int]] = Query(None),
+    vacancy_search: Optional[str] = Query(None),
+    search_vacancy_id: Optional[str] = Query(None),
+    search_vacancy_name: Optional[str] = Query(None),
+    search_recruiter: Optional[str] = Query(None),
+    search_candidate: Optional[str] = Query(None),
+):
+    """
+    Возвращает взаимозависимые опции фильтров столбцов для вкладки «Отчеты»
+    с учётом периода (включая исторический срез) и всех остальных активных фильтров.
+    """
+    fspec = _parse_reports_filter_spec(
+        request,
+        year=year, week_number=week_number, month=month,
+        start_date=start_date, end_date=end_date, date_from=date_from, date_to=date_to,
+        recruiter_id=recruiter_id, project_id=project_id,
+        vacancy_search=vacancy_search, search_vacancy_id=search_vacancy_id,
+        search_vacancy_name=search_vacancy_name, search_recruiter=search_recruiter,
+        search_candidate=search_candidate,
+    )
+
+    if fspec["cutoff_date"] is not None:
+        base_rows, matches_facets, refs = await _load_historical_report_state(db, current_user, fspec)
+        return compute_faceted_options(
+            base_rows, matches_facets, refs, field_specs=_REPORT_FACET_SPECS
+        )
+
+    agg_q = await _build_reports_agg_query(
+        db=db, request=request, current_user=current_user,
+        fspec=fspec, include_facets=False, include_inactive_rule=False,
+    )
+    matched_subq = agg_q.subquery()
+    base_rows_q = (
+        select(
+            Vacancy.id,
+            Vacancy.level_id,
+            Vacancy.status_id,
+            Vacancy.it_role_id,
+            Vacancy.admin_manager_id,
+            Vacancy.project_id,
+            Vacancy.source_id,
+            Vacancy.internal_transfer_id,
+            Vacancy.replacement_type_id,
+            Vacancy.employment_type_id,
+            Vacancy.block_id,
+            Vacancy.recruiter_id,
+            Vacancy.co_recruiter_id,
+            Vacancy.offer_rejection_reason,
+            Vacancy.open_date,
+            Vacancy.close_date,
+            Vacancy.status_changed_at,
+        )
+        .join(matched_subq, Vacancy.id == matched_subq.c.vacancy_db_id)
+    )
+    rows = [dict(r._mapping) for r in (await db.execute(base_rows_q)).all()]
+    refs = await load_reference_maps(db)
+    inactive_ids = set(await _get_inactive_status_ids(db))
+    matches_facets = _make_report_facet_matcher(fspec, inactive_ids)
+
+    return compute_faceted_options(
+        rows, matches_facets, refs, field_specs=_REPORT_FACET_SPECS
+    )
 
 
 @router.get("/all")
@@ -640,31 +1183,29 @@ async def get_all_reports(
     search_status: Optional[str] = Query(None),
     search_candidate: Optional[str] = Query(None),
 ):
-\
-\
-\
-\
-\
-       
-                                                
+    fspec = _parse_reports_filter_spec(
+        request,
+        year=year, week_number=week_number, month=month,
+        start_date=start_date, end_date=end_date, date_from=date_from, date_to=date_to,
+        recruiter_id=recruiter_id, project_id=project_id,
+        vacancy_search=vacancy_search, search_vacancy_id=search_vacancy_id,
+        search_vacancy_name=search_vacancy_name, search_recruiter=search_recruiter,
+        search_candidate=search_candidate,
+    )
+
+    if fspec["cutoff_date"] is not None:
+        base_rows, matches_facets, _ = await _load_historical_report_state(db, current_user, fspec)
+        matched = [r for r in base_rows if matches_facets(r)]
+        total = len(matched)
+        ordered = sort_snapshot_rows(matched, sort_field=sort_field, sort_order=sort_order)
+        page_rows = ordered[skip: skip + limit]
+        return {"items": [_snapshot_to_report_item(s) for s in page_rows], "total": total}
+
     agg_q = await _build_reports_agg_query(
         db=db,
         request=request,
         current_user=current_user,
-        year=year,
-        week_number=week_number,
-        month=month,
-        start_date=start_date,
-        end_date=end_date,
-        date_from=date_from,
-        date_to=date_to,
-        recruiter_id=recruiter_id,
-        project_id=project_id,
-        vacancy_search=vacancy_search,
-        search_vacancy_id=search_vacancy_id,
-        search_vacancy_name=search_vacancy_name,
-        search_recruiter=search_recruiter,
-        search_candidate=search_candidate,
+        fspec=fspec,
     )
 
     count_subq = agg_q.subquery()
@@ -690,61 +1231,21 @@ async def get_all_reports(
     else:
         vac_map = {}
 
+    from services.vacancy_snapshot_service import _baseline_vacancy_dict, _finalize_computed_fields
     items = []
     for r in rows:
         v = vac_map.get(r.vacancy_db_id)
-        items.append({
-            "id": r.vacancy_db_id,
-            "vacancy_id": r.vacancy_db_id,
-            "vacancy_ext_id": r.vacancy_ext_id,
-            "vacancy_name": r.vacancy_name,
-            "open_date": v.open_date.isoformat() if v and v.open_date else None,
-            "close_date": v.close_date.isoformat() if v and v.close_date else None,
-            "quantity": v.quantity if v else None,
-            "level_name": v.level.value if v and v.level else None,
-            "status_name": v.status.value if v and v.status else None,
-            "it_role_name": v.it_role.value if v and v.it_role else None,
-            # customer — только admin_manager (без fallback к project)
-            "customer": v.admin_manager.value if v and v.admin_manager else None,
-            "admin_manager_name": v.admin_manager.value if v and v.admin_manager else None,
-            "team_lead_name": (v.team_lead.value if v.team_lead else (v.team_lead_text or None)) if v else None,
-            "recruiter_name": v.recruiter.full_name if v and v.recruiter else None,
-            "co_recruiter_name": v.co_recruiter.full_name if v and v.co_recruiter else None,
-            "co_recruiter_id": v.co_recruiter_id if v else None,
-            "project_name": v.project.value if v and v.project else None,
-            "city_name": v.city.value if v and v.city else (v.city_text if v else None),
-            "source_name": v.source.value if v and v.source else None,
-            "internal_transfer_name": v.internal_transfer.value if v and v.internal_transfer else None,
-            "recommender_name": v.recommender_name if v else None,
-            "status_changed_at": v.status_changed_at.isoformat() if v and v.status_changed_at else None,
-            "candidate_name": v.candidate_name if v else None,
-            "comment": v.comment if v else None,
-            "candidate_company": v.candidate_company if v else None,
-            "replacement_type_name": v.replacement_type.value if v and v.replacement_type else None,
-            "ex_employee_name": v.ex_employee_name if v else None,
-            "unit_id": v.unit_id if v else None,
-            "employment_type_name": v.employment_type.value if v and v.employment_type else None,
-            "feasibility_name": (v.feasibility_text or (v.feasibility.value if v.feasibility else None)) if v else None,
-            "iqhr_link": v.iqhr_link if v else None,
-            "offer_rejection_reason": v.offer_rejection_reason if v else None,
-            "block_name": v.block.value if v and v.block else None,
-            "work_duration_days": v.work_duration_days if v else None,
-            "salary_gross": v.salary_gross if v else None,
-            "year": f"{r.min_year}" if r.min_year == r.max_year else f"{r.min_year}-{r.max_year}",
-            "total_resumes_sent": r.total_resumes_sent or 0,
-            "total_candidates_agreed": r.total_candidates_agreed or 0,
-            "total_interviews_planned": r.total_interviews_planned or 0,
-            "total_interviews_conducted": r.total_interviews_conducted or 0,
-            "total_offer_made": r.total_offer_made or 0,
-            "total_offer_accepted": r.total_offer_accepted or 0,
-            "first_report_date": r.first_report_date.isoformat() if r.first_report_date else None,
-            "last_updated": r.last_updated.isoformat() if r.last_updated else (
-                r.first_report_date.isoformat() if r.first_report_date else None
-            ),
-            "report_count": r.report_count,
-        })
+        if v:
+            snap = _finalize_computed_fields(_baseline_vacancy_dict(v, r), as_of_date=None)
+            items.append(_snapshot_to_report_item(snap))
+        else:
+            items.append({
+                "id": r.vacancy_db_id, "vacancy_id": r.vacancy_db_id,
+                "vacancy_ext_id": r.vacancy_ext_id, "vacancy_name": r.vacancy_name,
+            })
 
     return {"items": items, "total": total}
+
 
 @router.get("/all/export")
 async def export_all_reports(
@@ -767,23 +1268,26 @@ async def export_all_reports(
     search_vacancy_name: Optional[str] = Query(None),
     search_candidate: Optional[str] = Query(None),
 ):
+    fspec = _parse_reports_filter_spec(
+        request,
+        year=year, week_number=week_number, month=month,
+        start_date=start_date, end_date=end_date, date_from=date_from, date_to=date_to,
+        recruiter_id=recruiter_id, project_id=project_id,
+        vacancy_search=vacancy_search, search_vacancy_id=search_vacancy_id,
+        search_vacancy_name=search_vacancy_name, search_candidate=search_candidate,
+    )
+
+    if fspec["cutoff_date"] is not None:
+        base_rows, matches_facets, _ = await _load_historical_report_state(db, current_user, fspec)
+        matched = [r for r in base_rows if matches_facets(r)]
+        ordered = sort_snapshot_rows(matched, sort_field=sort_field, sort_order=sort_order)
+        return _write_reports_excel_response([_snapshot_to_excel_row(s) for s in ordered])
+
     agg_q = await _build_reports_agg_query(
         db=db,
         request=request,
         current_user=current_user,
-        year=year,
-        week_number=week_number,
-        month=month,
-        start_date=start_date,
-        end_date=end_date,
-        date_from=date_from,
-        date_to=date_to,
-        recruiter_id=recruiter_id,
-        project_id=project_id,
-        vacancy_search=vacancy_search,
-        search_vacancy_id=search_vacancy_id,
-        search_vacancy_name=search_vacancy_name,
-        search_candidate=search_candidate,
+        fspec=fspec,
     )
 
     dialect_name = getattr(getattr(db, "bind", None), "dialect", None)
@@ -803,85 +1307,15 @@ async def export_all_reports(
         vac_result = await db.execute(vac_q)
         vac_map = {v.id: v for v in vac_result.scalars().all()}
 
+    from services.vacancy_snapshot_service import _baseline_vacancy_dict, _finalize_computed_fields
     excel_rows = []
     for r in rows:
         v = vac_map.get(r.vacancy_db_id)
-        excel_rows.append({
-            "ID вакансии": r.vacancy_ext_id or "",
-            "Дата открытия": v.open_date.strftime("%d.%m.%Y") if v and v.open_date else "",
-            "Количество": v.quantity if v else "",
-            "Уровень специалиста": v.level.value if v and v.level else "",
-            "Вакансия": r.vacancy_name or "",
-            "Статус вакансии": v.status.value if v and v.status else "",
-            "ИТ роль": v.it_role.value if v and v.it_role else "",
-            "Адм. руководитель": v.admin_manager.value if v and v.admin_manager else "",
-            "Тимлид": (v.team_lead.value if v.team_lead else (v.team_lead_text or "")) if v else "",
-            "Проект": v.project.value if v and v.project else "",
-            "Передано заказчику": r.total_resumes_sent or 0,
-            "Резюме одобрено": r.total_candidates_agreed or 0,
-            "Собеседования факт": r.total_interviews_conducted or 0,
-            "Собеседования план": r.total_interviews_planned or 0,
-            "Оффер сделан": r.total_offer_made or 0,
-            "Оффер принят": r.total_offer_accepted or 0,
-            "Причина отказа от Оффера": v.offer_rejection_reason or "" if v else "",
-            "Город": (v.city.value if v and v.city else (v.city_text or "")) if v else "",
-            "Источник найма": v.source.value if v and v.source else "",
-            "Внутренний перевод": v.internal_transfer.value if v and v.internal_transfer else "",
-            "ФИО рекомендателя": v.recommender_name or "" if v else "",
-            "Дата изм. статуса": v.status_changed_at.strftime("%d.%m.%Y") if v and v.status_changed_at else "",
-            "Дата закрытия": v.close_date.strftime("%d.%m.%Y") if v and v.close_date else "",
-            "ФИО кандидата": v.candidate_name or "" if v else "",
-            "Комментарий": v.comment or "" if v else "",
-            "Компания кандидата": v.candidate_company or "" if v else "",
-            "Новая / Замена": v.replacement_type.value if v and v.replacement_type else "",
-            "ФИО бывшего сотр.": v.ex_employee_name or "" if v else "",
-            "ID ШЕ": v.unit_id or "" if v else "",
-            "Вид занятости": v.employment_type.value if v and v.employment_type else "",
-            "ТЭО проекта": (v.feasibility_text or (v.feasibility.value if v.feasibility else "")) if v else "",
-            "Ссылка IQHR": (v.iqhr_link or "") if v else "",
-            "Рекрутер": v.recruiter.full_name if v and v.recruiter else "",
-            "Доп. рекрутер": v.co_recruiter.full_name if v and v.co_recruiter else "",
-            "Блок": v.block.value if v and v.block else "",
-            "Срок работы (дней)": v.work_duration_days if v and v.work_duration_days is not None else "",
-            "Зарплата кандидатов Gross": v.salary_gross or "" if v else "",
-            "Год": f"{r.min_year}" if r.min_year == r.max_year else (f"{r.min_year}-{r.max_year}" if r.min_year and r.max_year else ""),
-            "Кол-во отчётов": r.report_count or 0,
-            "Дата создания": r.first_report_date.strftime("%d.%m.%Y %H:%M") if r.first_report_date else "",
-            "Дата обновления": r.last_updated.strftime("%d.%m.%Y %H:%M") if r.last_updated else "",
-        })
+        if v:
+            snap = _finalize_computed_fields(_baseline_vacancy_dict(v, r), as_of_date=None)
+            excel_rows.append(_snapshot_to_excel_row(snap))
 
-    df = pd.DataFrame(excel_rows)
-    output = BytesIO()
-    with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
-        df.to_excel(writer, sheet_name="Отчеты", index=False)
-        if len(excel_rows) > 0:
-            wb = writer.book
-            ws = writer.sheets["Отчеты"]
-                                                                      
-            ws.autofilter(0, 0, len(excel_rows), len(df.columns) - 1)
-                                       
-            hdr_fmt = wb.add_format({
-                'bold': True, 'bg_color': '#F5F5F5', 'border': 1,
-                'align': 'center', 'valign': 'vcenter', 'text_wrap': True,
-            })
-            num_fmt  = wb.add_format({'num_format': '#,##0'})
-            date_fmt = wb.add_format({'num_format': 'dd.mm.yy'})
-            for idx, col in enumerate(df.columns):
-                                
-                max_len = max(df[col].astype(str).map(len).max() if len(df) > 0 else 0, len(col)) + 2
-                ws.set_column(idx, idx, min(max_len, 40))
-                                      
-                ws.write(0, idx, col, hdr_fmt)
-                                      
-            ws.freeze_panes(1, 0)
-    output.seek(0)
-
-    filename = f"reports_export_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
-    return Response(
-        content=output.getvalue(),
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+    return _write_reports_excel_response(excel_rows)
 
 @router.get("/{report_id}", response_model=WeeklyReportResponse)
 async def get_report(

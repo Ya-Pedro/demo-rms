@@ -18,6 +18,7 @@ import {
   createDateFilterDropdown,
   createTextFilterDropdown,
   createNumberFilterDropdown,
+  buildFacetColumnFilters,
 } from '../components/TableFilterDropdowns';
 import './statusRows.css';
 
@@ -216,6 +217,7 @@ const ReportsPage = () => {
 
   const [data, setData] = useState([]);
   const [dictionaries, setDictionaries] = useState({});
+  const [filterOptions, setFilterOptions] = useState(null);
 
   useEffect(() => {
     const loadDictionaries = async () => {
@@ -390,13 +392,22 @@ const ReportsPage = () => {
       if (svid?.trim()) p.append('search_vacancy_id', svid.trim());
       if (oaw) p.append('only_active_work', 'true');
 
-      const res = await api.get(`/reports/all?${p.toString()}`);
+      const optsParams = new URLSearchParams(p.toString());
+      ['skip', 'limit', 'sort_field', 'sort_order'].forEach(k => optsParams.delete(k));
+
+      const [res, optsRes] = await Promise.all([
+        api.get(`/reports/all?${p.toString()}`),
+        api.get(`/reports/filter-options?${optsParams.toString()}`).catch(() => null),
+      ]);
 
       // Игнорируем устаревшие ответы
       if (reqId !== latestReqRef.current) return;
 
       setData(res.data.items || []);
       setTotal(res.data.total || 0);
+      if (optsRes?.data) {
+        setFilterOptions(optsRes.data);
+      }
     } catch (err) {
       if (reqId === latestReqRef.current) {
         message.error('Ошибка загрузки отчётов');
@@ -600,18 +611,23 @@ const ReportsPage = () => {
   };
 
   // ─── Хелпер для словарных фильтров ───────────────────────────────────────
-  const dictFilter = useCallback((items) => ({
-    filters: [
-      ...(items || []).map(d => ({ text: d.value, value: d.id })),
-      { text: 'Без указания', value: 0 },
-    ],
+  const dictFilter = useCallback((colKey, items) => ({
+    filters: buildFacetColumnFilters({
+      facet: filterOptions?.[colKey],
+      fallbackItems: items || [],
+      selectedValues: filteredInfo?.[colKey],
+      emptyValue: 0,
+    }),
     filterSearch: true,
     filterDropdownProps: { getPopupContainer },
-  }), []);
+  }), [filterOptions, filteredInfo]);
 
   // ─── Колонки (useMemo как в VacancyTable) ────────────────────────────────
   const columns = useMemo(() => {
     const fi = filteredInfo;
+    const rejectionFallback = (dictionaries.offer_rejection_reason && dictionaries.offer_rejection_reason.length > 0)
+      ? dictionaries.offer_rejection_reason.map(r => ({ id: r.value, value: r.value }))
+      : OFFER_REJECTION_REASONS.map(r => ({ id: r.value, value: r.label }));
     const rawColumns = [
       {
         title:'№', key:'_idx', width:70, fixed:'left', align:'center',
@@ -642,7 +658,7 @@ const ReportsPage = () => {
         title:'Уровень специалиста', dataIndex:'level_name', key:'level_name', width:130,
         ...mkSort('level_name'),
         filteredValue: fi['level_name'] || null,
-        ...dictFilter(dictionaries?.specialist_level),
+        ...dictFilter('level_name', dictionaries?.specialist_level),
         render: v => v || '-',
       },
       {
@@ -656,21 +672,21 @@ const ReportsPage = () => {
         title:'Статус вакансии', dataIndex:'status_name', key:'status_name', width:180,
         ...mkSort('status_name'),
         filteredValue: fi['status_name'] || null,
-        ...dictFilter(dictionaries?.vacancy_status),
+        ...dictFilter('status_name', dictionaries?.vacancy_status),
         render: v => v ? <span>{v}</span> : '-',
       },
       {
         title:'ИТ роль', dataIndex:'it_role_name', key:'it_role_name', width:140, ellipsis:true,
         ...mkSort('it_role_name'),
         filteredValue: fi['it_role_name'] || null,
-        ...dictFilter(dictionaries?.it_role),
+        ...dictFilter('it_role_name', dictionaries?.it_role),
         render: v => v || '-',
       },
       {
         title:'Адм. руководитель', dataIndex:'admin_manager_name', key:'customer', width:180, ellipsis:true,
         ...mkSort('customer'),
         filteredValue: fi['customer'] || null,
-        ...dictFilter(dictionaries?.admin_manager),
+        ...dictFilter('customer', dictionaries?.admin_manager),
         render: v => v || '-',
       },
       {
@@ -684,7 +700,7 @@ const ReportsPage = () => {
         title:'Проект', dataIndex:'project_name', key:'project_name', width:150, ellipsis:true,
         ...mkSort('project_name'),
         filteredValue: fi['project_name'] || null,
-        ...dictFilter(dictionaries?.project),
+        ...dictFilter('project_name', dictionaries?.project),
         render: v => v || '-',
       },
       {
@@ -733,12 +749,12 @@ const ReportsPage = () => {
         title:'Причина отказа от Оффера', dataIndex:'offer_rejection_reason', key:'offer_rejection_reason', width: 170, ellipsis: true,
         ...mkSort('offer_rejection_reason'),
         filteredValue: fi['offer_rejection_reason'] || null,
-        filters: [
-          ...((dictionaries.offer_rejection_reason && dictionaries.offer_rejection_reason.length > 0)
-            ? dictionaries.offer_rejection_reason.map(r => ({ text: r.value, value: r.value }))
-            : OFFER_REJECTION_REASONS.map(r => ({ text: r.label, value: r.value }))),
-          { text: 'Без указания', value: '__empty__' },
-        ],
+        filters: buildFacetColumnFilters({
+          facet: filterOptions?.offer_rejection_reason,
+          fallbackItems: rejectionFallback,
+          selectedValues: fi['offer_rejection_reason'],
+          emptyValue: '__empty__',
+        }),
         filterSearch: true,
         filterDropdownProps: { getPopupContainer },
         render: v => v || '-',
@@ -754,14 +770,14 @@ const ReportsPage = () => {
         title:'Источник найма', dataIndex:'source_name', key:'source_name', width:140,
         ...mkSort('source_name'),
         filteredValue: fi['source_name'] || null,
-        ...dictFilter(dictionaries?.source),
+        ...dictFilter('source_name', dictionaries?.source),
         render: v => v || '-',
       },
       {
         title:'Внутр. перевод', dataIndex:'internal_transfer_name', key:'internal_transfer_name', width:140,
         ...mkSort('internal_transfer_name'),
         filteredValue: fi['internal_transfer_name'] || null,
-        ...dictFilter(dictionaries?.internal_transfer),
+        ...dictFilter('internal_transfer_name', dictionaries?.internal_transfer),
         render: v => v || '-',
       },
       {
@@ -810,7 +826,7 @@ const ReportsPage = () => {
         title:'Новая / Замена', dataIndex:'replacement_type_name', key:'replacement_type_name', width:120,
         ...mkSort('replacement_type_name'),
         filteredValue: fi['replacement_type_name'] || null,
-        ...dictFilter(dictionaries?.replacement_type),
+        ...dictFilter('replacement_type_name', dictionaries?.replacement_type),
         render: v => v || '-',
       },
       {
@@ -831,7 +847,7 @@ const ReportsPage = () => {
         title:'Вид занятости', dataIndex:'employment_type_name', key:'employment_type_name', width:170,
         ...mkSort('employment_type_name'),
         filteredValue: fi['employment_type_name'] || null,
-        ...dictFilter(dictionaries?.employment_type),
+        ...dictFilter('employment_type_name', dictionaries?.employment_type),
         render: v => v || '-',
       },
       {
@@ -862,21 +878,21 @@ const ReportsPage = () => {
         title:'Рекрутер', dataIndex:'recruiter_name', key:'recruiter_name', width:160, ellipsis:true,
         ...mkSort('recruiter_name'),
         filteredValue: fi['recruiter_name'] || null,
-        ...dictFilter(dictionaries?.recruiter),
+        ...dictFilter('recruiter_name', dictionaries?.recruiter),
         render: (v, r) => v || r.recruiter?.full_name || '-',
       },
       {
         title:'Доп. рекрутер', dataIndex:'co_recruiter_name', key:'co_recruiter_name', width:160, ellipsis:true,
         ...mkSort('co_recruiter_name'),
         filteredValue: fi['co_recruiter_name'] || null,
-        ...dictFilter(dictionaries?.recruiter),
+        ...dictFilter('co_recruiter_name', dictionaries?.recruiter),
         render: (v, r) => v || r.co_recruiter?.full_name || '-',
       },
       {
         title:'Блок', dataIndex:'block_name', key:'block_name', width:140, ellipsis:true,
         ...mkSort('block_name'),
         filteredValue: fi['block_name'] || null,
-        ...dictFilter(dictionaries?.block),
+        ...dictFilter('block_name', dictionaries?.block),
         render: v => v || '-',
       },
       {
@@ -936,7 +952,7 @@ const ReportsPage = () => {
       };
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filteredInfo, sortedInfo, dictionaries, curPage, pageSize, dictFilter, columnWidths, handleResize]);
+  }, [filteredInfo, sortedInfo, dictionaries, filterOptions, curPage, pageSize, dictFilter, columnWidths, handleResize]);
 
   const tableWidth = useMemo(() => {
     return columns.reduce((acc, col) => acc + (col.width || 100), 0);

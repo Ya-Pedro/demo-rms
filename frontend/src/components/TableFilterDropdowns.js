@@ -164,3 +164,46 @@ export const createNumberFilterDropdown = ({
   filterDropdownProps: { getPopupContainer },
   ...(showSearchIcon ? { filterIcon: filtered => <SearchOutlined style={{ color: filtered ? '#1890ff' : undefined }} /> } : {}),
 });
+
+/**
+ * Builds Ant Design column `filters` array from backend interdependent facet options.
+ * When `facet` is loaded, only matching values (plus `Без указания` if present) are shown.
+ * Any currently-checked values remain visible so the user can always uncheck them.
+ */
+export const buildFacetColumnFilters = ({
+  facet,
+  fallbackItems = [],
+  excludeIds = [],
+  selectedValues = [],
+  emptyValue = 0,
+  emptyLabel = 'Без указания',
+}) => {
+  const excludedSet = new Set(excludeIds || []);
+  const selected = Array.isArray(selectedValues) ? selectedValues : [];
+
+  if (!facet) {
+    return [
+      ...(fallbackItems || [])
+        .filter(d => !excludedSet.has(d.id))
+        .map(d => ({ text: d.value, value: d.id })),
+      { text: emptyLabel, value: emptyValue },
+    ];
+  }
+
+  const list = (facet.items || []).filter(d => !excludedSet.has(d.id));
+  const seen = new Set(list.map(d => d.id));
+  const fallbackMap = new Map((fallbackItems || []).map(d => [d.id, d.value]));
+
+  for (const sel of selected) {
+    if (sel !== emptyValue && !seen.has(sel) && !excludedSet.has(sel)) {
+      list.push({ id: sel, value: fallbackMap.get(sel) ?? String(sel) });
+      seen.add(sel);
+    }
+  }
+
+  const filters = list.map(d => ({ text: d.value, value: d.id }));
+  if (facet.has_empty || selected.includes(emptyValue)) {
+    filters.push({ text: emptyLabel, value: emptyValue });
+  }
+  return filters;
+};

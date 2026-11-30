@@ -303,6 +303,8 @@ class VacancyHistoryService:
         user: User,
         offer_rejection_reason: Optional[str] = None,
         comment: Optional[str] = None,
+        old_offer_rejection_reason: Optional[str] = None,
+        old_comment: Optional[str] = None,
     ) -> None:
         changes: dict = {}
         for field, label in REPORT_FIELD_LABELS.items():
@@ -310,8 +312,9 @@ class VacancyHistoryService:
             if v:
                 changes[label] = {"old": "—", "new": str(v)}
 
+        norm_old_comment = (old_comment or "").strip() or "—"
         if comment and str(comment).strip():
-            changes["Комментарий"] = {"old": "—", "new": str(comment).strip()}
+            changes["Комментарий"] = {"old": norm_old_comment, "new": str(comment).strip()}
 
         if not changes:
             changes["Неделя"] = {"old": "—", "new": f"Неделя {week_number}, {year}"}
@@ -327,12 +330,13 @@ class VacancyHistoryService:
 
         # Track offer rejection reason separately if provided
         if offer_rejection_reason and str(offer_rejection_reason).strip():
+            norm_old_reason = (old_offer_rejection_reason or "").strip() or "—"
             self._add(VacancyHistory(
                 vacancy_id=vacancy_id,
                 user_id=user.id,
                 action_type="OFFER_REJECTION",
                 changes=json.dumps({
-                    "Причина отказа от оффера": {"old": "—", "new": str(offer_rejection_reason).strip()},
+                    "Причина отказа от оффера": {"old": norm_old_reason, "new": str(offer_rejection_reason).strip()},
                     "Неделя": {"old": "—", "new": f"Неделя {week_number}, {year}"},
                 }, ensure_ascii=False),
                 vacancy_snapshot=vacancy_name,

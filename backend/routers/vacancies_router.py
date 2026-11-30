@@ -3,7 +3,7 @@
 \
 \
    
-from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from typing import Optional, List, Dict, Any, Tuple
@@ -200,6 +200,183 @@ async def bulk_assign_recruiter(
 
     await FastAPICache.clear(namespace="dashboards")
     return {"assigned": assigned, "assigned_count": assigned, "errors": errors}
+
+
+_VACANCY_FACET_SPECS = [
+    ("level_id",               "dict",        "level_id"),
+    ("status_id",              "dict",        "status_id"),
+    ("it_role_id",             "dict",        "it_role_id"),
+    ("admin_manager_id",       "dict",        "admin_manager_id"),
+    ("project_id",             "dict",        "project_id"),
+    ("source_id",              "dict",        "source_id"),
+    ("internal_transfer_id",   "dict",        "internal_transfer_id"),
+    ("replacement_type_id",    "dict",        "replacement_type_id"),
+    ("employment_type_id",     "dict",        "employment_type_id"),
+    ("block_id",               "dict",        "block_id"),
+    ("feasibility_id",         "feasibility", "feasibility_id"),
+    ("recruiter_id",           "recruiter",   "recruiter_id"),
+    ("co_recruiter_id",        "user",        "co_recruiter_id"),
+    ("offer_rejection_reason", "rejection",   "offer_rejection_reason"),
+]
+
+_VACANCY_FIXED_STR_PARAMS = (
+    "search", "search_vacancy_id", "search_position_name", "position_name",
+    "search_candidate_name", "candidate_name", "search_candidate_company", "candidate_company",
+    "search_ex_employee_name", "ex_employee_name", "search_unit_id", "unit_id",
+    "search_iqhr_link", "iqhr_link", "search_salary_gross", "salary_gross",
+    "search_city_text", "city_text", "search_team_lead_text", "team_lead_text",
+    "search_feasibility_text", "feasibility_text", "search_comment", "comment",
+    "search_recommender_name", "recommender_name", "search_recruiter", "search_co_recruiter",
+    "search_quantity", "quantity", "search_work_duration_days", "work_duration_days",
+    "search_resume_at_customer", "resume_at_customer",
+    "search_resume_approved", "resume_approved",
+    "search_interviews_fact", "interviews_fact",
+    "search_interviews_plan", "interviews_plan",
+    "search_offer_made", "offer_made",
+    "search_offer_accepted", "offer_accepted",
+    "search_open_date", "open_date", "search_open_date_from", "open_date_from", "search_open_date_to", "open_date_to",
+    "search_close_date", "close_date", "search_close_date_from", "close_date_from", "search_close_date_to", "close_date_to",
+    "search_status_changed_at", "status_changed_at",
+    "search_status_changed_at_from", "status_changed_at_from",
+    "search_status_changed_at_to", "status_changed_at_to",
+)
+
+
+@router.get("/filter-options")
+async def get_vacancy_filter_options(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Возвращает взаимозависимые опции фильтров столбцов для вкладки «Вакансии».
+    Для каждой колонки применяются все активные фильтры, кроме фильтра самой этой колонки.
+    """
+    from services.vacancy_filter import apply_vacancy_filters
+    from services.vacancy_snapshot_service import (
+        load_reference_maps,
+        row_matches_dict_filter,
+        row_matches_recruiter_filter,
+        row_matches_rejection_filter,
+        compute_faceted_options,
+    )
+
+    qp = request.query_params
+
+    def _get_int_list(key: str) -> Optional[List[int]]:
+        vals = qp.getlist(key)
+        res = [int(v) for v in vals if v.lstrip("-").isdigit()]
+        return res if res else None
+
+    def _get_str(key: str) -> Optional[str]:
+        v = qp.get(key)
+        return v if v else None
+
+    exclude_status_id = _get_int_list("exclude_status_id")
+    fixed_params: Dict[str, Any] = {}
+    if exclude_status_id:
+        fixed_params["exclude_status_id"] = exclude_status_id
+    for pk in ("city_id", "team_lead_id"):
+        vals = _get_int_list(pk)
+        if vals:
+            fixed_params[pk] = vals
+    for sk in _VACANCY_FIXED_STR_PARAMS:
+        sv = _get_str(sk)
+        if sv is not None:
+            fixed_params[sk] = sv
+
+    # Собираем алиасы, как в get_vacancies
+    fixed_params["search_recommender_name"] = fixed_params.get("search_recommender_name") or fixed_params.get("recommender_name")
+    fixed_params["search_open_date"] = fixed_params.get("search_open_date") or fixed_params.get("open_date")
+    fixed_params["search_close_date"] = fixed_params.get("search_close_date") or fixed_params.get("close_date")
+    fixed_params["search_status_changed_at"] = fixed_params.get("search_status_changed_at") or fixed_params.get("status_changed_at")
+    fixed_params["search_open_date_from"] = fixed_params.get("search_open_date_from") or fixed_params.get("open_date_from")
+    fixed_params["search_open_date_to"] = fixed_params.get("search_open_date_to") or fixed_params.get("open_date_to")
+    fixed_params["search_close_date_from"] = fixed_params.get("search_close_date_from") or fixed_params.get("close_date_from")
+    fixed_params["search_close_date_to"] = fixed_params.get("search_close_date_to") or fixed_params.get("close_date_to")
+    fixed_params["search_status_changed_at_from"] = fixed_params.get("search_status_changed_at_from") or fixed_params.get("status_changed_at_from")
+    fixed_params["search_status_changed_at_to"] = fixed_params.get("search_status_changed_at_to") or fixed_params.get("status_changed_at_to")
+    for alias_pair in (
+        ("search_vacancy_id", "vacancy_id"),
+        ("search_quantity", "quantity"),
+        ("search_salary_gross", "salary_gross"),
+        ("search_work_duration_days", "work_duration_days"),
+        ("search_resume_at_customer", "resume_at_customer"),
+        ("search_resume_approved", "resume_approved"),
+        ("search_interviews_fact", "interviews_fact"),
+        ("search_interviews_plan", "interviews_plan"),
+        ("search_offer_made", "offer_made"),
+        ("search_offer_accepted", "offer_accepted"),
+    ):
+        fixed_params[alias_pair[0]] = fixed_params.get(alias_pair[0]) or fixed_params.get(alias_pair[1])
+    fixed_params = {k: v for k, v in fixed_params.items() if v is not None}
+
+    active_facets: Dict[str, Any] = {
+        key: _get_int_list(key)
+        for key, kind, _ in _VACANCY_FACET_SPECS
+        if kind != "rejection"
+    }
+    rej_vals = qp.getlist("offer_rejection_reason")
+    if not rej_vals and _get_str("search_offer_rejection_reason"):
+        rej_vals = [_get_str("search_offer_rejection_reason")]
+    active_facets["offer_rejection_reason"] = rej_vals or None
+
+    base_q = select(
+        Vacancy.id,
+        Vacancy.level_id,
+        Vacancy.status_id,
+        Vacancy.it_role_id,
+        Vacancy.admin_manager_id,
+        Vacancy.project_id,
+        Vacancy.source_id,
+        Vacancy.internal_transfer_id,
+        Vacancy.replacement_type_id,
+        Vacancy.employment_type_id,
+        Vacancy.block_id,
+        Vacancy.feasibility_id,
+        Vacancy.feasibility_text,
+        Vacancy.recruiter_id,
+        Vacancy.co_recruiter_id,
+        Vacancy.offer_rejection_reason,
+    )
+    base_q, _ = apply_vacancy_filters(base_q, current_user, **fixed_params)
+    rows = [dict(r._mapping) for r in (await db.execute(base_q)).all()]
+
+    refs = await load_reference_maps(db)
+    feas_id_to_val = {
+        d["id"]: d["value"]
+        for d in refs["dict_ordered"].get(DictionaryType.FEASIBILITY.value, [])
+    }
+
+    def _matches_except(row: dict, exclude_key: str) -> bool:
+        for fkey, sel in active_facets.items():
+            if fkey == exclude_key or not sel:
+                continue
+            if fkey == "recruiter_id":
+                if not row_matches_recruiter_filter(row["recruiter_id"], row["co_recruiter_id"], sel):
+                    return False
+            elif fkey == "feasibility_id":
+                if not row_matches_dict_filter(
+                    row["feasibility_id"], sel,
+                    text_fallback=row["feasibility_text"], dict_id_to_val=feas_id_to_val,
+                ):
+                    return False
+            elif fkey == "offer_rejection_reason":
+                if not row_matches_rejection_filter(row["offer_rejection_reason"], sel):
+                    return False
+            else:
+                if not row_matches_dict_filter(row[fkey], sel):
+                    return False
+        return True
+
+    return compute_faceted_options(
+        rows,
+        _matches_except,
+        refs,
+        field_specs=_VACANCY_FACET_SPECS,
+        exclude_status_ids=set(exclude_status_id or []),
+    )
+
 
 @router.get("/{vacancy_id}", response_model=VacancyResponse)
 async def get_vacancy(

@@ -45,6 +45,7 @@ import {
   createDateFilterDropdown,
   createTextFilterDropdown,
   createNumberFilterDropdown,
+  buildFacetColumnFilters,
 } from '../components/TableFilterDropdowns';
 import './VacancyTable.css';
 
@@ -403,6 +404,8 @@ const VacancyTable = ({
   const [total,        setTotal]        = useState(0);
   const [loading,      setLoading]      = useState(false);
   const [curPage,      setCurPage]      = useState(1);
+  const [filterOptions, setFilterOptions] = useState(null);
+  const latestReqRef = useRef(0);
 
   // Lazy initial state — читаем localStorage синхронно при первом рендере.
   // Устраняет «прыжок»: таблица сразу стартует с сохранёнными настройками
@@ -494,13 +497,11 @@ const VacancyTable = ({
     si     = sortedInfoRef.current,
     filter = filteredInfo,
   } = {}) => {
-    console.log("DEBUG VacancyTable fetchData:", {
-      excludeStatusIds,
-      excludeStatusIds_len: excludeStatusIds ? excludeStatusIds.length : 0
-    });
+    const reqId = ++latestReqRef.current;
     setLoading(true);
     try {
       const sp = new URLSearchParams();
+      const optsSp = new URLSearchParams();
       sp.append('skip',  String((page - 1) * ps));
       sp.append('limit', String(ps));
 
@@ -517,16 +518,24 @@ const VacancyTable = ({
       sp.append('year',        String(dayjs().year()));
 
       if (excludeStatusIds && excludeStatusIds.length > 0) {
-        excludeStatusIds.forEach(id => sp.append('exclude_status_id', String(id)));
+        excludeStatusIds.forEach(id => {
+          sp.append('exclude_status_id', String(id));
+          optsSp.append('exclude_status_id', String(id));
+        });
       }
+
+      const appendFilterParam = (k, v) => {
+        sp.append(k, v);
+        optsSp.append(k, v);
+      };
 
       for (const [key, values] of Object.entries(filter || {})) {
         if (!values || values.length === 0) continue;
         if (DATE_FILTER_KEYS.has(key)) {
           const val = Array.isArray(values) ? values[0] : values;
           if (val === 'empty' || val === 'null' || val === '__empty__') {
-            sp.append(`search_${key}`, 'empty');
-            sp.append(key, 'empty');
+            appendFilterParam(`search_${key}`, 'empty');
+            appendFilterParam(key, 'empty');
           } else if (val != null && val !== '') {
             // Date range filter: value is stored as "DD.MM.YY|DD.MM.YY"
             const parts = String(val).split('|');
@@ -538,38 +547,49 @@ const VacancyTable = ({
                 return d.isValid() ? d.format('YYYY-MM-DD') : s;
               };
               if (from) {
-                sp.append(`search_${key}_from`, parseDate(from));
-                sp.append(`${key}_from`, parseDate(from));
+                appendFilterParam(`search_${key}_from`, parseDate(from));
+                appendFilterParam(`${key}_from`, parseDate(from));
               }
               if (to) {
-                sp.append(`search_${key}_to`,   parseDate(to));
-                sp.append(`${key}_to`,   parseDate(to));
+                appendFilterParam(`search_${key}_to`,   parseDate(to));
+                appendFilterParam(`${key}_to`,   parseDate(to));
               }
             } else {
-              sp.append(`search_${key}`, String(val));
-              sp.append(key, String(val));
+              appendFilterParam(`search_${key}`, String(val));
+              appendFilterParam(key, String(val));
             }
           }
         } else if (TEXT_FILTER_KEYS.has(key) || NUMBER_FILTER_KEYS.has(key)) {
           const val = Array.isArray(values) ? values[0] : values;
           if (val != null && val !== '') {
-            sp.append(`search_${key}`, String(val));
-            sp.append(key, String(val));
+            appendFilterParam(`search_${key}`, String(val));
+            appendFilterParam(key, String(val));
           }
         } else {
           if (!Array.isArray(values)) continue;
-          values.forEach(v => sp.append(key, String(v)));
+          values.forEach(v => appendFilterParam(key, String(v)));
         }
       }
 
-      const res = await api.get(`/vacancies?${sp.toString()}`);
+      const [res, optsRes] = await Promise.all([
+        api.get(`/vacancies?${sp.toString()}`),
+        api.get(`/vacancies/filter-options?${optsSp.toString()}`).catch(() => null),
+      ]);
+      if (reqId !== latestReqRef.current) return;
       setData(res.data.items  || []);
       setTotal(res.data.total || 0);
+      if (optsRes?.data) {
+        setFilterOptions(optsRes.data);
+      }
     } catch (err) {
-      console.error('Failed to fetch vacancies:', err);
-      message.error('Ошибка загрузки данных');
+      if (reqId === latestReqRef.current) {
+        console.error('Failed to fetch vacancies:', err);
+        message.error('Ошибка загрузки данных');
+      }
     } finally {
-      setLoading(false);
+      if (reqId === latestReqRef.current) {
+        setLoading(false);
+      }
     }
   }, [curPage, pageSize, filteredInfo, (excludeStatusIds || []).join(',')]);
 
@@ -868,18 +888,23 @@ const VacancyTable = ({
 
   // [БАГ 3 FIX] curPage и pageSize добавлены в deps
   const rawColumns = useMemo(() => {
-    const dictFilter = (items, excludeIds) => ({
-      filters: [
-        ...(items || [])
-          .filter(d => !(excludeIds && excludeIds.length > 0 && excludeIds.includes(d.id)))
-          .map(d => ({ text: d.value, value: d.id })),
-        { text: 'Без указания', value: 0 }
-      ],
+    const si = sortedInfo;
+    const fi = filteredInfo;
+    const dictFilter = (colKey, items, excludeIds) => ({
+      filters: buildFacetColumnFilters({
+        facet: filterOptions?.[colKey],
+        fallbackItems: items || [],
+        excludeIds,
+        selectedValues: fi[colKey],
+        emptyValue: 0,
+      }),
       filterSearch: true,
       filterDropdownProps: { getPopupContainer },
     });
-    const si = sortedInfo;
-    const fi = filteredInfo;
+    const rejectionFallback = (dictionaries?.offer_rejection_reason && dictionaries.offer_rejection_reason.length > 0)
+      ? dictionaries.offer_rejection_reason.map(r => ({ id: r.value, value: r.value }))
+      : OFFER_REJECTION_REASONS.map(r => ({ id: r.value, value: r.label }));
+    const usersFallback = (users || []).map(u => ({ id: u.id, value: u.full_name }));
     return [
       {
         title: '№', dataIndex: '_rowIndex', key: '_rowIndex',
@@ -949,7 +974,7 @@ const VacancyTable = ({
         title: 'Уровень специалиста', dataIndex: 'level_id', key: 'level_id', ...mkSort('level_id'), width: 120,
         render: (_, r) => r.level_name || r.level?.value || '-',
         filteredValue: fi.level_id || null,
-        ...dictFilter(dictionaries.specialist_level),
+        ...dictFilter('level_id', dictionaries.specialist_level),
       },
       {
         title: 'Вакансия', dataIndex: 'position_name', key: 'position_name', ...mkSort('position_name'), width: 160, ellipsis: true,
@@ -963,19 +988,19 @@ const VacancyTable = ({
           return s ? <span>{s}</span> : '-';
         },
         filteredValue: fi.status_id || null,
-        ...dictFilter(dictionaries.vacancy_status, excludeStatusIds),
+        ...dictFilter('status_id', dictionaries.vacancy_status, excludeStatusIds),
       },
       {
         title: 'ИТ роль', dataIndex: 'it_role_id', key: 'it_role_id', ...mkSort('it_role_id'), width: 130, ellipsis: true,
         render: (_, r) => r.it_role_name || r.it_role?.value || '-',
         filteredValue: fi.it_role_id || null,
-        ...dictFilter(dictionaries.it_role),
+        ...dictFilter('it_role_id', dictionaries.it_role),
       },
       {
         title: 'Адм. руководитель', dataIndex: 'admin_manager_id', key: 'admin_manager_id', ...mkSort('admin_manager_id'), width: 170, ellipsis: true,
         render: (_, r) => r.admin_manager_name || r.admin_manager?.value || '-',
         filteredValue: fi.admin_manager_id || null,
-        ...dictFilter(dictionaries.admin_manager),
+        ...dictFilter('admin_manager_id', dictionaries.admin_manager),
       },
       {
         title: 'Тимлид', dataIndex: 'team_lead_text', key: 'team_lead_text', ...mkSort('team_lead_text'), width: 150, ellipsis: true,
@@ -987,7 +1012,7 @@ const VacancyTable = ({
         title: 'Проект', dataIndex: 'project_id', key: 'project_id', ...mkSort('project_id'), width: 150,
         render: (_, r) => r.project_name || r.project?.value || '-',
         filteredValue: fi.project_id || null,
-        ...dictFilter(dictionaries.project),
+        ...dictFilter('project_id', dictionaries.project),
       },
       {
         title: WH('Передано заказчику'), dataIndex: 'resume_at_customer', key: 'resume_at_customer', ...mkSort('resume_at_customer'),
@@ -1034,12 +1059,12 @@ const VacancyTable = ({
       {
         title: 'Причина отказа от Оффера', dataIndex: 'offer_rejection_reason', key: 'offer_rejection_reason', ...mkSort('offer_rejection_reason'), width: 170, ellipsis: true,
         filteredValue: fi.offer_rejection_reason || null,
-        filters: [
-          ...((dictionaries?.offer_rejection_reason && dictionaries.offer_rejection_reason.length > 0)
-            ? dictionaries.offer_rejection_reason.map(r => ({ text: r.value, value: r.value }))
-            : OFFER_REJECTION_REASONS.map(r => ({ text: r.label, value: r.value }))),
-          { text: 'Без указания', value: '__empty__' },
-        ],
+        filters: buildFacetColumnFilters({
+          facet: filterOptions?.offer_rejection_reason,
+          fallbackItems: rejectionFallback,
+          selectedValues: fi.offer_rejection_reason,
+          emptyValue: '__empty__',
+        }),
         filterSearch: true,
         filterDropdownProps: { getPopupContainer },
         render: (v) => v || '-',
@@ -1054,13 +1079,13 @@ const VacancyTable = ({
         title: 'Источник найма', dataIndex: 'source_id', key: 'source_id', ...mkSort('source_id'), width: 120,
         render: (_, r) => r.source_name || r.source?.value || '-',
         filteredValue: fi.source_id || null,
-        ...dictFilter(dictionaries.source),
+        ...dictFilter('source_id', dictionaries.source),
       },
       {
         title: 'Внутренний перевод', dataIndex: 'internal_transfer_id', key: 'internal_transfer_id', ...mkSort('internal_transfer_id'), width: 120,
         render: (_, r) => r.internal_transfer_name || r.internal_transfer?.value || '-',
         filteredValue: fi.internal_transfer_id || null,
-        ...dictFilter(dictionaries.internal_transfer),
+        ...dictFilter('internal_transfer_id', dictionaries.internal_transfer),
       },
       {
         title: 'ФИО рекомендателя', dataIndex: 'recommender_name', key: 'recommender_name', ...mkSort('recommender_name'), width: 160, ellipsis: true,
@@ -1107,7 +1132,7 @@ const VacancyTable = ({
         title: 'Новая / Замена', dataIndex: 'replacement_type_id', key: 'replacement_type_id', ...mkSort('replacement_type_id'), width: 110,
         render: (_, r) => r.replacement_type_name || r.replacement_type?.value || '-',
         filteredValue: fi.replacement_type_id || null,
-        ...dictFilter(dictionaries.replacement_type),
+        ...dictFilter('replacement_type_id', dictionaries.replacement_type),
       },
       {
         title: 'ФИО бывшего сотр.', dataIndex: 'ex_employee_name', key: 'ex_employee_name', ...mkSort('ex_employee_name'), width: 160, ellipsis: true,
@@ -1123,13 +1148,13 @@ const VacancyTable = ({
         title: 'Вид занятости', dataIndex: 'employment_type_id', key: 'employment_type_id', ...mkSort('employment_type_id'), width: 160,
         render: (_, r) => r.employment_type_name || r.employment_type?.value || '-',
         filteredValue: fi.employment_type_id || null,
-        ...dictFilter(dictionaries.employment_type),
+        ...dictFilter('employment_type_id', dictionaries.employment_type),
       },
       {
         title: 'ТЭО проекта', dataIndex: 'feasibility_id', key: 'feasibility_id', ...mkSort('feasibility_id'), width: 140, ellipsis: true,
         render: (_, r) => r.feasibility_name || r.feasibility?.value || r.feasibility_text || '-',
         filteredValue: fi.feasibility_id || null,
-        ...dictFilter(dictionaries.feasibility),
+        ...dictFilter('feasibility_id', dictionaries.feasibility),
       },
       {
         title: 'Ссылка IQHR', dataIndex: 'iqhr_link', key: 'iqhr_link', ...mkSort('iqhr_link'), width: 140, ellipsis: true,
@@ -1164,10 +1189,12 @@ const VacancyTable = ({
             </span>
           );
         },
-        filters: [
-          ...(users || []).map(u => ({ text: u.full_name, value: u.id })),
-          { text: 'Без указания', value: 0 }
-        ],
+        filters: buildFacetColumnFilters({
+          facet: filterOptions?.recruiter_id,
+          fallbackItems: usersFallback,
+          selectedValues: fi.recruiter_id,
+          emptyValue: 0,
+        }),
         filterSearch: true,
         filterDropdownProps: { getPopupContainer },
         filteredValue: fi.recruiter_id || null,
@@ -1175,10 +1202,12 @@ const VacancyTable = ({
       {
         title: 'Доп. рекрутер', dataIndex: 'co_recruiter_id', key: 'co_recruiter_id', ...mkSort('co_recruiter_id'), width: 185, ellipsis: true,
         render: (_, r) => r.co_recruiter?.full_name || r.co_recruiter_name || '-',
-        filters: [
-          ...(users || []).map(u => ({ text: u.full_name, value: u.id })),
-          { text: 'Без указания', value: 0 }
-        ],
+        filters: buildFacetColumnFilters({
+          facet: filterOptions?.co_recruiter_id,
+          fallbackItems: usersFallback,
+          selectedValues: fi.co_recruiter_id,
+          emptyValue: 0,
+        }),
         filterSearch: true,
         filterDropdownProps: { getPopupContainer },
         filteredValue: fi.co_recruiter_id || null,
@@ -1187,7 +1216,7 @@ const VacancyTable = ({
         title: 'Блок', dataIndex: 'block_id', key: 'block_id', ...mkSort('block_id'), width: 130, ellipsis: true,
         render: (_, r) => r.block_name || r.block?.value || '-',
         filteredValue: fi.block_id || null,
-        ...dictFilter(dictionaries.block),
+        ...dictFilter('block_id', dictionaries.block),
       },
       {
         title: WH('Срок работы (дней)'), dataIndex: 'work_duration_days', key: 'work_duration_days', ...mkSort('work_duration_days'),
@@ -1205,7 +1234,7 @@ const VacancyTable = ({
       },
     ];
   }, [
-    filteredInfo, sortedInfo, dictionaries, users,
+    filteredInfo, sortedInfo, dictionaries, users, filterOptions,
     onReportClick, onEdit, onDelete, isAdmin,
     curPage, pageSize, openDelegationModal, openHistoryDrawer, // [БАГ 3 FIX]
     openCommentModal, handleSaveComment,
