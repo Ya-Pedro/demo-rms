@@ -138,7 +138,7 @@ async def lifespan(app: FastAPI):
     logger.info("Shutting down RMS application...")
 
                             
-APP_VERSION = os.environ.get("APP_VERSION", "v0.3.0")
+APP_VERSION = os.environ.get("APP_VERSION", "v0.4.0")
 
 app = FastAPI(
     title="RMS - Recruitment Management System",
