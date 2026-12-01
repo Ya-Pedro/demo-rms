@@ -274,7 +274,21 @@ class VacancyUpdate(BaseModel):
     co_recruiter_id: Optional[int] = None
     block_id: Optional[int] = None
     hold_days: Optional[int] = None
-    salary_gross: Optional[int] = None                          
+    salary_gross: Optional[int] = None
+
+    @field_validator(
+        "quantity", "level_id", "status_id", "it_role_id", "admin_manager_id",
+        "team_lead_id", "project_id", "city_id", "source_id",
+        "internal_transfer_id", "replacement_type_id", "employment_type_id",
+        "feasibility_id", "recruiter_id", "co_recruiter_id", "block_id",
+        "hold_days", "salary_gross", "open_date", "status_changed_at", "close_date",
+        mode="before",
+    )
+    @classmethod
+    def _empty_str_to_none(cls, v):
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
 
 class ActiveDelegationInfo(BaseModel):
                                                         

@@ -125,6 +125,7 @@ async def _setup_sort_filter_db():
             "st_open": st_open.id,
             "st_cancel": st_cancel.id,
             "st_hold": st_hold.id,
+            "adm_id": adm.id,
             "rec_id": rec.id,
         }
 
@@ -339,6 +340,44 @@ async def test_sorting_empty_minimal_and_column_filters():
             }, headers=ids["hdr_rec"])
             assert r_rec_chg_st.status_code == 200
             assert r_rec_chg_st.json()["status_changed_at"] == date.today().isoformat()
+
+            # Set and then REMOVE co_recruiter_id (both null and empty string) as Recruiter and SuperAdmin
+            r_set_co = await client.patch(f"/api/vacancies/{rec_vac['id']}", json={
+                "co_recruiter_id": ids["adm_id"],
+                "feasibility_id": ids["feas_dict"],
+                "salary_gross": 180000,
+            }, headers=ids["hdr_rec"])
+            assert r_set_co.status_code == 200
+            assert r_set_co.json()["co_recruiter_id"] == ids["adm_id"]
+            assert r_set_co.json()["co_recruiter"]["id"] == ids["adm_id"]
+
+            r_clr_co = await client.patch(f"/api/vacancies/{rec_vac['id']}", json={
+                "co_recruiter_id": None,
+                "feasibility_id": None,
+                "salary_gross": None,
+            }, headers=ids["hdr_rec"])
+            assert r_clr_co.status_code == 200
+            assert r_clr_co.json()["co_recruiter_id"] is None
+            assert r_clr_co.json()["co_recruiter"] is None
+            assert r_clr_co.json()["feasibility_id"] is None
+            assert r_clr_co.json()["salary_gross"] is None
+
+            r_readd_co = await client.patch(f"/api/vacancies/{rec_vac['id']}", json={"co_recruiter_id": ids["adm_id"]}, headers=headers)
+            assert r_readd_co.status_code == 200 and r_readd_co.json()["co_recruiter_id"] == ids["adm_id"]
+            r_clr_empty_str = await client.patch(f"/api/vacancies/{rec_vac['id']}", json={"co_recruiter_id": ""}, headers=headers)
+            assert r_clr_empty_str.status_code == 200
+            assert r_clr_empty_str.json()["co_recruiter_id"] is None
+            assert r_clr_empty_str.json()["co_recruiter"] is None
+
+            r_hist_co = await client.get(f"/api/vacancies/{rec_vac['id']}/history", headers=headers)
+            assert r_hist_co.status_code == 200
+            raw_h = r_hist_co.json()
+            hist_entries = raw_h.get("items", []) if isinstance(raw_h, dict) else raw_h
+            assert any(
+                "Дополнительный рекрутер" in (h.get("changes") or {})
+                and h["changes"]["Дополнительный рекрутер"]["new"] == "—"
+                for h in hist_entries
+            )
 
             # Excel /import/preview highlights missing status_changed_at on Отмена/Hold, ignores existing DB dated row
             wb_imp = openpyxl.Workbook()

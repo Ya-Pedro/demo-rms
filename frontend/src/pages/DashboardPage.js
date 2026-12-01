@@ -309,6 +309,7 @@ const DashboardPage = () => {
   const handleEdit = (record) => {
     setEditingVacancy(record);
     statusChangedManualRef.current = false;
+    form.resetFields();
 
     let rejectionReasons = [];
     if (record.offer_rejection_reason) {
@@ -351,11 +352,29 @@ const DashboardPage = () => {
       setLoading(true);
       const payload = {
         ...values,
+        quantity: values.quantity ?? 1,
         open_date: values.open_date ? values.open_date.format('YYYY-MM-DD') : null,
         status_changed_at: values.status_changed_at ? values.status_changed_at.format('YYYY-MM-DD') : null,
         close_date: values.close_date ? values.close_date.format('YYYY-MM-DD') : null,
       };
       delete payload.vacancy_id;
+
+      // Ant Design Select allowClear/InputNumber устанавливает undefined при очистке;
+      // JSON.stringify опускает ключи с undefined, поэтому явно приводим их к null
+      const nullableEditFields = [
+        'level_id', 'status_id', 'it_role_id', 'project_id', 'source_id',
+        'employment_type_id', 'replacement_type_id', 'internal_transfer_id',
+        'block_id', 'feasibility_id', 'admin_manager_id', 'recruiter_id',
+        'co_recruiter_id', 'salary_gross',
+        'city_text', 'team_lead_text', 'candidate_name', 'candidate_company',
+        'ex_employee_name', 'recommender_name', 'comment', 'unit_id', 'iqhr_link',
+      ];
+      nullableEditFields.forEach((field) => {
+        if (payload[field] === undefined || payload[field] === '') {
+          payload[field] = null;
+        }
+      });
+
       if (!isAdmin) {
         delete payload.status_changed_at;
       }
@@ -364,6 +383,8 @@ const DashboardPage = () => {
         payload.offer_rejection_reason = payload.offer_rejection_reason.length > 0
           ? payload.offer_rejection_reason.join(', ')
           : null;
+      } else if (payload.offer_rejection_reason === undefined || payload.offer_rejection_reason === '') {
+        payload.offer_rejection_reason = null;
       }
 
       if (isRecruiter) {
@@ -852,7 +873,7 @@ const DashboardPage = () => {
                 </HighlightFormItem>
               </Col>
               <Col span={isMobile ? 24 : 6}>
-                <HighlightFormItem editing={!!editingVacancy} name="co_recruiter_id" label={<span style={{ whiteSpace: 'nowrap' }} title="Дополнительный рекрутер">Дополнительный рекрутер</span>}>
+                <Form.Item name="co_recruiter_id" label={<span style={{ whiteSpace: 'nowrap' }} title="Дополнительный рекрутер">Дополнительный рекрутер</span>}>
                   <Select 
                     popupMatchSelectWidth={false}
                     options={users.map(u => ({ value: u.id, label: u.full_name }))} 
@@ -861,7 +882,7 @@ const DashboardPage = () => {
                     optionFilterProp="label"
                     placeholder="Выберите доп. рекрутера"
                   />
-                </HighlightFormItem>
+                </Form.Item>
               </Col>
             </Row>
             <Row gutter={16}>
