@@ -149,16 +149,20 @@ const CreatableDictSelect = ({ options = [], dictType, onNewOption, value, onCha
   );
 };
 
-const HighlightFormItem = (props) => {
+const HighlightFormItem = ({ editing, ...props }) => {
+  const isChildDisabled = React.isValidElement(props.children) && Boolean(props.children.props?.disabled);
   return (
     <Form.Item noStyle dependencies={[props.name]}>
       {({ getFieldValue }) => {
         const val = getFieldValue(props.name);
-        const isEmpty = props.name !== 'vacancy_id' && (val === undefined || val === null || val === '' || (Array.isArray(val) && val.length === 0));
+        const isEmpty =
+          !isChildDisabled &&
+          props.name !== 'vacancy_id' &&
+          (val === undefined || val === null || val === '' || (Array.isArray(val) && val.length === 0));
         return (
-          <Form.Item 
-            {...props} 
-            className={`${props.className || ''} ${isEmpty ? 'highlight-empty-field' : ''}`}
+          <Form.Item
+            {...props}
+            className={`${props.className || ''} ${isEmpty ? 'highlight-empty-field' : ''}`.trim()}
           >
             {props.children}
           </Form.Item>
@@ -730,6 +734,11 @@ const DashboardPage = () => {
             }
           }}
         >
+          <div className="empty-field-legend">
+            <span className="empty-field-legend-swatch" aria-hidden="true" />
+            <span>Незаполненные поля подсвечены — заполните при наличии данных</span>
+          </div>
+
           <div className="form-section">
             <div className="form-section-title">Основная информация</div>
             <Row gutter={16}>

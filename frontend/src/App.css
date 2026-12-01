@@ -34,6 +34,18 @@
   --row-blue-hover: #9ecef8;
   --row-red: #FFCDD2;
   --row-red-hover: #fbb3b9;
+
+  --empty-field-bg: #fffbeb;
+  --empty-field-bg-hover: #fef3c7;
+  --empty-field-bg-focus: #ffffff;
+  --empty-field-border: #f59e0b;
+  --empty-field-border-hover: #d97706;
+  --empty-field-border-focus: #d97706;
+  --empty-field-divider: rgba(217, 119, 6, 0.25);
+  --empty-field-ring: rgba(245, 158, 11, 0.18);
+  --empty-field-label: #b45309;
+  --empty-field-icon: rgba(180, 83, 9, 0.7);
+  --empty-field-placeholder: rgba(146, 64, 14, 0.55);
 }
 
 [data-theme='dark'] {
@@ -64,6 +76,18 @@
   --row-blue-hover: #253347;
   --row-red: #321c1d;
   --row-red-hover: #452426;
+
+  --empty-field-bg: rgba(245, 158, 11, 0.08);
+  --empty-field-bg-hover: rgba(245, 158, 11, 0.14);
+  --empty-field-bg-focus: rgba(245, 158, 11, 0.05);
+  --empty-field-border: rgba(251, 191, 36, 0.48);
+  --empty-field-border-hover: rgba(251, 191, 36, 0.78);
+  --empty-field-border-focus: #fbbf24;
+  --empty-field-divider: rgba(251, 191, 36, 0.24);
+  --empty-field-ring: rgba(251, 191, 36, 0.2);
+  --empty-field-label: #fbbf24;
+  --empty-field-icon: rgba(251, 191, 36, 0.72);
+  --empty-field-placeholder: rgba(253, 230, 138, 0.5);
 }
 
 [data-theme='dark'] .ant-btn-primary {
@@ -674,33 +698,109 @@ body {
   }
 }
 
-/* Clean empty field highlight */
-.highlight-empty-field .ant-input-affix-wrapper,
-.highlight-empty-field .ant-input:not(.ant-input-affix-wrapper .ant-input),
-.highlight-empty-field .ant-select-selector,
-.highlight-empty-field .ant-picker,
-.highlight-empty-field .ant-input-number {
-  background-color: #fef2f2 !important;
-  border-color: #fca5a5 !important;
-  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.2) !important;
-  transition: border-color 0.15s ease;
+/* Unified empty field highlight (Light & Dark themes) */
+.empty-field-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  background-color: var(--empty-field-bg);
+  border: 1px solid var(--empty-field-divider);
+  color: var(--empty-field-label);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
 }
-.highlight-empty-field .ant-input-affix-wrapper .ant-input {
+
+.empty-field-legend-swatch {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background-color: var(--empty-field-bg);
+  border: 1.5px solid var(--empty-field-border);
+}
+
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input-affix-wrapper:not(.ant-input-affix-wrapper-disabled),
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input:not(:disabled):not(.ant-input-disabled):not(.ant-input-affix-wrapper .ant-input),
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-select.ant-select-outlined:not(.ant-select-disabled),
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-picker.ant-picker-outlined:not(.ant-picker-disabled),
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input-number.ant-input-number-outlined:not(.ant-input-number-disabled) {
+  --ant-select-border-color: var(--empty-field-border);
+  --ant-select-background-color: var(--empty-field-bg);
+  background-color: var(--empty-field-bg) !important;
+  border-color: var(--empty-field-border) !important;
+  transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input-affix-wrapper .ant-input,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-select .ant-select-content,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-select .ant-select-input,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-picker .ant-picker-input > input,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input-number .ant-input-number-input,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input-number .ant-input-number-actions {
   background-color: transparent !important;
-  border: none !important;
   box-shadow: none !important;
 }
-.highlight-empty-field .ant-input-affix-wrapper:hover,
-.highlight-empty-field .ant-input:not(.ant-input-affix-wrapper .ant-input):hover,
-.highlight-empty-field .ant-select-selector:hover,
-.highlight-empty-field .ant-picker:hover,
-.highlight-empty-field .ant-input-number:hover {
-  background-color: #fef2f2 !important;
-  border-color: #ef4444 !important;
+
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input-affix-wrapper .ant-input {
+  border: none !important;
 }
-.highlight-empty-field .ant-form-item-label > label {
-  color: #dc2626 !important;
+
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input-number .ant-input-number-action {
+  border-inline-start-color: var(--empty-field-divider) !important;
+}
+
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input-number .ant-input-number-action-down {
+  border-block-start-color: var(--empty-field-divider) !important;
+}
+
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input-affix-wrapper:not(.ant-input-affix-wrapper-disabled):hover,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input:not(:disabled):not(.ant-input-disabled):not(.ant-input-affix-wrapper .ant-input):hover,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-select.ant-select-outlined:not(.ant-select-disabled):hover,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-picker.ant-picker-outlined:not(.ant-picker-disabled):hover,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input-number.ant-input-number-outlined:not(.ant-input-number-disabled):hover {
+  --ant-select-border-color: var(--empty-field-border-hover);
+  --ant-select-background-color: var(--empty-field-bg-hover);
+  background-color: var(--empty-field-bg-hover) !important;
+  border-color: var(--empty-field-border-hover) !important;
+}
+
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input-affix-wrapper:not(.ant-input-affix-wrapper-disabled):focus-within,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input-affix-wrapper:not(.ant-input-affix-wrapper-disabled).ant-input-affix-wrapper-focused,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input:not(:disabled):not(.ant-input-disabled):not(.ant-input-affix-wrapper .ant-input):focus,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-select.ant-select-outlined:not(.ant-select-disabled).ant-select-focused,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-select.ant-select-outlined:not(.ant-select-disabled).ant-select-open,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-picker.ant-picker-outlined:not(.ant-picker-disabled):focus-within,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-picker.ant-picker-outlined:not(.ant-picker-disabled).ant-picker-focused,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input-number.ant-input-number-outlined:not(.ant-input-number-disabled):focus-within,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input-number.ant-input-number-outlined:not(.ant-input-number-disabled).ant-input-number-focused {
+  --ant-select-border-color: var(--empty-field-border-focus);
+  --ant-select-background-color: var(--empty-field-bg-focus);
+  background-color: var(--empty-field-bg-focus) !important;
+  border-color: var(--empty-field-border-focus) !important;
+  box-shadow: 0 0 0 2px var(--empty-field-ring) !important;
+}
+
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-form-item-label > label {
+  color: var(--empty-field-label) !important;
   font-weight: 500;
+  transition: color 0.2s ease;
+}
+
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-select.ant-select-outlined:not(.ant-select-disabled) .ant-select-suffix,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-picker.ant-picker-outlined:not(.ant-picker-disabled) .ant-picker-suffix,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input-number.ant-input-number-outlined:not(.ant-input-number-disabled) .ant-input-number-action {
+  color: var(--empty-field-icon) !important;
+}
+
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-select.ant-select-outlined:not(.ant-select-disabled) .ant-select-placeholder,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input:not(:disabled):not(.ant-input-disabled)::placeholder,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-picker.ant-picker-outlined:not(.ant-picker-disabled) .ant-picker-input > input::placeholder,
+.highlight-empty-field:not(.ant-form-item-has-error) .ant-input-number.ant-input-number-outlined:not(.ant-input-number-disabled) .ant-input-number-input::placeholder {
+  color: var(--empty-field-placeholder) !important;
 }
 
 /* Table Headers */
