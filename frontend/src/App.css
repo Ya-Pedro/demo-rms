@@ -35,17 +35,18 @@
   --row-red: #FFCDD2;
   --row-red-hover: #fbb3b9;
 
-  --empty-field-bg: #fffbeb;
-  --empty-field-bg-hover: #fef3c7;
+  --empty-field-bg: #fef2f2;
+  --empty-field-bg-hover: #fef2f2;
   --empty-field-bg-focus: #ffffff;
-  --empty-field-border: #f59e0b;
-  --empty-field-border-hover: #d97706;
-  --empty-field-border-focus: #d97706;
-  --empty-field-divider: rgba(217, 119, 6, 0.25);
-  --empty-field-ring: rgba(245, 158, 11, 0.18);
-  --empty-field-label: #b45309;
-  --empty-field-icon: rgba(180, 83, 9, 0.7);
-  --empty-field-placeholder: rgba(146, 64, 14, 0.55);
+  --empty-field-border: #fca5a5;
+  --empty-field-border-hover: #ef4444;
+  --empty-field-border-focus: #ef4444;
+  --empty-field-divider: rgba(239, 68, 68, 0.25);
+  --empty-field-glow: rgba(239, 68, 68, 0.18);
+  --empty-field-ring: rgba(239, 68, 68, 0.2);
+  --empty-field-label: #dc2626;
+  --empty-field-icon: rgba(220, 38, 38, 0.65);
+  --empty-field-placeholder: rgba(185, 28, 28, 0.5);
 }
 
 [data-theme='dark'] {
@@ -77,17 +78,18 @@
   --row-red: #321c1d;
   --row-red-hover: #452426;
 
-  --empty-field-bg: rgba(245, 158, 11, 0.08);
-  --empty-field-bg-hover: rgba(245, 158, 11, 0.14);
-  --empty-field-bg-focus: rgba(245, 158, 11, 0.05);
-  --empty-field-border: rgba(251, 191, 36, 0.48);
-  --empty-field-border-hover: rgba(251, 191, 36, 0.78);
-  --empty-field-border-focus: #fbbf24;
-  --empty-field-divider: rgba(251, 191, 36, 0.24);
-  --empty-field-ring: rgba(251, 191, 36, 0.2);
-  --empty-field-label: #fbbf24;
-  --empty-field-icon: rgba(251, 191, 36, 0.72);
-  --empty-field-placeholder: rgba(253, 230, 138, 0.5);
+  --empty-field-bg: rgba(239, 68, 68, 0.1);
+  --empty-field-bg-hover: rgba(239, 68, 68, 0.15);
+  --empty-field-bg-focus: rgba(239, 68, 68, 0.06);
+  --empty-field-border: rgba(248, 113, 113, 0.48);
+  --empty-field-border-hover: rgba(248, 113, 113, 0.8);
+  --empty-field-border-focus: #f87171;
+  --empty-field-divider: rgba(248, 113, 113, 0.26);
+  --empty-field-glow: rgba(248, 113, 113, 0.16);
+  --empty-field-ring: rgba(248, 113, 113, 0.24);
+  --empty-field-label: #f87171;
+  --empty-field-icon: rgba(248, 113, 113, 0.72);
+  --empty-field-placeholder: rgba(252, 165, 165, 0.48);
 }
 
 [data-theme='dark'] .ant-btn-primary {
@@ -699,30 +701,6 @@ body {
 }
 
 /* Unified empty field highlight (Light & Dark themes) */
-.empty-field-legend {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 16px;
-  padding: 7px 12px;
-  border-radius: 8px;
-  background-color: var(--empty-field-bg);
-  border: 1px solid var(--empty-field-divider);
-  color: var(--empty-field-label);
-  font-size: 12.5px;
-  font-weight: 500;
-  line-height: 1.4;
-}
-
-.empty-field-legend-swatch {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  border-radius: 4px;
-  background-color: var(--empty-field-bg);
-  border: 1.5px solid var(--empty-field-border);
-}
-
 .highlight-empty-field:not(.ant-form-item-has-error) .ant-input-affix-wrapper:not(.ant-input-affix-wrapper-disabled),
 .highlight-empty-field:not(.ant-form-item-has-error) .ant-input:not(:disabled):not(.ant-input-disabled):not(.ant-input-affix-wrapper .ant-input),
 .highlight-empty-field:not(.ant-form-item-has-error) .ant-select.ant-select-outlined:not(.ant-select-disabled),
@@ -732,6 +710,7 @@ body {
   --ant-select-background-color: var(--empty-field-bg);
   background-color: var(--empty-field-bg) !important;
   border-color: var(--empty-field-border) !important;
+  box-shadow: 0 0 0 1px var(--empty-field-glow) !important;
   transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
 }
 

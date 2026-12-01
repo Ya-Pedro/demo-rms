@@ -734,11 +734,6 @@ const DashboardPage = () => {
             }
           }}
         >
-          <div className="empty-field-legend">
-            <span className="empty-field-legend-swatch" aria-hidden="true" />
-            <span>Незаполненные поля подсвечены — заполните при наличии данных</span>
-          </div>
-
           <div className="form-section">
             <div className="form-section-title">Основная информация</div>
             <Row gutter={16}>
