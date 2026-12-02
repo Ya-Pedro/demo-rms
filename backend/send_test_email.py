@@ -20,6 +20,7 @@ from email.mime.text import MIMEText
 from email_service import (
     is_smtp_configured,
     get_mail_config,
+    resolve_smtp_security,
     send_registration_email,
     send_recruiter_weekly_reminder,
 )
@@ -38,14 +39,8 @@ def check_smtp_connection(debug: bool = False, insecure: bool = False) -> tuple[
     port = int(os.environ.get("SMTP_PORT", 587))
     user = os.environ.get("SMTP_USERNAME", "").strip()
     pwd = os.environ.get("SMTP_PASSWORD", "").strip()
-    use_ssl = os.environ.get("SMTP_SSL_TLS", "False").lower() == "true"
-    use_starttls = os.environ.get("SMTP_STARTTLS", "True").lower() == "true"
+    use_ssl, use_starttls, allow_autodetect = resolve_smtp_security(port)
     use_cred = os.environ.get("SMTP_USE_CREDENTIALS", "True").lower() == "true"
-
-    if port == 465:
-        use_ssl, use_starttls = True, False
-    elif port in (587, 25):
-        use_ssl, use_starttls = False, True
 
     if not server:
         return False, "SMTP_SERVER не указан"
@@ -91,16 +86,29 @@ def check_smtp_connection(debug: bool = False, insecure: bool = False) -> tuple[
                 if debug:
                     s.set_debuglevel(2)
                 s.ehlo()
-                if use_starttls:
+                has_starttls = s.has_extn("starttls")
+                used_tls = False
+                if allow_autodetect:
+                    if has_starttls:
+                        print("Запуск STARTTLS рукопожатия...")
+                        s.starttls(context=context)
+                        s.ehlo()
+                        used_tls = True
+                        print("[OK] Шифрование STARTTLS установлено!")
+                    else:
+                        print("[ИНФО] Сервер не поддерживает STARTTLS, продолжаю в открытом канале.")
+                elif use_starttls:
                     print("Запуск STARTTLS рукопожатия...")
                     s.starttls(context=context)
                     s.ehlo()
+                    used_tls = True
                     print("[OK] Шифрование STARTTLS установлено!")
                 if use_cred and user and pwd:
                     print(f"Попытка авторизации под пользователем '{user}'...")
                     s.login(user, pwd)
                     print("[OK] Авторизация успешна!")
-                return True, f"Успешное подключение и авторизация (STARTTLS порт {port})"
+                mode_label = f"STARTTLS порт {port}" if used_tls else f"открытый канал порт {port}"
+                return True, f"Успешное подключение и авторизация ({mode_label})"
     except ssl.SSLCertVerificationError as e:
         return False, f"Ошибка проверки SSL-сертификата: {e}.\n" \
                       "Корпоративный сертификат не распознан. Добавьте флаг --insecure."
@@ -119,13 +127,7 @@ def send_raw_test_email(recipient: str, debug: bool = True, insecure: bool = Fal
     user = os.environ.get("SMTP_USERNAME", "").strip()
     pwd = os.environ.get("SMTP_PASSWORD", "").strip()
     from_addr = os.environ.get("SMTP_FROM", "").strip() or user
-    use_ssl = os.environ.get("SMTP_SSL_TLS", "False").lower() == "true"
-    use_starttls = os.environ.get("SMTP_STARTTLS", "True").lower() == "true"
-
-    if port == 465:
-        use_ssl, use_starttls = True, False
-    elif port in (587, 25):
-        use_ssl, use_starttls = False, True
+    use_ssl, use_starttls, allow_autodetect = resolve_smtp_security(port)
 
     msg = MIMEMultipart("alternative")
     msg["Subject"] = "Тестовое сообщение RMS (Диагностика SMTP)"
@@ -167,7 +169,13 @@ def send_raw_test_email(recipient: str, debug: bool = True, insecure: bool = Fal
                 if debug:
                     s.set_debuglevel(2)
                 s.ehlo()
-                if use_starttls:
+                if allow_autodetect:
+                    if s.has_extn("starttls"):
+                        s.starttls(context=context)
+                        s.ehlo()
+                    else:
+                        print("[ИНФО] Сервер не поддерживает STARTTLS, отправка в открытом канале.")
+                elif use_starttls:
                     s.starttls(context=context)
                     s.ehlo()
                 if user and pwd:
@@ -267,9 +275,13 @@ async def main():
         if args.port == 465:
             os.environ["SMTP_SSL_TLS"] = "True"
             os.environ["SMTP_STARTTLS"] = "False"
-        else:
+        elif args.port == 587:
             os.environ["SMTP_SSL_TLS"] = "False"
             os.environ["SMTP_STARTTLS"] = "True"
+        else:
+            os.environ["SMTP_SSL_TLS"] = "False"
+            if os.environ.get("SMTP_STARTTLS", "").strip().lower() != "false":
+                os.environ.pop("SMTP_STARTTLS", None)
     if args.user:
         os.environ["SMTP_USERNAME"] = args.user.strip()
     if args.password:
@@ -299,8 +311,8 @@ async def main():
     print(f"Пользователь:      {user or '[НЕ ЗАДАН]'}")
     print(f"Пароль:            {mask_password(pwd)}")
     print(f"Адрес отправителя: {from_addr or '[НЕ ЗАДАН]'}")
-    print(f"SSL/TLS (порт 465):{ssl_tls}")
-    print(f"STARTTLS (587):    {starttls}")
+    print(f"SSL/TLS (порт 465):{ssl_tls or 'False'}")
+    print(f"STARTTLS:          {starttls or '[автоопределение]'}")
     print(f"Проверка SSL серт: {val_certs}")
     print("-" * 65)
 

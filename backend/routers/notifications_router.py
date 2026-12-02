@@ -19,6 +19,8 @@ from email_service import (
     update_env_file,
     check_smtp_connection,
     load_smtp_settings_from_db,
+    resolve_smtp_security,
+    probe_smtp_starttls,
 )
 from services.scheduler_service import (
     run_weekly_reminder_job,
@@ -117,12 +119,16 @@ async def get_smtp_settings(
     res = await db.execute(select(SystemSetting).where(SystemSetting.key == "SMTP_PASSWORD"))
     setting_row = res.scalar_one_or_none()
 
+    smtp_port = int(get_smtp_setting("SMTP_PORT", "587"))
+    effective_ssl, effective_starttls, _ = resolve_smtp_security(smtp_port)
+
     return {
         "smtp_server": get_smtp_setting("SMTP_SERVER", "smtp.company.ru"),
-        "smtp_port": int(get_smtp_setting("SMTP_PORT", "587")),
+        "smtp_port": smtp_port,
         "smtp_username": get_smtp_setting("SMTP_USERNAME", ""),
         "smtp_from": get_smtp_setting("SMTP_FROM", ""),
-        "smtp_ssl_tls": get_smtp_setting("SMTP_SSL_TLS", "False").lower() == "true",
+        "smtp_ssl_tls": effective_ssl,
+        "smtp_starttls": effective_starttls,
         "password_configured": has_pwd,
         "is_smtp_configured": is_smtp_configured(),
         "connected": connected,
@@ -156,7 +162,7 @@ async def update_smtp_settings(
         check_smtp_connection, server=srv, port=prt, user=usr, pwd=new_pwd
     )
 
-    async def _upsert_setting(k: str, v: str, desc: str):
+    async def _save_setting(k: str, v: str, desc: str):
         res = await db.execute(select(SystemSetting).where(SystemSetting.key == k))
         row = res.scalar_one_or_none()
         if not row:
@@ -166,50 +172,33 @@ async def update_smtp_settings(
             row.value = v
             row.updated_by = current_user.email
             row.updated_at = func.now()
+        set_dynamic_smtp_setting(k, v)
+        update_env_file(k, v)
 
-    await _upsert_setting("SMTP_PASSWORD", new_pwd, "Пароль SMTP сервиса")
+    await _save_setting("SMTP_PASSWORD", new_pwd, "Пароль SMTP сервиса")
     if body.username:
-        await _upsert_setting("SMTP_USERNAME", body.username.strip(), "Логин SMTP сервиса")
+        await _save_setting("SMTP_USERNAME", body.username.strip(), "Логин SMTP сервиса")
     if body.from_email:
-        await _upsert_setting("SMTP_FROM", body.from_email.strip(), "Адрес отправителя SMTP")
+        await _save_setting("SMTP_FROM", body.from_email.strip(), "Адрес отправителя SMTP")
     if body.server:
-        await _upsert_setting("SMTP_SERVER", body.server.strip(), "Хост SMTP сервера")
+        await _save_setting("SMTP_SERVER", body.server.strip(), "Хост SMTP сервера")
     if body.port:
-        await _upsert_setting("SMTP_PORT", str(body.port), "Порт SMTP сервера")
-        if body.port == 465:
-            await _upsert_setting("SMTP_SSL_TLS", "True", "Использовать SSL/TLS")
-            await _upsert_setting("SMTP_STARTTLS", "False", "Использовать STARTTLS")
-            set_dynamic_smtp_setting("SMTP_SSL_TLS", "True")
-            set_dynamic_smtp_setting("SMTP_STARTTLS", "False")
-            update_env_file("SMTP_SSL_TLS", "True")
-            update_env_file("SMTP_STARTTLS", "False")
-        elif body.port in (587, 25):
-            await _upsert_setting("SMTP_SSL_TLS", "False", "Использовать SSL/TLS")
-            await _upsert_setting("SMTP_STARTTLS", "True", "Использовать STARTTLS")
-            set_dynamic_smtp_setting("SMTP_SSL_TLS", "False")
-            set_dynamic_smtp_setting("SMTP_STARTTLS", "True")
-            update_env_file("SMTP_SSL_TLS", "False")
-            update_env_file("SMTP_STARTTLS", "True")
+        await _save_setting("SMTP_PORT", str(body.port), "Порт SMTP сервера")
+
+    if body.port or prt == 25:
+        if prt == 465:
+            await _save_setting("SMTP_SSL_TLS", "True", "Использовать SSL/TLS")
+            await _save_setting("SMTP_STARTTLS", "False", "Использовать STARTTLS")
+        elif prt == 587:
+            await _save_setting("SMTP_SSL_TLS", "False", "Использовать SSL/TLS")
+            await _save_setting("SMTP_STARTTLS", "True", "Использовать STARTTLS")
+        else:
+            await _save_setting("SMTP_SSL_TLS", "False", "Использовать SSL/TLS")
+            supports_starttls = await probe_smtp_starttls(srv, prt)
+            starttls_flag = "True" if supports_starttls is True else "False"
+            await _save_setting("SMTP_STARTTLS", starttls_flag, "Использовать STARTTLS")
 
     await db.commit()
-
-    # Обновляем в памяти приложения
-    set_dynamic_smtp_setting("SMTP_PASSWORD", new_pwd)
-    if body.username:
-        set_dynamic_smtp_setting("SMTP_USERNAME", body.username.strip())
-    if body.from_email:
-        set_dynamic_smtp_setting("SMTP_FROM", body.from_email.strip())
-    if body.server:
-        set_dynamic_smtp_setting("SMTP_SERVER", body.server.strip())
-    if body.port:
-        set_dynamic_smtp_setting("SMTP_PORT", str(body.port))
-
-    # Обновляем в файле .env на диске
-    update_env_file("SMTP_PASSWORD", new_pwd)
-    if body.username:
-        update_env_file("SMTP_USERNAME", body.username.strip())
-    if body.from_email:
-        update_env_file("SMTP_FROM", body.from_email.strip())
 
     return {
         "success": True,

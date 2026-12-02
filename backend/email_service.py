@@ -5,6 +5,7 @@ import os
 import smtplib
 import ssl
 import logging
+import aiosmtplib
 from email_templates import (
     get_recruiter_weekly_reminder_html,
     get_registration_email_html,
@@ -57,6 +58,59 @@ def update_env_file(key: str, value: str):
                 logger.warning(f"Could not update {env_path}: {e}")
 
 
+def _parse_bool_setting(key: str, default: bool) -> bool:
+    raw = get_smtp_setting(key, "")
+    if raw is None or not str(raw).strip():
+        return default
+    return str(raw).strip().lower() == "true"
+
+
+def resolve_smtp_security(
+    port: int,
+    use_ssl: Optional[bool] = None,
+    use_starttls: Optional[bool] = None,
+    port_override: bool = False,
+) -> tuple[bool, bool, bool]:
+    """
+    Определяет (use_ssl, use_starttls, allow_starttls_autodetect) по порту и настройкам SMTP.
+    - Порт 465: SSL/TLS (без STARTTLS).
+    - Порт 587: без SSL/TLS, по умолчанию STARTTLS (если явно не задано False).
+    - Порт 25 и прочие: без принудительного STARTTLS; если SMTP_STARTTLS явно не отключен ("false"),
+      используется автоопределение поддержки STARTTLS по EHLO (plain SMTP при отсутствии расширения).
+    """
+    explicit_starttls_raw = (
+        "" if port_override else str(get_smtp_setting("SMTP_STARTTLS", "") or "").strip().lower()
+    )
+
+    if port == 465:
+        resolved_ssl = True if use_ssl is None else use_ssl
+        resolved_starttls = False
+        allow_autodetect = False
+    elif port == 587:
+        resolved_ssl = False if use_ssl is None else use_ssl
+        if use_starttls is not None:
+            resolved_starttls = use_starttls
+        else:
+            resolved_starttls = False if explicit_starttls_raw == "false" else True
+        allow_autodetect = False
+    else:
+        resolved_ssl = False if use_ssl is None else use_ssl
+        if use_starttls is not None:
+            resolved_starttls = use_starttls
+        elif explicit_starttls_raw == "false":
+            resolved_starttls = False
+        elif explicit_starttls_raw == "true":
+            resolved_starttls = True
+        else:
+            resolved_starttls = False
+        allow_autodetect = (
+            not resolved_ssl
+            and use_starttls is not False
+            and explicit_starttls_raw != "false"
+        )
+    return resolved_ssl, resolved_starttls, allow_autodetect
+
+
 def check_smtp_connection(
     server: Optional[str] = None,
     port: Optional[int] = None,
@@ -70,26 +124,27 @@ def check_smtp_connection(
     Возвращает (успех: bool, сообщение_или_ошибка: str).
     """
     srv = (server or get_smtp_setting("SMTP_SERVER", "")).strip()
-    prt = int(port if port is not None else get_smtp_setting("SMTP_PORT", "587"))
+    saved_port = str(get_smtp_setting("SMTP_PORT", "") or "").strip()
+    prt = int(port if port is not None else (saved_port or "587"))
     usr = (user if user is not None else get_smtp_setting("SMTP_USERNAME", "")).strip()
     password = (pwd if pwd is not None else get_smtp_setting("SMTP_PASSWORD", "")).strip()
 
-    if use_ssl is None:
-        use_ssl = get_smtp_setting("SMTP_SSL_TLS", "False").lower() == "true"
-    if use_starttls is None:
-        use_starttls = get_smtp_setting("SMTP_STARTTLS", "True").lower() == "true"
-    use_cred = get_smtp_setting("SMTP_USE_CREDENTIALS", "True").lower() == "true"
+    port_override = port is not None and bool(saved_port) and str(port) != saved_port
+    use_ssl, use_starttls, allow_autodetect = resolve_smtp_security(
+        prt, use_ssl=use_ssl, use_starttls=use_starttls, port_override=port_override
+    )
+    use_cred = _parse_bool_setting("SMTP_USE_CREDENTIALS", True)
 
     if not srv:
         return False, "SMTP сервер не настроен"
 
     # Если заглушка
-    if "REPLACE_WITH" in password or not password:
+    if use_cred and ("REPLACE_WITH" in password or not password):
         return False, "Пароль к почтовому сервису не задан"
 
     try:
         context = ssl.create_default_context()
-        if not get_smtp_setting("SMTP_VALIDATE_CERTS", "True").lower() == "true":
+        if not _parse_bool_setting("SMTP_VALIDATE_CERTS", True):
             context.check_hostname = False
             context.verify_mode = ssl.CERT_NONE
 
@@ -101,12 +156,28 @@ def check_smtp_connection(
         else:
             with smtplib.SMTP(srv, prt, timeout=4) as s:
                 s.ehlo()
-                if use_starttls:
+                has_starttls = s.has_extn("starttls")
+                used_tls = False
+                if allow_autodetect:
+                    if has_starttls:
+                        s.starttls(context=context)
+                        s.ehlo()
+                        used_tls = True
+                    else:
+                        logger.info(
+                            "SMTP %s:%s не поддерживает STARTTLS, подключение в открытом канале",
+                            srv,
+                            prt,
+                        )
+                elif use_starttls:
                     s.starttls(context=context)
                     s.ehlo()
+                    used_tls = True
+
                 if use_cred and usr and password:
                     s.login(usr, password)
-                return True, "Связь с почтовым сервером установлена (авторизация успешна)"
+                channel_note = "STARTTLS" if used_tls else "открытый канал"
+                return True, f"Связь с почтовым сервером установлена ({channel_note}, авторизация успешна)"
     except smtplib.SMTPAuthenticationError as e:
         err_text = e.smtp_error.decode("utf-8", errors="ignore") if hasattr(e, "smtp_error") and isinstance(e.smtp_error, bytes) else str(e)
         return False, f"Ошибка авторизации: неверный пароль или логин ({err_text})"
@@ -135,27 +206,104 @@ async def load_smtp_settings_from_db(db):
 
 def get_mail_config() -> ConnectionConfig:
     port = int(get_smtp_setting("SMTP_PORT", "587"))
-    use_ssl = get_smtp_setting("SMTP_SSL_TLS", "False").lower() == "true"
-    use_starttls = get_smtp_setting("SMTP_STARTTLS", "True").lower() == "true"
-    if port == 465:
-        use_ssl = True
-        use_starttls = False
-    elif port in (587, 25):
-        use_ssl = False
-        use_starttls = True
+    use_ssl, use_starttls, _ = resolve_smtp_security(port)
+    mail_from = (
+        get_smtp_setting("SMTP_FROM", "").strip()
+        or get_smtp_setting("SMTP_USERNAME", "").strip()
+        or "noreply@company.ru"
+    )
 
     return ConnectionConfig(
         MAIL_USERNAME=get_smtp_setting("SMTP_USERNAME", ""),
         MAIL_PASSWORD=get_smtp_setting("SMTP_PASSWORD", ""),
-        MAIL_FROM=get_smtp_setting("SMTP_FROM", "noreply@company.ru"),
+        MAIL_FROM=mail_from,
         MAIL_PORT=port,
         MAIL_SERVER=get_smtp_setting("SMTP_SERVER", "smtp.company.ru"),
         MAIL_STARTTLS=use_starttls,
         MAIL_SSL_TLS=use_ssl,
-        USE_CREDENTIALS=get_smtp_setting("SMTP_USE_CREDENTIALS", "True").lower() == "true",
-        VALIDATE_CERTS=get_smtp_setting("SMTP_VALIDATE_CERTS", "True").lower() == "true",
+        USE_CREDENTIALS=_parse_bool_setting("SMTP_USE_CREDENTIALS", True),
+        VALIDATE_CERTS=_parse_bool_setting("SMTP_VALIDATE_CERTS", True),
         MAIL_FROM_NAME=get_smtp_setting("SMTP_FROM_NAME", "RMS Уведомления"),
     )
+
+
+async def probe_smtp_starttls(server: str, port: int, timeout: float = 4.0) -> Optional[bool]:
+    """
+    Проверяет через EHLO, рекламирует ли SMTP-сервер расширение STARTTLS.
+    Возвращает True/False или None при сетевой недоступности.
+    """
+    client = aiosmtplib.SMTP(
+        hostname=server,
+        port=port,
+        use_tls=False,
+        start_tls=False,
+        timeout=timeout,
+    )
+    try:
+        await client.connect()
+        await client.ehlo()
+        return bool(client.supports_extension("starttls"))
+    except Exception:
+        return None
+    finally:
+        try:
+            await client.quit()
+        except Exception:
+            client.close()
+
+
+async def resolve_effective_mail_config() -> ConnectionConfig:
+    """
+    Возвращает ConnectionConfig с учётом EHLO-автоопределения STARTTLS для порта 25
+    (если SMTP_STARTTLS явно не задан в "false").
+    """
+    base_conf = get_mail_config()
+    _, _, allow_autodetect = resolve_smtp_security(base_conf.MAIL_PORT)
+    if allow_autodetect:
+        supports = await probe_smtp_starttls(base_conf.MAIL_SERVER, base_conf.MAIL_PORT)
+        if supports is False:
+            logger.info(
+                "SMTP %s:%s не поддерживает STARTTLS по EHLO — отправка в открытом канале",
+                base_conf.MAIL_SERVER,
+                base_conf.MAIL_PORT,
+            )
+            return base_conf.model_copy(update={"MAIL_STARTTLS": False})
+        if supports is True:
+            return base_conf.model_copy(update={"MAIL_STARTTLS": True})
+    return base_conf
+
+
+async def send_via_fastmail(
+    conf: ConnectionConfig,
+    message: MessageSchema,
+) -> ConnectionConfig:
+    """
+    Отправляет письмо через FastMail с защитой от принудительного STARTTLS на порту 25,
+    если сервер не поддерживает STARTTLS. Возвращает фактически сработавший ConnectionConfig.
+    """
+    fm = FastMail(conf)
+    try:
+        await fm.send_message(message)
+        return conf
+    except Exception as exc:
+        explicit_false = str(get_smtp_setting("SMTP_STARTTLS", "") or "").strip().lower() == "false"
+        if (
+            conf.MAIL_PORT not in (465, 587)
+            and conf.MAIL_STARTTLS
+            and not conf.MAIL_SSL_TLS
+            and not explicit_false
+            and "starttls" in str(exc).lower()
+        ):
+            logger.info(
+                "SMTP %s:%s отклонил STARTTLS (%s) — повтор отправки в открытом канале",
+                conf.MAIL_SERVER,
+                conf.MAIL_PORT,
+                exc,
+            )
+            plain_conf = conf.model_copy(update={"MAIL_STARTTLS": False})
+            await FastMail(plain_conf).send_message(message)
+            return plain_conf
+        raise
 
 
 def is_smtp_configured() -> bool:
@@ -212,8 +360,8 @@ async def send_registration_email(
             subtype=MessageType.html,
         )
 
-        fm = FastMail(get_mail_config())
-        await fm.send_message(message)
+        effective_conf = await resolve_effective_mail_config()
+        await send_via_fastmail(effective_conf, message)
         logger.info(f"Registration email sent to {email}")
         return True
 
@@ -275,8 +423,8 @@ async def send_password_reset_email(
             subtype=MessageType.html,
         )
 
-        fm = FastMail(get_mail_config())
-        await fm.send_message(message)
+        effective_conf = await resolve_effective_mail_config()
+        await send_via_fastmail(effective_conf, message)
         logger.info(f"Password reset email sent to {email}")
         return True
 
@@ -327,8 +475,7 @@ async def send_recruiter_weekly_reminder(recipients: list[str], base_url: Option
             "status": "mock_sent",
         }
 
-    conf = get_mail_config()
-    fm = FastMail(conf)
+    conf = await resolve_effective_mail_config()
 
     sent_count = 0
     failed_recipients = []
@@ -341,7 +488,7 @@ async def send_recruiter_weekly_reminder(recipients: list[str], base_url: Option
                 body=html_content,
                 subtype=MessageType.html,
             )
-            await fm.send_message(message)
+            conf = await send_via_fastmail(conf, message)
             sent_count += 1
             logger.info(f"Weekly reminder email sent to {email}")
         except Exception as e:
