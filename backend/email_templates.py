@@ -346,7 +346,7 @@ def get_recruiter_weekly_reminder_html(base_url: Optional[str] = None) -> str:
     r"""
     Генерирует еженедельное письмо рекрутерам строго по утвержденным требованиям:
     "Привет, не забудь заполнить отчет по вакансиям за текущую неделю.
-    Срок заполнения- сегодня до конца рабочего дня. 
+    Срок заполнения — сегодня до 14.00 по МСК.
 
     Система http://rms-poc-sandbox.apps.stage.rt.ru/
     Инструкция по работе в системе \\sks10fs003.ks.rt.ru\RTI\Общая\Прием\БАЗА_ЗНАНИЙ\Рекрутмент\RMS система"
@@ -359,7 +359,7 @@ def get_recruiter_weekly_reminder_html(base_url: Optional[str] = None) -> str:
         body_paragraphs=[
             "не забудь заполнить отчет по вакансиям за текущую неделю."
         ],
-        deadline_text='Срок заполнения — <strong style="font-weight: 700 !important; color: #1E293B;">сегодня до конца рабочего дня</strong>.',
+        deadline_text='Срок заполнения — <strong style="font-weight: 700 !important; color: #1E293B;">сегодня до 14.00 по МСК</strong>.',
         cta_text="Перейти в систему RMS",
         cta_url=url,
         info_items=[

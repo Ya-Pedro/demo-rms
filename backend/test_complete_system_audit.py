@@ -506,7 +506,7 @@ async def run_audit():
         rem_valid = (
             "Заполнение отчетности в RMS" in rem_html and
             "не забудь заполнить отчет по вакансиям за текущую неделю" in rem_html and
-            "сегодня до конца рабочего дня" in rem_html and
+            "сегодня до 14.00 по МСК" in rem_html and
             "sks10fs003.ks.rt.ru" in rem_html
         )
         record("Почта", "Рендеринг еженедельного напоминания рекрутерам (по регламенту)", rem_valid, f"Размер HTML: {len(rem_html)} симв.")
