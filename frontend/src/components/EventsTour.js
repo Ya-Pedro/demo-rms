@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Space, Tour, Typography, theme } from 'antd';
 import {
   BarChartOutlined,
@@ -16,8 +16,10 @@ const { Text, Paragraph } = Typography;
 
 const getTourStorageKey = (userId) => `rms_events_tour_completed_u_${userId || 'anon'}`;
 
-const EventsTour = ({ user, open, onClose, onStepChange }) => {
+const EventsTour = ({ user, open, activeTab, onClose, onStepChange }) => {
   const { token } = theme.useToken();
+  const [stepIdx, setStepIdx] = useState(0);
+  const switchTimerRef = useRef(null);
 
   const makeStep = useCallback(
     (selector, icon, titleText, description) => ({
@@ -83,10 +85,10 @@ const EventsTour = ({ user, open, onClose, onStepChange }) => {
       'На вкладке «Журнал событий» доступен сквозной поиск сразу по всем вашим вакансиям: по фамилии кандидата, типу события, статусу и датам.'
     ),
     makeStep(
-      'hist-table',
+      'hist-changes-col',
       <FileSearchOutlined />,
       'Подробные изменения «Было → Стало»',
-      'В каждом событии сохранены статус, кандидат и рекрутер на момент изменения, а все отличия показаны в таблице по полям.'
+      'В столбце «Изменения» все правки показаны по полям (Было → Стало), а в соседних столбцах сохранены статус и кандидат на момент события.'
     ),
     makeStep(
       'tour-btn',
@@ -96,7 +98,68 @@ const EventsTour = ({ user, open, onClose, onStepChange }) => {
     ),
   ];
 
+  const syncTargetPosition = useCallback((idx) => {
+    const selectors = [
+      'tabs',
+      'summary',
+      'cand-filters',
+      'cand-table',
+      'add-btn',
+      'export-btn',
+      'hist-filters',
+      'hist-changes-col',
+      'tour-btn',
+    ];
+    const sel = selectors[idx];
+    if (!sel) return;
+    setTimeout(() => {
+      const el = document.querySelector(`[data-tour-events="${sel}"]`);
+      if (el && sel === 'hist-changes-col') {
+        try {
+          el.scrollIntoView({ behavior: 'auto', inline: 'end', block: 'center' });
+        } catch {
+          // ignore
+        }
+      }
+      window.dispatchEvent(new Event('resize'));
+    }, 60);
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      if (switchTimerRef.current) clearTimeout(switchTimerRef.current);
+      return;
+    }
+    setStepIdx(0);
+    onStepChange?.('candidates');
+    syncTargetPosition(0);
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => () => {
+    if (switchTimerRef.current) clearTimeout(switchTimerRef.current);
+  }, []);
+
+  const handleStepChange = useCallback(
+    (nextStep) => {
+      const targetTab = nextStep >= 6 && nextStep <= 7 ? 'history' : 'candidates';
+      if (switchTimerRef.current) clearTimeout(switchTimerRef.current);
+
+      if (targetTab !== activeTab) {
+        onStepChange?.(targetTab);
+        switchTimerRef.current = setTimeout(() => {
+          setStepIdx(nextStep);
+          syncTargetPosition(nextStep);
+        }, 70);
+      } else {
+        setStepIdx(nextStep);
+        syncTargetPosition(nextStep);
+      }
+    },
+    [activeTab, onStepChange, syncTargetPosition]
+  );
+
   const handleClose = useCallback(() => {
+    if (switchTimerRef.current) clearTimeout(switchTimerRef.current);
     try {
       if (user?.id) {
         localStorage.setItem(getTourStorageKey(user.id), '1');
@@ -110,15 +173,10 @@ const EventsTour = ({ user, open, onClose, onStepChange }) => {
   return (
     <Tour
       open={open}
+      current={stepIdx}
       onClose={handleClose}
       onFinish={handleClose}
-      onChange={(current) => {
-        if (current >= 6 && current <= 7) {
-          onStepChange?.('history');
-        } else {
-          onStepChange?.('candidates');
-        }
-      }}
+      onChange={handleStepChange}
       steps={steps}
       scrollIntoViewOptions={{ behavior: 'smooth', block: 'center' }}
       indicatorsRender={(current, total) => (

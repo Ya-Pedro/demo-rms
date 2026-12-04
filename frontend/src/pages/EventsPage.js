@@ -893,6 +893,7 @@ const EventsPage = () => {
       dataIndex: 'changes_parsed',
       key: 'changes_parsed',
       width: 440,
+      onHeaderCell: () => ({ 'data-tour-events': 'hist-changes-col' }),
       render: (parsed, row) => {
         const entries = Object.entries(parsed || {});
         if (entries.length === 0) return <Text type="secondary">—</Text>;
@@ -1702,6 +1703,7 @@ const EventsPage = () => {
       <EventsTour
         user={user}
         open={tourOpen}
+        activeTab={activeTab}
         onClose={() => setTourOpen(false)}
         onStepChange={(tabKey) => {
           if (tabKey === 'candidates' || tabKey === 'history') {
