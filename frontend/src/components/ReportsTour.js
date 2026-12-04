@@ -7,6 +7,7 @@ import {
   DownloadOutlined,
   QuestionCircleOutlined,
   ReloadOutlined,
+  SettingOutlined,
   TableOutlined,
 } from '@ant-design/icons';
 
@@ -64,6 +65,12 @@ const ReportsTour = forwardRef(function ReportsTour({ user, onComplete }, ref) {
       <DownloadOutlined />,
       'Экспорт в Excel',
       'Выгружает отчёты в Excel за выбранный период (текущий фильтр на экране, неделя, месяц, год, всё время или свои даты), учитывая галочку движений, фильтры и сортировку.'
+    ),
+    makeStep(
+      'column-settings-btn',
+      <SettingOutlined />,
+      'Закрепление столбцов',
+      'Позволяет закрепить нужные столбцы слева таблицы — они остаются зафиксированными на экране при горизонтальной прокрутке в любую сторону.'
     ),
     makeStep(
       'table',

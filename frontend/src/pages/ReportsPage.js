@@ -6,12 +6,17 @@ import {
 } from 'antd';
 import {
   DownloadOutlined, ReloadOutlined, ClearOutlined,
-  QuestionCircleOutlined, FilterOutlined,
+  QuestionCircleOutlined, FilterOutlined, SettingOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { api } from '../App';
 import ReportsTour from '../components/ReportsTour';
+import ColumnSettingsModal, {
+  ResizableHeaderCell,
+  buildColumnSettingsOrderList,
+  buildOrderedColumns,
+} from '../components/ColumnSettingsModal';
 import useIsMobile from '../hooks/useIsMobile';
 import { OFFER_REJECTION_REASONS } from './DashboardPage';
 import {
@@ -50,70 +55,22 @@ const WH = (text) => (
   </div>
 );
 
-const ResizableHeaderCell = (props) => {
-  const { onResize, width, ...restProps } = props;
-  const [hovered, setHovered] = React.useState(false);
-
-  if (!width) {
-    return <th {...restProps} />;
+const PS_KEY = 'rms_reports_page_size';
+const REPORTS_COL_SETTINGS_PREFIX = 'rms_reports_table_settings_';
+const getReportsColStorageKey = (uid) => `${REPORTS_COL_SETTINGS_PREFIX}${uid || 'anonymous'}`;
+const loadReportsTableSettings = (uid) => {
+  try {
+    const s = localStorage.getItem(getReportsColStorageKey(uid));
+    return s ? JSON.parse(s) : null;
+  } catch {
+    return null;
   }
-
-  const isSticky = restProps.style?.position === 'sticky' || (restProps.className && restProps.className.includes('ant-table-cell-fix-'));
-  const cellStyle = {
-    ...restProps.style,
-  };
-  if (!isSticky) {
-    cellStyle.position = 'relative';
-  }
-
-  return (
-    <th
-      {...restProps}
-      style={cellStyle}
-    >
-      {restProps.children}
-      <div
-        style={{
-          position: 'absolute',
-          right: 0,
-          top: 0,
-          width: 8,
-          height: '100%',
-          cursor: 'col-resize',
-          zIndex: 10,
-          transition: 'background 0.2s',
-          background: hovered ? 'rgba(0, 80, 179, 0.3)' : 'transparent',
-        }}
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
-        onClick={(e) => {
-          e.stopPropagation();
-        }}
-        onMouseDown={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          const startX = e.clientX;
-          const startWidth = width;
-
-          const handleMouseMove = (moveEvent) => {
-            const newWidth = Math.min(800, Math.max(80, startWidth + (moveEvent.clientX - startX)));
-            onResize(newWidth);
-          };
-
-          const handleMouseUp = () => {
-            document.removeEventListener('mousemove', handleMouseMove);
-            document.removeEventListener('mouseup', handleMouseUp);
-          };
-
-          document.addEventListener('mousemove', handleMouseMove);
-          document.addEventListener('mouseup', handleMouseUp);
-        }}
-      />
-    </th>
-  );
 };
-
-const PS_KEY  = 'rms_reports_page_size';
+const saveReportsTableSettings = (uid, settings) => {
+  try {
+    localStorage.setItem(getReportsColStorageKey(uid), JSON.stringify(settings));
+  } catch {}
+};
 const loadPS  = () => { try { const v = parseInt(localStorage.getItem(PS_KEY), 10); return [25,50,100].includes(v) ? v : 50; } catch { return 50; } };
 const savePS  = (s) => { try { localStorage.setItem(PS_KEY, String(s)); } catch {} }
 
@@ -203,6 +160,8 @@ const ReportsPage = () => {
 
   const isMobile = useIsMobile();
   const [user, setUser] = useState(() => tokenStorage.getUser());
+  const userId = user?.id;
+  const isAdmin = user?.role === 'admin' || user?.role === 'superadmin';
 
   const handleReportsTourComplete = useCallback(async () => {
     try {
@@ -291,6 +250,34 @@ const ReportsPage = () => {
       return {};
     }
   });
+  const [columnsStateMap, setColumnsStateMap] = useState(() => {
+    const saved = loadReportsTableSettings(userId);
+    if (saved?.columnsStateMap) return saved.columnsStateMap;
+    try {
+      const legacyWidths = localStorage.getItem('rms_reports_column_widths');
+      if (legacyWidths) {
+        const parsed = JSON.parse(legacyWidths);
+        const migrated = {};
+        Object.entries(parsed).forEach(([k, w]) => {
+          if (w) migrated[k] = { width: w };
+        });
+        return migrated;
+      }
+    } catch {}
+    return {};
+  });
+  const [columnOrder, setColumnOrder] = useState(() => {
+    const saved = loadReportsTableSettings(userId);
+    return saved?.columnOrder || null;
+  });
+  const [colModalVisible, setColModalVisible] = useState(false);
+  const [colModalLocalOrder, setColModalLocalOrder] = useState([]);
+
+  useEffect(() => {
+    if (userId) {
+      saveReportsTableSettings(userId, { columnsStateMap, columnOrder });
+    }
+  }, [columnsStateMap, columnOrder, userId]);
 
   const handleResize = useCallback((key, width) => {
     setColumnWidths(prev => {
@@ -300,6 +287,10 @@ const ReportsPage = () => {
       } catch (err) {}
       return next;
     });
+    setColumnsStateMap(prev => ({
+      ...prev,
+      [key]: { ...(prev[key] || {}), width },
+    }));
   }, []);
 
   // Request-ID: предотвращает перезапись данных устаревшими ответами
@@ -622,15 +613,15 @@ const ReportsPage = () => {
     filterDropdownProps: { getPopupContainer },
   }), [filterOptions, filteredInfo]);
 
-  // ─── Колонки (useMemo как в VacancyTable) ────────────────────────────────
-  const columns = useMemo(() => {
+  const rawColumns = useMemo(() => {
     const fi = filteredInfo;
     const rejectionFallback = (dictionaries.offer_rejection_reason && dictionaries.offer_rejection_reason.length > 0)
       ? dictionaries.offer_rejection_reason.map(r => ({ id: r.value, value: r.value }))
       : OFFER_REJECTION_REASONS.map(r => ({ id: r.value, value: r.label }));
-    const rawColumns = [
+    return [
       {
         title:'№', key:'_idx', width:70, fixed:'left', align:'center',
+        hideInSetting: true,
         render:(_,__,i) => (curPage-1)*pageSize + i + 1,
       },
       {
@@ -931,28 +922,66 @@ const ReportsPage = () => {
         render: v => v ? dayjs(v).format('DD.MM.YY HH:mm') : '-',
       },
     ];
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filteredInfo, sortedInfo, dictionaries, filterOptions, curPage, pageSize, dictFilter]);
 
-    return rawColumns.map(col => {
-      const savedWidth = columnWidths[col.key];
-      const widthVal = savedWidth ? Math.min(800, Math.max(80, savedWidth)) : (col.width ? Math.min(800, Math.max(80, col.width)) : 80);
-      
-      const updatedCol = {
-        ...col,
-        width: col.key === '_idx' ? 70 : widthVal,
-      };
+  const rawColMap = useMemo(() => {
+    const m = {};
+    rawColumns.forEach((c) => {
+      if (c.key) m[c.key] = c;
+    });
+    return m;
+  }, [rawColumns]);
 
-      if (!col.key || col.key === '_idx') return updatedCol;
+  const mergedColumnsStateMap = useMemo(() => {
+    const merged = { ...columnsStateMap };
+    Object.entries(columnWidths || {}).forEach(([k, w]) => {
+      if (w && !merged[k]?.width) {
+        merged[k] = { ...(merged[k] || {}), width: w };
+      }
+    });
+    return merged;
+  }, [columnsStateMap, columnWidths]);
 
-      return {
-        ...updatedCol,
-        onHeaderCell: (c) => ({
-          width: c.width,
-          onResize: (width) => handleResize(col.key, width),
-        }),
+  const columns = useMemo(() => buildOrderedColumns({
+    rawColumns,
+    rawColMap,
+    columnOrder,
+    columnsStateMap: mergedColumnsStateMap,
+    isAdmin,
+    handleResize,
+  }), [rawColumns, rawColMap, columnOrder, mergedColumnsStateMap, isAdmin, handleResize]);
+
+  const openColumnSettings = useCallback(() => {
+    setColModalLocalOrder(buildColumnSettingsOrderList({
+      rawColumns,
+      rawColMap,
+      columnOrder,
+      columnsStateMap: mergedColumnsStateMap,
+      isAdmin,
+    }));
+    setColModalVisible(true);
+  }, [rawColumns, rawColMap, columnOrder, mergedColumnsStateMap, isAdmin]);
+
+  const applyColumnSettings = useCallback(() => {
+    const newState = {};
+    colModalLocalOrder.forEach((item, idx) => {
+      const currentWidth = mergedColumnsStateMap[item.key]?.width;
+      newState[item.key] = {
+        show: isAdmin ? item.show : true,
+        order: idx,
+        fixed: item.fixed !== 'none' ? item.fixed : undefined,
+        ...(currentWidth ? { width: currentWidth } : {}),
       };
     });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filteredInfo, sortedInfo, dictionaries, filterOptions, curPage, pageSize, dictFilter, columnWidths, handleResize]);
+    setColumnsStateMap(newState);
+    setColumnOrder(colModalLocalOrder.map((item) => ({
+      key: item.key,
+      show: isAdmin ? item.show : true,
+      fixed: item.fixed || 'none',
+    })));
+    setColModalVisible(false);
+  }, [colModalLocalOrder, mergedColumnsStateMap, isAdmin]);
 
   const tableWidth = useMemo(() => {
     return columns.reduce((acc, col) => acc + (col.width || 100), 0);
@@ -1050,10 +1079,21 @@ const ReportsPage = () => {
           data-tour-reports="export-btn">
           Экспорт
         </Button>
+        {(isAdmin || user?.role === 'recruiter') && (
+          <Tooltip title="Настройка столбцов">
+            <Button
+              icon={<SettingOutlined />}
+              size="small"
+              onClick={openColumnSettings}
+              data-testid="reports-column-settings-button"
+              data-tour-reports="column-settings-btn"
+            />
+          </Tooltip>
+        )}
       </div>
 
       {/* ── Таблица ── */}
-      <div data-tour-reports="table" style={{ flex:1, overflow:'hidden', background:'var(--card-bg)', borderRadius:6 }}>
+      <div className="reports-table-container" data-tour-reports="table" style={{ flex:1, overflow:'hidden', background:'var(--card-bg)', borderRadius:6 }}>
         {/* Строка активных фильтров столбцов */}
         {activeTableFiltersCount > 0 && (
           <div style={{
@@ -1149,6 +1189,15 @@ const ReportsPage = () => {
           Сортировка (если применена к колонке) также учитывается.
         </p>
       </Modal>
+
+      <ColumnSettingsModal
+        visible={colModalVisible}
+        onClose={() => setColModalVisible(false)}
+        onApply={applyColumnSettings}
+        localOrder={colModalLocalOrder}
+        setLocalOrder={setColModalLocalOrder}
+        showReorder={isAdmin}
+      />
 
       <ReportsTour ref={tourRef} user={user} onComplete={handleReportsTourComplete} />
     </div>

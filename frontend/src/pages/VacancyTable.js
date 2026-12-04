@@ -29,10 +29,15 @@ import {
 import {
   PlusOutlined, EditOutlined, DeleteOutlined,
   ClearOutlined, FileTextOutlined, UploadOutlined,
-  SettingOutlined, ArrowUpOutlined, ArrowDownOutlined, PushpinOutlined,
+  SettingOutlined,
   ReloadOutlined, QuestionCircleOutlined, UserSwitchOutlined, HistoryOutlined,
   CommentOutlined,
 } from '@ant-design/icons';
+import ColumnSettingsModal, {
+  ResizableHeaderCell,
+  buildColumnSettingsOrderList,
+  buildOrderedColumns,
+} from '../components/ColumnSettingsModal';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { api } from '../App';
@@ -127,177 +132,6 @@ const NUMBER_FILTER_KEYS = new Set([
   'work_duration_days', 'salary_gross'
 ]);
 const DATE_FILTER_KEYS = new Set(['open_date', 'close_date', 'status_changed_at']);
-
-const PIN_LABEL = { left: 'Слева', none: 'Нет' };
-const PIN_COLOR = { left: '#1890FF', none: undefined };
-
-
-const ResizableHeaderCell = (props) => {
-  const { onResize, width, ...restProps } = props;
-  const [hovered, setHovered] = React.useState(false);
-
-  if (!width) {
-    return <th {...restProps} />;
-  }
-
-  const isSticky = restProps.style?.position === 'sticky' || (restProps.className && restProps.className.includes('ant-table-cell-fix-'));
-  const cellStyle = {
-    ...restProps.style,
-    position: isSticky ? (restProps.style?.position || 'sticky') : 'relative',
-  };
-
-  return (
-    <th
-      {...restProps}
-      style={cellStyle}
-    >
-      {restProps.children}
-      <div
-        style={{
-          position: 'absolute',
-          right: 0,
-          top: 0,
-          width: 8,
-          height: '100%',
-          cursor: 'col-resize',
-          zIndex: 10,
-          transition: 'background 0.2s',
-          background: hovered ? 'rgba(0, 80, 179, 0.3)' : 'transparent',
-        }}
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
-        onClick={(e) => {
-          e.stopPropagation();
-        }}
-        onMouseDown={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          const startX = e.clientX;
-          const startWidth = width;
-
-          const handleMouseMove = (moveEvent) => {
-            const newWidth = Math.min(800, Math.max(80, startWidth + (moveEvent.clientX - startX)));
-            onResize(newWidth);
-          };
-
-          const handleMouseUp = () => {
-            document.removeEventListener('mousemove', handleMouseMove);
-            document.removeEventListener('mouseup', handleMouseUp);
-          };
-
-          document.addEventListener('mousemove', handleMouseMove);
-          document.addEventListener('mouseup', handleMouseUp);
-        }}
-      />
-    </th>
-  );
-};
-
-const ColumnSettingsModal = React.memo(({ visible, onClose, onApply, localOrder, setLocalOrder, showReorder }) => {
-  const moveUp = useCallback((idx) => {
-    if (idx <= 0) return;
-    setLocalOrder(prev => {
-      const next = [...prev];
-      [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
-      return next;
-    });
-  }, [setLocalOrder]);
-
-  const moveDown = useCallback((idx) => {
-    setLocalOrder(prev => {
-      if (idx >= prev.length - 1) return prev;
-      const next = [...prev];
-      [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
-      return next;
-    });
-  }, [setLocalOrder]);
-
-  const toggleShow = useCallback((idx) => {
-    if (!showReorder) return;
-    setLocalOrder(prev => {
-      const next = [...prev];
-      next[idx] = { ...next[idx], show: !next[idx].show };
-      return next;
-    });
-  }, [setLocalOrder, showReorder]);
-
-  const cyclePin = useCallback((idx) => {
-    setLocalOrder(prev => {
-      const next = [...prev];
-      const cur = next[idx].fixed || 'none';
-      const pins = ['none', 'left'];
-      next[idx] = { ...next[idx], fixed: pins[(pins.indexOf(cur) + 1) % pins.length] };
-      return next;
-    });
-  }, [setLocalOrder]);
-
-  return (
-    <Modal
-      title="Настройка столбцов"
-      open={visible}
-      onCancel={onClose}
-      onOk={onApply}
-      okText="Применить"
-      cancelText="Отмена"
-      width={480}
-      data-testid="columns-settings-modal"
-      destroyOnClose
-    >
-      <div style={{ maxHeight: 450, overflowY: 'auto' }}>
-        {localOrder.map((item, idx) => {
-          const pinned = item.fixed && item.fixed !== 'none';
-          return (
-            <div
-              key={item.key}
-              style={{
-                display: 'flex', alignItems: 'center', gap: 6,
-                padding: '5px 4px', borderBottom: '1px solid #f0f0f0',
-                background: pinned ? '#f6ffed' : undefined,
-              }}
-            >
-              <Tooltip title={!showReorder ? "Скрытие колонок доступно только администраторам" : undefined}>
-                <Checkbox
-                  checked={showReorder ? (item.show !== false) : true}
-                  disabled={!showReorder}
-                  onChange={() => toggleShow(idx)}
-                />
-              </Tooltip>
-              <span style={{
-                flex: 1, whiteSpace: 'normal', lineHeight: '1.2', fontSize: 13,
-                fontWeight: pinned ? 500 : 400,
-                color: pinned ? PIN_COLOR[item.fixed] : undefined,
-              }}>
-                {item.label}
-              </span>
-              {showReorder && (
-                <>
-                  <Tooltip title="Вверх">
-                    <Button type="text" size="small" icon={<ArrowUpOutlined />}
-                      disabled={idx === 0} onClick={() => moveUp(idx)} />
-                  </Tooltip>
-                  <Tooltip title="Вниз">
-                    <Button type="text" size="small" icon={<ArrowDownOutlined />}
-                      disabled={idx === localOrder.length - 1} onClick={() => moveDown(idx)} />
-                  </Tooltip>
-                </>
-              )}
-              <Tooltip title={`Закрепить (${PIN_LABEL[item.fixed || 'none']})`}>
-                <Button type="text" size="small" icon={<PushpinOutlined />}
-                  onClick={() => cyclePin(idx)}
-                  style={{ color: PIN_COLOR[item.fixed || 'none'], fontWeight: pinned ? 700 : 400 }} />
-              </Tooltip>
-              {pinned && (
-                <Tag color={item.fixed === 'left' ? 'blue' : 'orange'} style={{ fontSize: 10, margin: 0 }}>
-                  {PIN_LABEL[item.fixed]}
-                </Tag>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    </Modal>
-  );
-});
 
 
 const EditableCommentCell = ({ record, onSaveComment }) => {
@@ -1270,136 +1104,29 @@ const VacancyTable = ({
   // [БАГ 1 FIX] hideInSetting-колонки (№, Действия) всегда идут ПЕРВЫМИ.
   // Раньше при непустом columnOrder они попадали в fallback-хвост и теряли
   // позицию и fixed:'left', так как не входят в columnOrder.
-  const columns = useMemo(() => {
-    const pinned   = rawColumns.filter(c => c.hideInSetting);
-    const settable = rawColumns.filter(c => !c.hideInSetting);
-
-    let list = [];
-    if (!columnOrder || columnOrder.length === 0) {
-      const visible = settable.filter(c => {
-        if (!isAdmin) return true;
-        const s = columnsStateMap[c.key];
-        return !s || s.show !== false;
-      }).map(c => {
-        const savedWidth = columnsStateMap[c.key]?.width;
-        const widthVal = savedWidth ? Math.min(800, Math.max(80, savedWidth)) : (c.width ? Math.min(800, Math.max(80, c.width)) : 80);
-        return {
-          ...c,
-          width: widthVal
-        };
-      });
-      list = [...pinned, ...visible];
-    } else {
-      const ordered = [];
-      const used    = new Set();
-
-      columnOrder.forEach(item => {
-        if (isAdmin && item.show === false) { used.add(item.key); return; }
-        const col = rawColMap[item.key];
-        if (!col) return;
-        used.add(col.key);
-        used.add(item.key);
-        // Не даем ТЭО проекта быть зафиксированным (pinned/sticky)
-        const fixedVal = (col.key === 'feasibility_id') ? undefined : (item.fixed === 'left' ? 'left' : undefined);
-        const savedWidth = columnsStateMap[col.key]?.width || columnsStateMap[item.key]?.width;
-        const widthVal = savedWidth ? Math.min(800, Math.max(80, savedWidth)) : (col.width ? Math.min(800, Math.max(80, col.width)) : 80);
-        ordered.push({ 
-          ...col, 
-          fixed: fixedVal, 
-          width: widthVal 
-        });
-      });
-
-      settable.forEach(c => { 
-        if (!used.has(c.key)) {
-          const savedWidth = columnsStateMap[c.key]?.width;
-          const widthVal = savedWidth ? Math.min(800, Math.max(80, savedWidth)) : (c.width ? Math.min(800, Math.max(80, c.width)) : 80);
-          const fixedVal = (c.key === 'feasibility_id') ? undefined : (columnsStateMap[c.key]?.fixed === 'left' ? 'left' : (c.fixed === 'left' ? 'left' : undefined));
-          ordered.push({
-            ...c,
-            fixed: fixedVal,
-            width: widthVal,
-          });
-        }
-      });
-      list = [...pinned, ...ordered];
-    }
-
-    return list.map(col => {
-      if (!col.key || col.hideInSetting) return col;
-      return {
-        ...col,
-        onHeaderCell: (c) => ({
-          width: c.width,
-          onResize: (width) => handleResize(col.key, width),
-        }),
-      };
-    });
-  }, [rawColumns, rawColMap, columnOrder, columnsStateMap, handleResize, isAdmin]);
+  const columns = useMemo(() => buildOrderedColumns({
+    rawColumns,
+    rawColMap,
+    columnOrder,
+    columnsStateMap,
+    isAdmin,
+    handleResize,
+    disabledPinKeys: ['feasibility_id'],
+  }), [rawColumns, rawColMap, columnOrder, columnsStateMap, handleResize, isAdmin]);
 
   const tableWidth = useMemo(() => {
     return columns.reduce((acc, col) => acc + (col.width || 100), 0);
   }, [columns]);
 
   const openColumnSettings = useCallback(() => {
-    const settable = rawColumns.filter(c => !c.hideInSetting && c.key);
-    let orderList = [];
-
-    if (columnOrder && columnOrder.length > 0) {
-      const used = new Set();
-      columnOrder.forEach(item => {
-        const col = rawColMap[item.key];
-        if (!col || col.hideInSetting) return;
-        used.add(col.key);
-        used.add(item.key);
-        const label = typeof col.title === 'string'
-          ? col.title
-          : React.isValidElement(col.title)
-            ? col.title.props?.children
-            : String(col.key);
-        const fixedVal = (col.key === 'feasibility_id') ? 'none' : (columnsStateMap[col.key]?.fixed || columnsStateMap[item.key]?.fixed || item.fixed || 'none');
-        orderList.push({
-          key:   col.key,
-          label,
-          show:  isAdmin ? (item.show !== false) : true,
-          fixed: fixedVal,
-        });
-      });
-
-      settable.forEach(col => {
-        if (!used.has(col.key)) {
-          const label = typeof col.title === 'string'
-            ? col.title
-            : React.isValidElement(col.title)
-              ? col.title.props?.children
-              : String(col.key);
-          const fixedVal = (col.key === 'feasibility_id') ? 'none' : (columnsStateMap[col.key]?.fixed || 'none');
-          orderList.push({
-            key:   col.key,
-            label,
-            show:  isAdmin ? (columnsStateMap[col.key]?.show !== false) : true,
-            fixed: fixedVal,
-          });
-        }
-      });
-    } else {
-      orderList = settable.map(col => {
-        const label = typeof col.title === 'string'
-          ? col.title
-          : React.isValidElement(col.title)
-            ? col.title.props?.children
-            : String(col.key);
-        const fixedVal = (col.key === 'feasibility_id') ? 'none' : (columnsStateMap[col.key]?.fixed || col.fixed || 'none');
-        return {
-          key:   col.key,
-          label,
-          show:  isAdmin ? (columnsStateMap[col.key]?.show !== false) : true,
-          fixed: fixedVal,
-        };
-      });
-    }
-
-    setColModalLocalOrder(orderList);
+    setColModalLocalOrder(buildColumnSettingsOrderList({
+      rawColumns,
+      rawColMap,
+      columnOrder,
+      columnsStateMap,
+      isAdmin,
+      disabledPinKeys: ['feasibility_id'],
+    }));
     setColModalVisible(true);
   }, [rawColumns, rawColMap, columnOrder, columnsStateMap, isAdmin]);
 
@@ -1504,6 +1231,7 @@ const VacancyTable = ({
           loading={loading}
           rowClassName={getRowClassName}
           rowSelection={isAdmin ? {
+            fixed: true,
             selectedRowKeys,
             onChange: (keys) => {
               setSelectedRowKeys(keys);
