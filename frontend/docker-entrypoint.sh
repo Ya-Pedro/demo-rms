@@ -1,6 +1,6 @@
 #!/bin/sh
 
-mkdir -p /etc/nginx/ssl
+mkdir -p /etc/nginx/ssl /etc/nginx/conf.d
 
 setup_cert() {
     DOMAIN=$1
@@ -23,5 +23,20 @@ setup_cert() {
 setup_cert "pedro.ittori.ru" "pedro"
 setup_cert "rms.ittori.ru" "rms"
 setup_cert "rms.ittori.online" "rms_online"
+
+HTPASSWD_FILE="/etc/nginx/.htpasswd"
+AUTH_INC="/etc/nginx/conf.d/auth_basic.inc"
+
+if [ -n "$NGINX_BASIC_AUTH_USER" ] && [ -n "$NGINX_BASIC_AUTH_PASSWORD" ]; then
+    HASH="$(printf '%s' "$NGINX_BASIC_AUTH_PASSWORD" | openssl dgst -sha1 -binary | base64)"
+    printf '%s:{SHA}%s\n' "$NGINX_BASIC_AUTH_USER" "$HASH" > "$HTPASSWD_FILE"
+    chmod 644 "$HTPASSWD_FILE"
+fi
+
+if [ -f "$HTPASSWD_FILE" ] && [ -s "$HTPASSWD_FILE" ]; then
+    printf 'auth_basic "RMS Access";\nauth_basic_user_file %s;\n' "$HTPASSWD_FILE" > "$AUTH_INC"
+else
+    printf '# basic auth disabled\n' > "$AUTH_INC"
+fi
 
 exec "$@"

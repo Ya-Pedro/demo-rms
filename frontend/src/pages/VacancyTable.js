@@ -936,7 +936,7 @@ const VacancyTable = ({
             <Tooltip title="Комментарий">
               <Button type="text" size="small" icon={<CommentOutlined />}
                 style={{ color: '#1890ff' }}
-                onClick={() => openCommentModal(record)} />
+                onClick={() => openCommentModal(record)} data-tour="comment-btn" />
             </Tooltip>
             <Tooltip title="Редактировать">
               <Button type="text" size="small" icon={<EditOutlined />}
@@ -1484,7 +1484,7 @@ const VacancyTable = ({
         {(isAdmin || user?.role === 'recruiter') && (
           <Tooltip title="Настройка столбцов">
             <Button icon={<SettingOutlined />} size="small"
-              onClick={openColumnSettings} data-testid="column-settings-button" />
+              onClick={openColumnSettings} data-testid="column-settings-button" data-tour="column-settings-btn" />
           </Tooltip>
         )}
       </div>

@@ -1,34 +1,104 @@
-
 import React, { useState, useEffect, useCallback, forwardRef, useImperativeHandle } from 'react';
-import { Tour, Typography } from 'antd';
+import { Space, Tour, Typography, theme } from 'antd';
+import {
+  CommentOutlined,
+  EditOutlined,
+  FileTextOutlined,
+  FilterOutlined,
+  HistoryOutlined,
+  PlusOutlined,
+  QuestionCircleOutlined,
+  ReloadOutlined,
+  SettingOutlined,
+  UserSwitchOutlined,
+} from '@ant-design/icons';
 
 const { Text, Paragraph } = Typography;
 
-function step(selector, title, description) {
-  return {
-    target: () => document.querySelector(`[data-tour="${selector}"]`) ?? null,
-    title: <Text strong style={{ fontSize: 14 }}>{title}</Text>,
-    description: (
-      <Paragraph style={{ margin: 0, fontSize: 13, color: '#4b5563', lineHeight: '1.6' }}>
-        {description}
-      </Paragraph>
-    ),
-  };
-}
-
-const STEPS = [
-  step('create-btn',        '📋 Создание заявки',       'Здесь вы можете создать новую заявку на подбор персонала. Нажмите, чтобы открыть форму и заполнить все необходимые поля.'),
-  step('reset-filters-btn', '🔍 Фильтры и сброс',       'Используйте фильтры в заголовках колонок для поиска нужных вакансий. Эта кнопка мгновенно сбросит все активные фильтры и сортировки.'),
-  step('report-btn',        '📝 Еженедельный отчёт',    'По этой кнопке вы добавляете отчёт по конкретной вакансии — передано резюме, одобрено, проведены собеседования, сделан оффер.'),
-  step('edit-btn',          '✏️ Редактирование',        'Нажмите, чтобы изменить статус вакансии, обновить зарплату, даты или другие детали.'),
-  step('history-btn',       '📜 История изменений',     'Нажмите, чтобы посмотреть историю всех изменений по вакансии — кто, когда и что именно изменил.'),
-  step('delegate-btn',      '🤝 Делегирование',         'Нажмите для делегирования (передачи) вакансии другому рекрутеру на время или на постоянной основе.'),
-  step('reload-btn',        '🔄 Обновление данных',     'Загружает актуальные данные из базы без перезагрузки страницы.'),
-  step('tour-btn',          '🎓 Обучение завершено!',   'Обучение на вкладке Вакансии завершено. Нажмите эту кнопку в любой момент для повторного запуска.'),
-];
-
 const RecruiterTour = forwardRef(function RecruiterTour({ user, onComplete }, ref) {
+  const { token } = theme.useToken();
   const [open, setOpen] = useState(false);
+
+  const makeStep = useCallback(
+    (selector, icon, titleText, description) => ({
+      target: () => document.querySelector(`[data-tour="${selector}"]`) ?? null,
+      title: (
+        <Space size={6} align="center">
+          <span style={{ color: token.colorPrimary, display: 'inline-flex' }}>{icon}</span>
+          <Text strong style={{ fontSize: 14 }}>{titleText}</Text>
+        </Space>
+      ),
+      description: (
+        <Paragraph style={{ margin: 0, fontSize: 13, color: token.colorTextSecondary, lineHeight: '1.6' }}>
+          {description}
+        </Paragraph>
+      ),
+    }),
+    [token.colorPrimary, token.colorTextSecondary]
+  );
+
+  const steps = [
+    makeStep(
+      'create-btn',
+      <PlusOutlined />,
+      'Создание заявки',
+      'Здесь вы создаёте новую заявку на подбор. Заполните должность, проект, даты и параметры поиска.'
+    ),
+    makeStep(
+      'reset-filters-btn',
+      <FilterOutlined />,
+      'Фильтры, сортировка и сброс',
+      'Используйте фильтры и сортировки прямо в заголовках столбцов (ширину столбцов можно менять перетаскиванием границы). Эта кнопка сбрасывает все активные фильтры и сортировки.'
+    ),
+    makeStep(
+      'column-settings-btn',
+      <SettingOutlined />,
+      'Настройка столбцов',
+      'Позволяет закрепить нужные столбцы слева, чтобы они оставались видимыми при горизонтальной прокрутке таблицы.'
+    ),
+    makeStep(
+      'report-btn',
+      <FileTextOutlined />,
+      'Еженедельный отчёт',
+      'Внесение показателей воронки за неделю, причины отказа от оффера и быстрая фиксация финалистов прямо внутри окна отчёта.'
+    ),
+    makeStep(
+      'edit-btn',
+      <EditOutlined />,
+      'Редактирование вакансии',
+      'Изменение статуса, кандидата, зарплаты, дат и остальных параметров. Внутри окна также есть кнопка «Финалист / оффер» для сохранения нескольких кандидатов по одной вакансии.'
+    ),
+    makeStep(
+      'comment-btn',
+      <CommentOutlined />,
+      'Быстрый комментарий',
+      'Открывает быстрое редактирование комментария по вакансии без открытия полной карточки.'
+    ),
+    makeStep(
+      'history-btn',
+      <HistoryOutlined />,
+      'История изменений и кандидаты',
+      'Показывает полную историю правок «Было → Стало», поиск по истории и отдельную вкладку «Кандидаты» со всеми финалистами и офферами по вакансии.'
+    ),
+    makeStep(
+      'delegate-btn',
+      <UserSwitchOutlined />,
+      'Делегирование вакансии',
+      'Временная передача доступа к вашей вакансии другому рекрутеру на выбранный период (например, на время отпуска).'
+    ),
+    makeStep(
+      'reload-btn',
+      <ReloadOutlined />,
+      'Обновление данных',
+      'Загружает актуальные данные из базы без перезагрузки страницы.'
+    ),
+    makeStep(
+      'tour-btn',
+      <QuestionCircleOutlined />,
+      'Обучение завершено',
+      'Нажмите эту кнопку в любой момент, чтобы снова посмотреть обучение по вкладке «Вакансии».'
+    ),
+  ];
 
   useEffect(() => {
     if (!user) return;
@@ -65,10 +135,10 @@ const RecruiterTour = forwardRef(function RecruiterTour({ user, onComplete }, re
       open={open}
       onClose={handleClose}
       onFinish={handleClose}
-      steps={STEPS}
+      steps={steps}
       scrollIntoViewOptions={{ behavior: 'smooth', block: 'center' }}
       indicatorsRender={(current, total) => (
-        <Text style={{ fontSize: 12, color: '#6b7280' }}>{current + 1} / {total}</Text>
+        <Text type="secondary" style={{ fontSize: 12 }}>{current + 1} / {total}</Text>
       )}
     />
   );

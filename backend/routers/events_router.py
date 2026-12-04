@@ -21,6 +21,8 @@ from schemas import (
     CandidateEventCreate,
     CandidateEventResponse,
     CandidateEventUpdate,
+    EventsViewPreferencesRequest,
+    HistoryBulkDeleteRequest,
 )
 from services.candidate_event_service import (
     CandidateEventService,
@@ -550,3 +552,52 @@ async def backfill_history_and_candidates(
     if not dry_run:
         await _clear_dashboards_cache()
     return res
+
+
+@router.delete("/history/{history_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_history_entry(
+    history_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    svc = CandidateEventService(db)
+    await svc.delete_history_entry(history_id, current_user)
+    await _clear_dashboards_cache()
+
+
+@router.post("/history/bulk-delete")
+async def bulk_delete_history_entries(
+    payload: HistoryBulkDeleteRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    svc = CandidateEventService(db)
+    res = await svc.bulk_delete_history_entries(
+        ids=payload.ids,
+        delete_all=payload.delete_all,
+        current_user=current_user,
+    )
+    await _clear_dashboards_cache()
+    return res
+
+
+@router.get("/preferences")
+async def get_events_preferences(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    svc = CandidateEventService(db)
+    return await svc.get_events_preferences(current_user)
+
+
+@router.put("/preferences")
+async def save_events_preferences(
+    payload: EventsViewPreferencesRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    svc = CandidateEventService(db)
+    return await svc.save_events_preferences(
+        payload.model_dump(exclude_none=True),
+        current_user,
+    )

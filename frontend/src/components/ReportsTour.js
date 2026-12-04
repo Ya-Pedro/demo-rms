@@ -1,31 +1,83 @@
-
 import React, { useState, useEffect, useCallback, forwardRef, useImperativeHandle } from 'react';
-import { Tour, Typography } from 'antd';
+import { Space, Tour, Typography, theme } from 'antd';
+import {
+  CalendarOutlined,
+  CheckSquareOutlined,
+  ClearOutlined,
+  DownloadOutlined,
+  QuestionCircleOutlined,
+  ReloadOutlined,
+  TableOutlined,
+} from '@ant-design/icons';
 
 const { Text, Paragraph } = Typography;
 
-function step(selector, title, description) {
-  return {
-    target: () => document.querySelector(`[data-tour-reports="${selector}"]`) ?? null,
-    title: <Text strong style={{ fontSize: 14 }}>{title}</Text>,
-    description: (
-      <Paragraph style={{ margin: 0, fontSize: 13, color: '#4b5563', lineHeight: '1.6' }}>
-        {description}
-      </Paragraph>
-    ),
-  };
-}
-
-const STEPS = [
-  step('filters',    '🔎 Фильтрация отчётов',  'Используйте эти поля для отбора отчётов по году, месяцу, неделе или произвольному диапазону дат. Также можно искать по ID вакансии. После выбора нажмите «Применить».'),
-  step('reset-btn',  '🧹 Сброс фильтров',      'Нажмите, чтобы мгновенно очистить все активные фильтры и вернуться к полному списку отчётов.'),
-  step('reload-btn', '🔄 Обновление таблицы',  'Кнопка перезагружает таблицу отчётов, загружая самые свежие данные из базы без перезагрузки страницы.'),
-  step('table',      '📊 Таблица отчётов',     'Без фильтров по периодам числа в воронке — сумма за всё время. При выборе конкретной недели отображаются данные только за неё.'),
-  step('tour-btn',   '🎓 Обучение завершено!', 'Обучение на вкладке Отчёты завершено. Нажмите эту кнопку в любой момент для повторного запуска.'),
-];
-
 const ReportsTour = forwardRef(function ReportsTour({ user, onComplete }, ref) {
+  const { token } = theme.useToken();
   const [open, setOpen] = useState(false);
+
+  const makeStep = useCallback(
+    (selector, icon, titleText, description) => ({
+      target: () => document.querySelector(`[data-tour-reports="${selector}"]`) ?? null,
+      title: (
+        <Space size={6} align="center">
+          <span style={{ color: token.colorPrimary, display: 'inline-flex' }}>{icon}</span>
+          <Text strong style={{ fontSize: 14 }}>{titleText}</Text>
+        </Space>
+      ),
+      description: (
+        <Paragraph style={{ margin: 0, fontSize: 13, color: token.colorTextSecondary, lineHeight: '1.6' }}>
+          {description}
+        </Paragraph>
+      ),
+    }),
+    [token.colorPrimary, token.colorTextSecondary]
+  );
+
+  const steps = [
+    makeStep(
+      'filters',
+      <CalendarOutlined />,
+      'Фильтрация по периоду и ID',
+      'Выберите год, месяц, конкретную неделю или произвольный диапазон дат, а также ищите по ID вакансии. Для применения нажмите «Применить».'
+    ),
+    makeStep(
+      'only-active',
+      <CheckSquareOutlined />,
+      'Только с движениями за период',
+      'Оставляет в таблице только те вакансии, по которым за выбранный период сдавались еженедельные отчёты или менялись показатели воронки.'
+    ),
+    makeStep(
+      'reset-btn',
+      <ClearOutlined />,
+      'Сбросить всё',
+      'Мгновенно очищает верхние фильтры периода, поиск по ID, галочку «Только с движениями» и все фильтры столбцов.'
+    ),
+    makeStep(
+      'reload-btn',
+      <ReloadOutlined />,
+      'Обновление таблицы',
+      'Перезагружает таблицу отчётов и фасетные фильтры с сервера без перезагрузки страницы.'
+    ),
+    makeStep(
+      'export-btn',
+      <DownloadOutlined />,
+      'Экспорт в Excel',
+      'Выгружает отчёты в Excel за выбранный период (текущий фильтр на экране, неделя, месяц, год, всё время или свои даты), учитывая галочку движений, фильтры и сортировку.'
+    ),
+    makeStep(
+      'table',
+      <TableOutlined />,
+      'Таблица отчётов и фильтры столбцов',
+      'Без фильтра периода цифры в воронке — сумма за всё время. При выборе периода отображается срез состояния и движения за период. В шапке колонок доступны поиск, сортировка и изменение ширины.'
+    ),
+    makeStep(
+      'tour-btn',
+      <QuestionCircleOutlined />,
+      'Обучение завершено',
+      'Нажмите эту кнопку в любой момент, чтобы снова открыть обучение по вкладке «Отчёты».'
+    ),
+  ];
 
   useEffect(() => {
     if (!user) return;
@@ -62,10 +114,10 @@ const ReportsTour = forwardRef(function ReportsTour({ user, onComplete }, ref) {
       open={open}
       onClose={handleClose}
       onFinish={handleClose}
-      steps={STEPS}
+      steps={steps}
       scrollIntoViewOptions={{ behavior: 'smooth', block: 'center' }}
       indicatorsRender={(current, total) => (
-        <Text style={{ fontSize: 12, color: '#6b7280' }}>{current + 1} / {total}</Text>
+        <Text type="secondary" style={{ fontSize: 12 }}>{current + 1} / {total}</Text>
       )}
     />
   );

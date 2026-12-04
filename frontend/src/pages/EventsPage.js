@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Button,
+  Checkbox,
   DatePicker,
+  Divider,
   Input,
   Modal,
   Popconfirm,
@@ -25,7 +27,9 @@ import {
   HistoryOutlined,
   PlusCircleOutlined,
   PlusOutlined,
+  QuestionCircleOutlined,
   ReloadOutlined,
+  SettingOutlined,
   SyncOutlined,
   TeamOutlined,
   UserDeleteOutlined,
@@ -36,6 +40,7 @@ import { api } from '../App';
 import { tokenStorage } from '../tokenStorage';
 import CandidateEventModal, { getStageTagColor } from '../components/CandidateEventModal';
 import VacancyHistoryDrawer, { DiffRow } from '../components/VacancyHistoryDrawer';
+import EventsTour, { getTourStorageKey } from '../components/EventsTour';
 import useIsMobile from '../hooks/useIsMobile';
 
 const { Text } = Typography;
@@ -74,11 +79,69 @@ const formatSalary = (val) => {
   return `${Number(val).toLocaleString('ru-RU')} ₽`;
 };
 
+const DEFAULT_VIEW_PREFS = {
+  candidates: {
+    columns: {
+      event_date: true,
+      candidate_name: true,
+      position_name: true,
+      stage: true,
+      offer_rejection_reason: true,
+      owner_recruiter_name: true,
+      comment: true,
+    },
+    showSummaryCards: true,
+    showWeekSubline: true,
+    showCandidateMeta: true,
+    showMigratedBadge: true,
+    showVacancyCode: true,
+    showProjectSubline: true,
+    showCoRecruiter: true,
+  },
+  history: {
+    columns: {
+      created_at: true,
+      action_type: true,
+      vacancy_snapshot: true,
+      status_name_snapshot: true,
+      candidate_name_snapshot: true,
+      recruiter_author: true,
+      changes_parsed: true,
+    },
+    showVacancyCode: true,
+    showProjectSubline: true,
+    showAuthorSubline: true,
+    showDiffHeader: true,
+  },
+};
+
+const mergeViewPrefs = (raw) => ({
+  candidates: {
+    ...DEFAULT_VIEW_PREFS.candidates,
+    ...(raw?.candidates || {}),
+    columns: {
+      ...DEFAULT_VIEW_PREFS.candidates.columns,
+      ...(raw?.candidates?.columns || {}),
+    },
+  },
+  history: {
+    ...DEFAULT_VIEW_PREFS.history,
+    ...(raw?.history || {}),
+    columns: {
+      ...DEFAULT_VIEW_PREFS.history.columns,
+      ...(raw?.history?.columns || {}),
+    },
+  },
+});
+
 const EventsPage = () => {
   const { token } = theme.useToken();
   const isMobile = useIsMobile();
   const [user] = useState(() => tokenStorage.getUser() || {});
   const isAdmin = user?.role === 'admin' || user?.role === 'superadmin';
+  const isSuperAdmin = user?.role === 'superadmin';
+  const isRecruiter = user?.role === 'recruiter';
+  const prefsStorageKey = `rms_events_prefs_u_${user?.id || 'anon'}`;
 
   const [activeTab, setActiveTab] = useState('candidates');
   const [options, setOptions] = useState({
@@ -140,6 +203,34 @@ const EventsPage = () => {
   const [expandedHistRows, setExpandedHistRows] = useState({});
   const [exporting, setExporting] = useState(false);
 
+  // Superadmin history bulk deletion
+  const [selectedHistKeys, setSelectedHistKeys] = useState([]);
+  const [selectAllHist, setSelectAllHist] = useState(false);
+  const [bulkDeleteHistLoading, setBulkDeleteHistLoading] = useState(false);
+
+  // Per-account UI preferences (admin / superadmin)
+  const [viewPrefs, setViewPrefs] = useState(() => {
+    try {
+      const saved = localStorage.getItem(prefsStorageKey);
+      return saved ? mergeViewPrefs(JSON.parse(saved)) : mergeViewPrefs(null);
+    } catch {
+      return mergeViewPrefs(null);
+    }
+  });
+  const [prefsModalOpen, setPrefsModalOpen] = useState(false);
+  const [draftPrefs, setDraftPrefs] = useState(() => mergeViewPrefs(null));
+  const [prefsSaving, setPrefsSaving] = useState(false);
+
+  // Recruiter tour
+  const [tourOpen, setTourOpen] = useState(() => {
+    if (!isRecruiter || user?.is_temporary_password !== false) return false;
+    try {
+      return !localStorage.getItem(getTourStorageKey(user?.id));
+    } catch {
+      return false;
+    }
+  });
+
   // Backfill modal (admin/superadmin only)
   const [backfillOpen, setBackfillOpen] = useState(false);
   const [backfillLoading, setBackfillLoading] = useState(false);
@@ -157,6 +248,24 @@ const EventsPage = () => {
   useEffect(() => {
     loadOptions();
   }, [loadOptions]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    api
+      .get('/events/preferences')
+      .then((res) => {
+        if (res.data && (res.data.candidates || res.data.history)) {
+          const merged = mergeViewPrefs(res.data);
+          setViewPrefs(merged);
+          try {
+            localStorage.setItem(prefsStorageKey, JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .catch(() => {});
+  }, [isAdmin, prefsStorageKey]);
 
   // Debounce text searches
   useEffect(() => {
@@ -245,6 +354,8 @@ const EventsPage = () => {
       const res = await api.get(`/events/history${qs ? `?${qs}` : ''}`);
       setHistRows(res.data?.items || []);
       setHistTotal(res.data?.total || 0);
+      setSelectedHistKeys([]);
+      setSelectAllHist(false);
     } catch (err) {
       message.error(err?.response?.data?.detail || 'Не удалось загрузить журнал');
     } finally {
@@ -268,6 +379,75 @@ const EventsPage = () => {
     } catch (err) {
       message.error(err?.response?.data?.detail || 'Ошибка удаления');
     }
+  };
+
+  const handleDeleteHistoryRow = async (id) => {
+    try {
+      await api.delete(`/events/history/${id}`);
+      message.success('Запись журнала удалена');
+      fetchHistory();
+    } catch (err) {
+      message.error(err?.response?.data?.detail || 'Не удалось удалить запись журнала');
+    }
+  };
+
+  const handleBulkDeleteHistory = () => {
+    if (!isSuperAdmin || selectedHistKeys.length === 0) return;
+    Modal.confirm({
+      title: selectAllHist
+        ? `Удалить ВСЕ записи журнала (${histTotal})?`
+        : `Удалить выбранные записи журнала (${selectedHistKeys.length})?`,
+      content: 'Это действие удалит выбранные записи из журнала истории безвозвратно.',
+      okText: 'Удалить',
+      okType: 'danger',
+      cancelText: 'Отмена',
+      onOk: async () => {
+        setBulkDeleteHistLoading(true);
+        try {
+          const payload = selectAllHist
+            ? { delete_all: true }
+            : { ids: selectedHistKeys };
+          const res = await api.post('/events/history/bulk-delete', payload);
+          message.success(`Удалено записей: ${res.data?.deleted ?? selectedHistKeys.length}`);
+          setSelectedHistKeys([]);
+          setSelectAllHist(false);
+          fetchHistory();
+        } catch (err) {
+          message.error(err?.response?.data?.detail || 'Ошибка массового удаления');
+        } finally {
+          setBulkDeleteHistLoading(false);
+        }
+      },
+    });
+  };
+
+  const openPrefsModal = () => {
+    setDraftPrefs(mergeViewPrefs(viewPrefs));
+    setPrefsModalOpen(true);
+  };
+
+  const handleSavePrefs = async () => {
+    setPrefsSaving(true);
+    const merged = mergeViewPrefs(draftPrefs);
+    try {
+      await api.put('/events/preferences', merged);
+      setViewPrefs(merged);
+      try {
+        localStorage.setItem(prefsStorageKey, JSON.stringify(merged));
+      } catch {
+        // ignore
+      }
+      setPrefsModalOpen(false);
+      message.success('Настройки отображения сохранены');
+    } catch (err) {
+      message.error(err?.response?.data?.detail || 'Не удалось сохранить настройки');
+    } finally {
+      setPrefsSaving(false);
+    }
+  };
+
+  const handleResetPrefs = () => {
+    setDraftPrefs(mergeViewPrefs(null));
   };
 
   const handleExport = async () => {
@@ -438,7 +618,10 @@ const EventsPage = () => {
     },
   ];
 
-  const candidateColumns = [
+  const candPrefs = isAdmin ? viewPrefs.candidates : DEFAULT_VIEW_PREFS.candidates;
+  const histPrefs = isAdmin ? viewPrefs.history : DEFAULT_VIEW_PREFS.history;
+
+  const candidateColumnsAll = [
     {
       title: 'Дата',
       dataIndex: 'event_date',
@@ -449,9 +632,11 @@ const EventsPage = () => {
           <div style={{ fontWeight: 500, fontSize: 13 }}>
             {val ? dayjs(val).format('DD.MM.YYYY') : '—'}
           </div>
-          <Text type="secondary" style={{ fontSize: 11 }}>
-            Нед. {r.week_number}, {r.year}
-          </Text>
+          {candPrefs.showWeekSubline && (
+            <Text type="secondary" style={{ fontSize: 11 }}>
+              Нед. {r.week_number}, {r.year}
+            </Text>
+          )}
         </div>
       ),
     },
@@ -463,23 +648,25 @@ const EventsPage = () => {
       render: (val, r) => (
         <div>
           <div style={{ fontWeight: 600, fontSize: 13 }}>{val}</div>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
-            {r.candidate_company && (
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                {r.candidate_company}
-              </Text>
-            )}
-            {r.salary_gross && (
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                {formatSalary(r.salary_gross)}
-              </Text>
-            )}
-            {r.is_migrated && (
-              <Tag style={{ margin: 0, fontSize: 10, lineHeight: '16px', padding: '0 4px' }}>
-                из истории
-              </Tag>
-            )}
-          </div>
+          {(candPrefs.showCandidateMeta || candPrefs.showMigratedBadge) && (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
+              {candPrefs.showCandidateMeta && r.candidate_company && (
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  {r.candidate_company}
+                </Text>
+              )}
+              {candPrefs.showCandidateMeta && r.salary_gross && (
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  {formatSalary(r.salary_gross)}
+                </Text>
+              )}
+              {candPrefs.showMigratedBadge && r.is_migrated && (
+                <Tag style={{ margin: 0, fontSize: 10, lineHeight: '16px', padding: '0 4px' }}>
+                  из истории
+                </Tag>
+              )}
+            </div>
+          )}
         </div>
       ),
     },
@@ -491,14 +678,14 @@ const EventsPage = () => {
       render: (val, r) => (
         <div>
           <div style={{ fontWeight: 500, fontSize: 13 }}>
-            {r.vacancy_code ? (
+            {candPrefs.showVacancyCode && r.vacancy_code ? (
               <Text type="secondary" style={{ marginRight: 6, fontSize: 12 }}>
                 #{r.vacancy_code}
               </Text>
             ) : null}
             {val}
           </div>
-          {(r.project_name || r.block_name) && (
+          {candPrefs.showProjectSubline && (r.project_name || r.block_name) && (
             <Text type="secondary" style={{ fontSize: 12 }}>
               {[r.project_name, r.block_name].filter(Boolean).join(' · ')}
             </Text>
@@ -537,7 +724,7 @@ const EventsPage = () => {
       render: (val, r) => (
         <div>
           <div style={{ fontSize: 13 }}>{val || '—'}</div>
-          {r.co_recruiter_name && (
+          {candPrefs.showCoRecruiter && r.co_recruiter_name && (
             <Text type="secondary" style={{ fontSize: 11 }}>
               Доп.: {r.co_recruiter_name}
             </Text>
@@ -600,7 +787,11 @@ const EventsPage = () => {
     },
   ];
 
-  const historyColumns = [
+  const candidateColumns = candidateColumnsAll.filter(
+    (col) => col.key === 'actions' || candPrefs.columns[col.key] !== false
+  );
+
+  const historyColumnsAll = [
     {
       title: 'Дата',
       dataIndex: 'created_at',
@@ -635,14 +826,14 @@ const EventsPage = () => {
         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6 }}>
           <div>
             <div style={{ fontWeight: 500, fontSize: 13 }}>
-              {r.vacancy_code ? (
+              {histPrefs.showVacancyCode && r.vacancy_code ? (
                 <Text type="secondary" style={{ marginRight: 6, fontSize: 12 }}>
                   #{r.vacancy_code}
                 </Text>
               ) : null}
               {val || '—'}
             </div>
-            {r.project_name && (
+            {histPrefs.showProjectSubline && r.project_name && (
               <Text type="secondary" style={{ fontSize: 12 }}>
                 {r.project_name}
               </Text>
@@ -689,7 +880,7 @@ const EventsPage = () => {
       render: (_, r) => (
         <div>
           <div style={{ fontSize: 12 }}>{r.recruiter_name_snapshot || '—'}</div>
-          {r.user?.full_name && (
+          {histPrefs.showAuthorSubline && r.user?.full_name && (
             <Text type="secondary" style={{ fontSize: 11 }}>
               Изм.: {r.user.full_name}
             </Text>
@@ -710,23 +901,25 @@ const EventsPage = () => {
         const hidden = entries.length - visible.length;
         return (
           <div style={{ minWidth: 360 }}>
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '135px minmax(72px, 1fr) 20px minmax(72px, 1fr)',
-                gap: 8,
-                paddingBottom: 3,
-                borderBottom: `1px solid ${token.colorBorderSecondary}`,
-                fontSize: 11,
-                fontWeight: 600,
-                color: token.colorTextSecondary,
-              }}
-            >
-              <span>Поле</span>
-              <span>Было</span>
-              <span style={{ textAlign: 'center' }}>→</span>
-              <span>Стало</span>
-            </div>
+            {histPrefs.showDiffHeader && (
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '135px minmax(72px, 1fr) 20px minmax(72px, 1fr)',
+                  gap: 8,
+                  paddingBottom: 3,
+                  borderBottom: `1px solid ${token.colorBorderSecondary}`,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: token.colorTextSecondary,
+                }}
+              >
+                <span>Поле</span>
+                <span>Было</span>
+                <span style={{ textAlign: 'center' }}>→</span>
+                <span>Стало</span>
+              </div>
+            )}
             {visible.map(([field, diff]) => {
               const changeObj =
                 typeof diff === 'object' && diff !== null
@@ -753,7 +946,33 @@ const EventsPage = () => {
         );
       },
     },
+    ...(isSuperAdmin
+      ? [
+          {
+            title: '',
+            key: 'actions',
+            width: 48,
+            align: 'right',
+            render: (_, r) => (
+              <Popconfirm
+                title="Удалить запись из журнала?"
+                okText="Удалить"
+                cancelText="Нет"
+                onConfirm={() => handleDeleteHistoryRow(r.id)}
+              >
+                <Tooltip title="Удалить запись">
+                  <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+                </Tooltip>
+              </Popconfirm>
+            ),
+          },
+        ]
+      : []),
   ];
+
+  const historyColumns = historyColumnsAll.filter(
+    (col) => col.key === 'actions' || histPrefs.columns[col.key] !== false
+  );
 
   const cardSurface = {
     background: 'var(--card-bg)',
@@ -775,34 +994,70 @@ const EventsPage = () => {
           gap: 12,
         }}
       >
-        <Tabs
-          activeKey={activeTab}
-          onChange={setActiveTab}
-          size="small"
-          style={{ marginBottom: 0 }}
-          tabBarStyle={{ margin: 0, borderBottom: 'none' }}
-          items={[
-            { key: 'candidates', label: 'Финалисты и офферы' },
-            { key: 'history', label: 'Журнал событий' },
-          ]}
-        />
+        <div data-tour-events="tabs">
+          <Tabs
+            activeKey={activeTab}
+            onChange={setActiveTab}
+            size="small"
+            style={{ marginBottom: 0 }}
+            tabBarStyle={{ margin: 0, borderBottom: 'none' }}
+            items={[
+              { key: 'candidates', label: 'Финалисты и офферы' },
+              { key: 'history', label: 'Журнал событий' },
+            ]}
+          />
+        </div>
 
         <Space wrap size={8}>
+          {isSuperAdmin && activeTab === 'history' && selectedHistKeys.length > 0 && (
+            <Button
+              danger
+              icon={<DeleteOutlined />}
+              loading={bulkDeleteHistLoading}
+              onClick={handleBulkDeleteHistory}
+            >
+              {selectAllHist
+                ? `Удалить ВСЕ (${histTotal})`
+                : `Удалить выбранные (${selectedHistKeys.length})`}
+            </Button>
+          )}
+          {isAdmin && (
+            <Tooltip title="Настройка столбцов и деталей">
+              <Button icon={<SettingOutlined />} onClick={openPrefsModal}>
+                Вид
+              </Button>
+            </Tooltip>
+          )}
           {isAdmin && (
             <Button icon={<SyncOutlined />} onClick={openBackfillModal}>
               Перенос из истории
             </Button>
           )}
-          <Button icon={<DownloadOutlined />} loading={exporting} onClick={handleExport}>
+          <Button
+            icon={<DownloadOutlined />}
+            loading={exporting}
+            onClick={handleExport}
+            data-tour-events="export-btn"
+          >
             Excel
           </Button>
           <Button
             icon={<ReloadOutlined />}
             onClick={() => (activeTab === 'candidates' ? fetchCandidates() : fetchHistory())}
           />
+          {isRecruiter && (
+            <Tooltip title="Обучение по разделу История и офферы">
+              <Button
+                icon={<QuestionCircleOutlined />}
+                onClick={() => setTourOpen(true)}
+                data-tour-events="tour-btn"
+              />
+            </Tooltip>
+          )}
           <Button
             type="primary"
             icon={<PlusOutlined />}
+            data-tour-events="add-btn"
             onClick={() => {
               setEditingEvent(null);
               setModalOpen(true);
@@ -815,42 +1070,46 @@ const EventsPage = () => {
 
       {activeTab === 'candidates' ? (
         <>
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: isMobile ? 'repeat(2, minmax(0, 1fr))' : 'repeat(4, minmax(0, 1fr))',
-              gap: 10,
-            }}
-          >
-            {statTiles.map((tile) => (
-              <button
-                key={tile.key}
-                type="button"
-                onClick={tile.onClick}
-                style={{
-                  textAlign: 'left',
-                  cursor: 'pointer',
-                  background: 'var(--card-bg)',
-                  border: tile.active
-                    ? `1px solid ${token.colorPrimary}`
-                    : '1px solid var(--border-color)',
-                  borderRadius: 10,
-                  padding: '12px 14px',
-                  transition: 'border-color 0.15s ease',
-                }}
-              >
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>
-                  {tile.label}
-                </div>
-                <div style={{ fontSize: 22, fontWeight: 600, color: tile.color, lineHeight: 1.2 }}>
-                  {tile.value}
-                </div>
-              </button>
-            ))}
-          </div>
+          {candPrefs.showSummaryCards && (
+            <div
+              data-tour-events="summary"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: isMobile ? 'repeat(2, minmax(0, 1fr))' : 'repeat(4, minmax(0, 1fr))',
+                gap: 10,
+              }}
+            >
+              {statTiles.map((tile) => (
+                <button
+                  key={tile.key}
+                  type="button"
+                  onClick={tile.onClick}
+                  style={{
+                    textAlign: 'left',
+                    cursor: 'pointer',
+                    background: 'var(--card-bg)',
+                    border: tile.active
+                      ? `1px solid ${token.colorPrimary}`
+                      : '1px solid var(--border-color)',
+                    borderRadius: 10,
+                    padding: '12px 14px',
+                    transition: 'border-color 0.15s ease',
+                  }}
+                >
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>
+                    {tile.label}
+                  </div>
+                  <div style={{ fontSize: 22, fontWeight: 600, color: tile.color, lineHeight: 1.2 }}>
+                    {tile.value}
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
 
           <div style={cardSurface}>
             <div
+              data-tour-events="cand-filters"
               style={{
                 display: 'flex',
                 flexWrap: 'wrap',
@@ -952,31 +1211,34 @@ const EventsPage = () => {
               )}
             </div>
 
-            <Table
-              rowKey="id"
-              size="small"
-              loading={candLoading}
-              dataSource={candRows}
-              columns={candidateColumns}
-              scroll={{ x: 1180 }}
-              pagination={{
-                current: candPage,
-                pageSize: candPageSize,
-                total: candTotal,
-                showSizeChanger: true,
-                pageSizeOptions: ['25', '50', '100'],
-                showTotal: (t) => `Всего: ${t}`,
-                onChange: (p, ps) => {
-                  setCandPage(p);
-                  setCandPageSize(ps);
-                },
-              }}
-            />
+            <div data-tour-events="cand-table">
+              <Table
+                rowKey="id"
+                size="small"
+                loading={candLoading}
+                dataSource={candRows}
+                columns={candidateColumns}
+                scroll={{ x: 1180 }}
+                pagination={{
+                  current: candPage,
+                  pageSize: candPageSize,
+                  total: candTotal,
+                  showSizeChanger: true,
+                  pageSizeOptions: ['25', '50', '100'],
+                  showTotal: (t) => `Всего: ${t}`,
+                  onChange: (p, ps) => {
+                    setCandPage(p);
+                    setCandPageSize(ps);
+                  },
+                }}
+              />
+            </div>
           </div>
         </>
       ) : (
         <div style={cardSurface}>
           <div
+            data-tour-events="hist-filters"
             style={{
               display: 'flex',
               flexWrap: 'wrap',
@@ -1079,26 +1341,53 @@ const EventsPage = () => {
             {hasHistFilter && <Button onClick={resetHistFilters}>Сбросить</Button>}
           </div>
 
-          <Table
-            rowKey="id"
-            size="small"
-            loading={histLoading}
-            dataSource={histRows}
-            columns={historyColumns}
-            scroll={{ x: 1460 }}
-            pagination={{
-              current: histPage,
-              pageSize: histPageSize,
-              total: histTotal,
-              showSizeChanger: true,
-              pageSizeOptions: ['25', '50', '100'],
-              showTotal: (t) => `Всего: ${t}`,
-              onChange: (p, ps) => {
-                setHistPage(p);
-                setHistPageSize(ps);
-              },
-            }}
-          />
+          <div data-tour-events="hist-table">
+            <Table
+              rowKey="id"
+              size="small"
+              loading={histLoading}
+              dataSource={histRows}
+              columns={historyColumns}
+              scroll={{ x: 1460 }}
+              rowSelection={
+                isSuperAdmin
+                  ? {
+                      selectedRowKeys: selectedHistKeys,
+                      onChange: (keys) => {
+                        setSelectedHistKeys(keys);
+                        if (keys.length === 0) setSelectAllHist(false);
+                      },
+                      onSelectAll: (selected) => {
+                        if (selected && histTotal > histRows.length) {
+                          Modal.confirm({
+                            title: 'Выбор записей журнала',
+                            content: `Выбраны все записи на странице (${histRows.length}). Выбрать вообще все записи в журнале (${histTotal}) для удаления?`,
+                            okText: `Выбрать все (${histTotal})`,
+                            cancelText: `Только на странице (${histRows.length})`,
+                            onOk: () => setSelectAllHist(true),
+                            onCancel: () => setSelectAllHist(false),
+                          });
+                        } else {
+                          setSelectAllHist(false);
+                        }
+                      },
+                    }
+                  : undefined
+              }
+              pagination={{
+                current: histPage,
+                pageSize: histPageSize,
+                total: histTotal,
+                showSizeChanger: true,
+                pageSizeOptions: ['25', '50', '100'],
+                showTotal: (t) => `Всего: ${t}`,
+                onChange: (p, ps) => {
+                  setHistPage(p);
+                  setHistPageSize(ps);
+                },
+              }}
+            />
+          </div>
         </div>
       )}
 
@@ -1247,6 +1536,179 @@ const EventsPage = () => {
           </div>
         ) : null}
       </Modal>
+
+      <Modal
+        title="Настройка отображения"
+        open={prefsModalOpen}
+        onCancel={() => setPrefsModalOpen(false)}
+        width={560}
+        footer={
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Button onClick={handleResetPrefs}>Сбросить по умолчанию</Button>
+            <Space>
+              <Button onClick={() => setPrefsModalOpen(false)}>Отмена</Button>
+              <Button type="primary" loading={prefsSaving} onClick={handleSavePrefs}>
+                Сохранить
+              </Button>
+            </Space>
+          </div>
+        }
+      >
+        <Tabs
+          defaultActiveKey={activeTab}
+          size="small"
+          items={[
+            {
+              key: 'candidates',
+              label: 'Финалисты и офферы',
+              children: (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <div>
+                    <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 8 }}>
+                      Столбцы
+                    </Text>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6 }}>
+                      {[
+                        ['event_date', 'Дата'],
+                        ['candidate_name', 'Кандидат'],
+                        ['position_name', 'Вакансия и проект'],
+                        ['stage', 'Этап'],
+                        ['offer_rejection_reason', 'Причина отказа'],
+                        ['owner_recruiter_name', 'Ответственный'],
+                        ['comment', 'Комментарий'],
+                      ].map(([k, label]) => (
+                        <Checkbox
+                          key={k}
+                          checked={draftPrefs.candidates.columns[k] !== false}
+                          onChange={(e) =>
+                            setDraftPrefs((prev) => ({
+                              ...prev,
+                              candidates: {
+                                ...prev.candidates,
+                                columns: { ...prev.candidates.columns, [k]: e.target.checked },
+                              },
+                            }))
+                          }
+                        >
+                          {label}
+                        </Checkbox>
+                      ))}
+                    </div>
+                  </div>
+                  <Divider style={{ margin: '2px 0' }} />
+                  <div>
+                    <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 8 }}>
+                      Дополнительные элементы
+                    </Text>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {[
+                        ['showSummaryCards', 'Карточки сводки сверху'],
+                        ['showMigratedBadge', 'Метка «из истории» у перенесённых записей'],
+                        ['showProjectSubline', 'Проект и блок под названием вакансии'],
+                        ['showVacancyCode', 'Код вакансии (#ID)'],
+                        ['showCandidateMeta', 'Компания и зарплата под кандидатом'],
+                        ['showWeekSubline', 'Неделя под датой'],
+                        ['showCoRecruiter', 'Дополнительный рекрутер под ответственным'],
+                      ].map(([k, label]) => (
+                        <Checkbox
+                          key={k}
+                          checked={draftPrefs.candidates[k] !== false}
+                          onChange={(e) =>
+                            setDraftPrefs((prev) => ({
+                              ...prev,
+                              candidates: { ...prev.candidates, [k]: e.target.checked },
+                            }))
+                          }
+                        >
+                          {label}
+                        </Checkbox>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ),
+            },
+            {
+              key: 'history',
+              label: 'Журнал событий',
+              children: (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <div>
+                    <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 8 }}>
+                      Столбцы
+                    </Text>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6 }}>
+                      {[
+                        ['created_at', 'Дата'],
+                        ['action_type', 'Событие'],
+                        ['vacancy_snapshot', 'Вакансия'],
+                        ['status_name_snapshot', 'Статус (снимок)'],
+                        ['candidate_name_snapshot', 'Кандидат (снимок)'],
+                        ['recruiter_author', 'Рекрутер / Автор'],
+                        ['changes_parsed', 'Изменения'],
+                      ].map(([k, label]) => (
+                        <Checkbox
+                          key={k}
+                          checked={draftPrefs.history.columns[k] !== false}
+                          onChange={(e) =>
+                            setDraftPrefs((prev) => ({
+                              ...prev,
+                              history: {
+                                ...prev.history,
+                                columns: { ...prev.history.columns, [k]: e.target.checked },
+                              },
+                            }))
+                          }
+                        >
+                          {label}
+                        </Checkbox>
+                      ))}
+                    </div>
+                  </div>
+                  <Divider style={{ margin: '2px 0' }} />
+                  <div>
+                    <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 8 }}>
+                      Дополнительные элементы
+                    </Text>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {[
+                        ['showProjectSubline', 'Название проекта под вакансией'],
+                        ['showVacancyCode', 'Код вакансии (#ID)'],
+                        ['showAuthorSubline', 'Кто внёс изменение («Изм.: ...»)'],
+                        ['showDiffHeader', 'Шапка таблицы «Поле / Было / Стало»'],
+                      ].map(([k, label]) => (
+                        <Checkbox
+                          key={k}
+                          checked={draftPrefs.history[k] !== false}
+                          onChange={(e) =>
+                            setDraftPrefs((prev) => ({
+                              ...prev,
+                              history: { ...prev.history, [k]: e.target.checked },
+                            }))
+                          }
+                        >
+                          {label}
+                        </Checkbox>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ),
+            },
+          ]}
+        />
+      </Modal>
+
+      <EventsTour
+        user={user}
+        open={tourOpen}
+        onClose={() => setTourOpen(false)}
+        onStepChange={(tabKey) => {
+          if (tabKey === 'candidates' || tabKey === 'history') {
+            setActiveTab(tabKey);
+          }
+        }}
+      />
     </div>
   );
 };

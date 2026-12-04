@@ -15,10 +15,12 @@ import {
   Tag,
 } from 'antd';
 import {
+  AppstoreAddOutlined,
   PlusOutlined,
   DeleteOutlined,
   EditOutlined,
   FileExcelOutlined,
+  FolderOutlined,
   SearchOutlined,
   DownloadOutlined,
   ReloadOutlined,
@@ -28,18 +30,24 @@ import {
   CheckCircleOutlined,
   ArrowUpOutlined,
   ArrowDownOutlined,
+  TableOutlined,
 } from '@ant-design/icons';
 import { ThemeContext, api } from '../App';
 import { tokenStorage } from '../tokenStorage';
 
 const { Text, Title, Paragraph } = Typography;
 
-function tourStep(selector, title, description) {
+function tourStep(selector, icon, titleText, description) {
   return {
     target: () => document.querySelector(`[data-tour-notes="${selector}"]`) ?? null,
-    title: <Text strong style={{ fontSize: 14 }}>{title}</Text>,
+    title: (
+      <Space size={6} align="center">
+        <span style={{ color: '#4f46e5', display: 'inline-flex' }}>{icon}</span>
+        <Text strong style={{ fontSize: 14 }}>{titleText}</Text>
+      </Space>
+    ),
     description: (
-      <Paragraph style={{ margin: 0, fontSize: 13, color: '#4b5563', lineHeight: '1.6' }}>
+      <Paragraph type="secondary" style={{ margin: 0, fontSize: 13, lineHeight: '1.6' }}>
         {description}
       </Paragraph>
     ),
@@ -47,14 +55,15 @@ function tourStep(selector, title, description) {
 }
 
 const NOTES_TOUR_STEPS = [
-  tourStep('tabs', '📑 Листы заметок', 'Переключайтесь между листами, создавайте новые с помощью кнопки «+» или закрывайте ненужные. На каждом листе своя независимая таблица.'),
-  tourStep('search', '🔍 Поиск', 'Быстрый полнотекстовый поиск по всем колонкам и строкам текущего листа.'),
-  tourStep('add-row', '➕ Добавить строку', 'Создает новую строку в таблице. Заполняйте данные по кандидатам или задачам.'),
-  tourStep('add-col', '📊 Добавить столбец', 'Позволяет добавить новую пользовательскую колонку с любым названием.'),
-  tourStep('rename-sheet', '✏️ Переименовать лист', 'Измените название текущего листа рабочей таблицы.'),
-  tourStep('export-csv', '📥 Экспорт в Excel / CSV', 'Скачайте текущий лист рабочей таблицы в формате CSV для Excel с поддержкой кириллицы.'),
-  tourStep('table', '📝 Редактирование ячеек', 'Нажмите на любую ячейку, чтобы ввести или отредактировать текст. Данные автоматически сохраняются.'),
-  tourStep('tour-btn', '🎓 Обучение завершено!', 'Вы можете повторно запустить обучение по разделу Заметки в любой момент.'),
+  tourStep('tabs', <FolderOutlined />, 'Листы заметок', 'Переключайтесь между листами, создавайте новые кнопкой «+» или закрывайте лишние. На каждом листе своя таблица.'),
+  tourStep('search', <SearchOutlined />, 'Глобальный поиск', 'Мгновенный поиск по всем столбцам и строкам текущего листа. В заголовке каждого столбца также есть индивидуальный фильтр.'),
+  tourStep('add-row', <PlusOutlined />, 'Добавить строку', 'Добавляет новую строку в таблицу для кандидата, контакта или задачи.'),
+  tourStep('add-col', <AppstoreAddOutlined />, 'Добавить столбец', 'Создаёт новую колонку с нужным названием. В шапке любого столбца доступны переименование и удаление.'),
+  tourStep('rename-sheet', <EditOutlined />, 'Переименовать лист', 'Изменяет название текущей вкладки-листа.'),
+  tourStep('export-csv', <DownloadOutlined />, 'Экспорт CSV для Excel', 'Скачивает текущий лист в формате CSV с поддержкой кириллицы.'),
+  tourStep('reload-btn', <ReloadOutlined />, 'Синхронизация и автосохранение', 'Изменения ячеек сохраняются автоматически; кнопка «Обновить» принудительно загружает актуальную версию с сервера.'),
+  tourStep('table', <TableOutlined />, 'Работа с таблицей', 'Нажмите на любую ячейку для редактирования. Строки можно менять местами (стрелками вверх/вниз или перетаскиванием), дублировать и удалять.'),
+  tourStep('tour-btn', <QuestionCircleOutlined />, 'Обучение завершено', 'Вы можете повторно запустить обучение по разделу «Заметки» в любой момент.'),
 ];
 
 const LEGACY_STORAGE_KEY = 'rms_recruiter_notes_sheets_v1';
@@ -1304,6 +1313,7 @@ export default function NotesPage() {
                 icon={<ReloadOutlined spin={refreshLoading} />}
                 loading={refreshLoading}
                 onClick={() => fetchNotes(true)}
+                data-tour-notes="reload-btn"
               >
                 Обновить
               </Button>

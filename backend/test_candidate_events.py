@@ -624,3 +624,74 @@ async def test_backfill_legacy_history_idempotent(test_ctx):
     a2 = apply2.json()
     assert a2["history_snapshots_filled"] == 0
     assert a2["candidate_events_created"] == 0
+
+
+@pytest.mark.asyncio
+async def test_superadmin_history_delete_and_per_account_preferences(test_ctx):
+    client: AsyncClient = test_ctx["client"]
+    h_super = {"X-Test-User-Id": "1"}
+    h_admin = {"X-Test-User-Id": "2"}
+    h_rec = {"X-Test-User-Id": "3"}
+
+    # Create 2 vacancies to generate several VacancyHistory entries
+    v1 = (
+        await client.post(
+            "/api/vacancies",
+            headers=h_super,
+            json={"position_name": "DevOps 1", "status_id": 1, "recruiter_id": 3},
+        )
+    ).json()
+    await client.patch(
+        f"/api/vacancies/{v1['id']}",
+        headers=h_super,
+        json={"candidate_name": "Петров П."},
+    )
+    await client.patch(
+        f"/api/vacancies/{v1['id']}",
+        headers=h_super,
+        json={"candidate_name": "Иванов И."},
+    )
+
+    hist = (await client.get("/api/events/history", headers=h_super)).json()
+    assert hist["total"] >= 3
+    ids = [row["id"] for row in hist["items"]]
+
+    # Recruiter & Admin MUST get 403 on single or bulk history deletion
+    assert (await client.delete(f"/api/events/history/{ids[0]}", headers=h_rec)).status_code == 403
+    assert (await client.delete(f"/api/events/history/{ids[0]}", headers=h_admin)).status_code == 403
+    assert (
+        await client.post("/api/events/history/bulk-delete", headers=h_admin, json={"ids": ids[:2]})
+    ).status_code == 403
+
+    # Superadmin deletes single entry, then bulk-deletes remaining
+    assert (await client.delete(f"/api/events/history/{ids[0]}", headers=h_super)).status_code == 204
+    bulk_res = await client.post(
+        "/api/events/history/bulk-delete",
+        headers=h_super,
+        json={"ids": ids[1:3]},
+    )
+    assert bulk_res.status_code == 200
+    assert bulk_res.json()["deleted"] == 2
+    assert (await client.get("/api/events/history", headers=h_super)).json()["total"] == len(ids) - 3
+
+    # Per-account preferences: recruiter blocked (403), admin & superadmin isolated
+    assert (
+        await client.put(
+            "/api/events/preferences",
+            headers=h_rec,
+            json={"candidates": {"showMigratedBadge": False}},
+        )
+    ).status_code == 403
+
+    save_admin = await client.put(
+        "/api/events/preferences",
+        headers=h_admin,
+        json={
+            "candidates": {"showMigratedBadge": False, "showProjectSubline": False},
+            "history": {"showProjectSubline": False},
+        },
+    )
+    assert save_admin.status_code == 200
+    assert (await client.get("/api/events/preferences", headers=h_admin)).json()["candidates"]["showMigratedBadge"] is False
+    # Superadmin still has empty (independent account) prefs
+    assert (await client.get("/api/events/preferences", headers=h_super)).json() == {}

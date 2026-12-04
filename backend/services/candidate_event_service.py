@@ -8,13 +8,14 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional, Iterable
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, inspect, or_, select
+from sqlalchemy import delete as sa_delete, func, inspect, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from models import (
     Dictionary,
     DictionaryType,
+    SystemSetting,
     User,
     UserRole,
     Vacancy,
@@ -1182,6 +1183,93 @@ class CandidateEventService:
         total = len(filtered)
         paged = filtered[skip: skip + limit] if limit > 0 else filtered[skip:]
         return {"items": paged, "total": total}
+
+    async def delete_history_entry(self, history_id: int, current_user: User) -> None:
+        if current_user.role != UserRole.SUPERADMIN:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Удалять записи журнала может только суперадминистратор",
+            )
+        row = (
+            await self.db.execute(
+                select(VacancyHistory).where(VacancyHistory.id == history_id)
+            )
+        ).scalar_one_or_none()
+        if not row:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Запись журнала не найдена",
+            )
+        await self.db.delete(row)
+        await self.db.commit()
+
+    async def bulk_delete_history_entries(
+        self,
+        ids: list[int],
+        delete_all: bool,
+        current_user: User,
+    ) -> dict[str, int]:
+        if current_user.role != UserRole.SUPERADMIN:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Удалять записи журнала может только суперадминистратор",
+            )
+        if delete_all:
+            res = await self.db.execute(sa_delete(VacancyHistory))
+            await self.db.commit()
+            return {"deleted": int(res.rowcount or 0)}
+        clean_ids = [int(x) for x in ids if x is not None]
+        if not clean_ids:
+            return {"deleted": 0}
+        res = await self.db.execute(
+            sa_delete(VacancyHistory).where(VacancyHistory.id.in_(clean_ids))
+        )
+        await self.db.commit()
+        return {"deleted": int(res.rowcount or 0)}
+
+    async def get_events_preferences(self, current_user: User) -> dict[str, Any]:
+        key = f"events_ui_prefs:{current_user.id}"
+        row = (
+            await self.db.execute(select(SystemSetting).where(SystemSetting.key == key))
+        ).scalar_one_or_none()
+        if not row or not row.value:
+            return {}
+        try:
+            parsed = json.loads(row.value)
+            return parsed if isinstance(parsed, dict) else {}
+        except (ValueError, TypeError):
+            return {}
+
+    async def save_events_preferences(
+        self,
+        prefs: dict[str, Any],
+        current_user: User,
+    ) -> dict[str, Any]:
+        if not self.is_admin(current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Настройка вида доступна администраторам и суперадминистраторам",
+            )
+        key = f"events_ui_prefs:{current_user.id}"
+        row = (
+            await self.db.execute(select(SystemSetting).where(SystemSetting.key == key))
+        ).scalar_one_or_none()
+        serialized = json.dumps(prefs, ensure_ascii=False)
+        actor = current_user.full_name or current_user.email
+        if row is None:
+            self.db.add(
+                SystemSetting(
+                    key=key,
+                    value=serialized,
+                    description="Персональные настройки отображения раздела История и офферы",
+                    updated_by=actor,
+                )
+            )
+        else:
+            row.value = serialized
+            row.updated_by = actor
+        await self.db.commit()
+        return prefs
 
 
 class HistoryBackfillService:

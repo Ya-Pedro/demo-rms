@@ -1007,18 +1007,20 @@ const ReportsPage = () => {
             Применить
           </Button>
 
-          <Checkbox
-            checked={onlyActiveWork}
-            onChange={e => {
-              const val = e.target.checked;
-              setOnlyActiveWork(val);
-              setCurPage(1);
-              fetchData({ page: 1, oaw: val });
-            }}
-            style={{ fontSize: 12, whiteSpace: 'nowrap', userSelect: 'none', marginLeft: 4 }}
-          >
-            Только с движениями за период
-          </Checkbox>
+          <span data-tour-reports="only-active">
+            <Checkbox
+              checked={onlyActiveWork}
+              onChange={e => {
+                const val = e.target.checked;
+                setOnlyActiveWork(val);
+                setCurPage(1);
+                fetchData({ page: 1, oaw: val });
+              }}
+              style={{ fontSize: 12, whiteSpace: 'nowrap', userSelect: 'none', marginLeft: 4 }}
+            >
+              Только с движениями за период
+            </Checkbox>
+          </span>
         </div>
 
         <Button size="small" icon={<ClearOutlined />} onClick={handleReset}
@@ -1044,7 +1046,8 @@ const ReportsPage = () => {
           </Tooltip>
         )}
         <Button type="primary" size="small" icon={<DownloadOutlined />}
-          onClick={() => { setExportOnlyActive(onlyActiveWork); setExportModal(true); }}>
+          onClick={() => { setExportOnlyActive(onlyActiveWork); setExportModal(true); }}
+          data-tour-reports="export-btn">
           Экспорт
         </Button>
       </div>

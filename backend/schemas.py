@@ -620,3 +620,13 @@ class CandidateEventResponse(BaseModel):
     is_migrated: bool = False
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+
+
+class HistoryBulkDeleteRequest(BaseModel):
+    ids: List[int] = []
+    delete_all: bool = False
+
+
+class EventsViewPreferencesRequest(BaseModel):
+    candidates: Optional[dict] = None
+    history: Optional[dict] = None
