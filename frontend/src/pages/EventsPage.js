@@ -16,7 +16,6 @@ import {
   theme,
 } from 'antd';
 import {
-  AuditOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
   DeleteOutlined,
@@ -754,26 +753,17 @@ const EventsPage = () => {
           gap: 12,
         }}
       >
-        <Space align="center" size={16} wrap>
-          <Space size={8} align="center">
-            <AuditOutlined style={{ fontSize: 18, color: token.colorPrimary }} />
-            <Text strong style={{ fontSize: 15 }}>
-              История и офферы
-            </Text>
-          </Space>
-
-          <Tabs
-            activeKey={activeTab}
-            onChange={setActiveTab}
-            size="small"
-            style={{ marginBottom: 0 }}
-            tabBarStyle={{ margin: 0, borderBottom: 'none' }}
-            items={[
-              { key: 'candidates', label: 'Финалисты и офферы' },
-              { key: 'history', label: 'Журнал событий' },
-            ]}
-          />
-        </Space>
+        <Tabs
+          activeKey={activeTab}
+          onChange={setActiveTab}
+          size="small"
+          style={{ marginBottom: 0 }}
+          tabBarStyle={{ margin: 0, borderBottom: 'none' }}
+          items={[
+            { key: 'candidates', label: 'Финалисты и офферы' },
+            { key: 'history', label: 'Журнал событий' },
+          ]}
+        />
 
         <Space wrap size={8}>
           {isAdmin && (

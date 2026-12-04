@@ -481,6 +481,8 @@ async def test_global_history_search_snapshots_reports_and_xlsx_export(test_ctx)
     headers_cand = [ws_cand.cell(1, c).value for c in range(1, ws_cand.max_column + 1)]
     assert "ФИО кандидата" in headers_cand
     assert "Причина отказа" in headers_cand
+    assert str(ws_cand.cell(1, 1).fill.fgColor.rgb).endswith("F5F5F5")
+    assert ws_cand.cell(2, 1).fill.fill_type is None
 
     xlsx_hist = await client.get("/api/events/history/export", headers=h_admin)
     assert xlsx_hist.status_code == 200
@@ -489,6 +491,8 @@ async def test_global_history_search_snapshots_reports_and_xlsx_export(test_ctx)
     assert ws_hist.max_row >= 2
     headers_hist = [ws_hist.cell(1, c).value for c in range(1, ws_hist.max_column + 1)]
     assert "Кандидат (на момент события)" in headers_hist
+    assert str(ws_hist.cell(1, 1).fill.fgColor.rgb).endswith("F5F5F5")
+    assert ws_hist.cell(2, 1).fill.fill_type is None
 
     # Deleting vacancy preserves candidate events & snapshots in history
     del_vac = await client.delete(f"/api/vacancies/{v1['id']}", headers=h_rec_a)

@@ -5,7 +5,7 @@ from io import BytesIO
 from typing import Any, List, Optional
 from urllib.parse import quote
 
-import xlsxwriter
+import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from fastapi_cache import FastAPICache
@@ -82,55 +82,37 @@ def _build_excel_workbook(
     columns: list[tuple[str, int]],
     rows: list[list[Any]],
 ) -> BytesIO:
+    col_names = [title for title, _ in columns]
+    df = pd.DataFrame(rows, columns=col_names)
     buf = BytesIO()
-    wb = xlsxwriter.Workbook(buf, {"in_memory": True})
-    ws = wb.add_worksheet(sheet_name[:31])
-
-    hdr_fmt = wb.add_format({
-        "bold": True,
-        "font_name": "Calibri",
-        "font_size": 11,
-        "font_color": "#FFFFFF",
-        "bg_color": "#4F46E5",
-        "border": 1,
-        "border_color": "#C7D2FE",
-        "align": "left",
-        "valign": "vcenter",
-        "text_wrap": True,
-    })
-    cell_even = wb.add_format({
-        "font_name": "Calibri",
-        "font_size": 10,
-        "bg_color": "#FFFFFF",
-        "border": 1,
-        "border_color": "#E2E8F0",
-        "valign": "top",
-        "text_wrap": True,
-    })
-    cell_odd = wb.add_format({
-        "font_name": "Calibri",
-        "font_size": 10,
-        "bg_color": "#F8FAFC",
-        "border": 1,
-        "border_color": "#E2E8F0",
-        "valign": "top",
-        "text_wrap": True,
-    })
-
-    ws.set_row(0, 28)
-    for col_idx, (title, width) in enumerate(columns):
-        ws.write(0, col_idx, title, hdr_fmt)
-        ws.set_column(col_idx, col_idx, width)
-
-    for row_idx, row_vals in enumerate(rows, start=1):
-        fmt = cell_odd if row_idx % 2 == 0 else cell_even
-        for col_idx, val in enumerate(row_vals):
-            ws.write(row_idx, col_idx, "" if val is None else val, fmt)
-
-    if rows:
-        ws.autofilter(0, 0, len(rows), len(columns) - 1)
-    ws.freeze_panes(1, 0)
-    wb.close()
+    tab_name = sheet_name[:31]
+    with pd.ExcelWriter(buf, engine="xlsxwriter") as writer:
+        df.to_excel(writer, sheet_name=tab_name, index=False)
+        wb = writer.book
+        ws = writer.sheets[tab_name]
+        hdr_fmt = wb.add_format({
+            "bold": True,
+            "bg_color": "#F5F5F5",
+            "border": 1,
+            "align": "center",
+            "valign": "vcenter",
+            "text_wrap": True,
+        })
+        for idx, col in enumerate(df.columns):
+            max_cell_len = (
+                df[col]
+                .astype(str)
+                .map(lambda s: max((len(line) for line in s.splitlines()), default=0))
+                .max()
+                if len(df) > 0
+                else 0
+            )
+            max_len = max(int(max_cell_len), len(col)) + 2
+            ws.set_column(idx, idx, min(max_len, 40))
+            ws.write(0, idx, col, hdr_fmt)
+        if len(rows) > 0:
+            ws.autofilter(0, 0, len(rows), len(df.columns) - 1)
+        ws.freeze_panes(1, 0)
     return buf
 
 
