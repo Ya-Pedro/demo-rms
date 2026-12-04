@@ -208,6 +208,7 @@ def _reset_smtp_env(monkeypatch, port: int, starttls: str | None = None, validat
         "SMTP_USERNAME",
         "SMTP_PASSWORD",
         "SMTP_FROM",
+        "SMTP_FROM_NAME",
         "SMTP_SSL_TLS",
         "SMTP_STARTTLS",
         "SMTP_USE_CREDENTIALS",
@@ -284,6 +285,24 @@ def test_plain_smtp_send_and_check_without_starttls(monkeypatch, starttls_settin
 
         assert len(srv.messages) == 2
         assert all("<RMS@rt.ru>" in m["mail_from"] or "RMS@rt.ru" in m["mail_from"] for m in srv.messages)
+
+        # Проверка имени отправителя "RMS" (не "RMS Уведомления") и нового шаблона напоминания без картинок
+        assert email_service.get_mail_config().MAIL_FROM_NAME == "RMS"
+        from email import message_from_string
+        from email.header import decode_header
+        rem_mime = message_from_string(srv.messages[-1]["body"])
+        from_hdr = "".join(
+            part.decode(enc or "utf-8") if isinstance(part, bytes) else str(part)
+            for part, enc in decode_header(rem_mime.get("From", ""))
+        )
+        assert "RMS <" in from_hdr and "Уведомлени" not in from_hdr
+        rem_html = email_service.get_recruiter_weekly_reminder_html("https://rms.ittori.online")
+        assert "Заполнение отчётности в RMS" in rem_html
+        assert "Сегодня до 14.00 по мск" in rem_html
+        assert "до конца рабочего дня" not in rem_html.lower()
+        assert "<img" not in rem_html.lower()
+        assert "\\\\ks.rt.ru\\<wbr>RT" in rem_html
+        assert "https://rms.ittori.online/" in rem_html
 
 
 def test_starttls_autodetect_and_explicit_false(monkeypatch):

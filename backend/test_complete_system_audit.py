@@ -504,10 +504,11 @@ async def run_audit():
         # 8.2 Генерация еженедельного напоминания рекрутерам
         rem_html = get_recruiter_weekly_reminder_html("http://rms-poc-sandbox.apps.stage.rt.ru")
         rem_valid = (
-            "Заполнение отчетности в RMS" in rem_html and
-            "не забудь заполнить отчет по вакансиям за текущую неделю" in rem_html and
-            "сегодня до 14.00 по МСК" in rem_html and
-            "sks10fs003.ks.rt.ru" in rem_html
+            "Заполнение отчётности в RMS" in rem_html and
+            "Напоминаем о необходимости заполнить отчёт по вакансиям за текущую неделю." in rem_html and
+            "Сегодня до 14.00 по мск" in rem_html and
+            "ks.rt.ru" in rem_html and
+            "<img" not in rem_html.lower()
         )
         record("Почта", "Рендеринг еженедельного напоминания рекрутерам (по регламенту)", rem_valid, f"Размер HTML: {len(rem_html)} симв.")
 

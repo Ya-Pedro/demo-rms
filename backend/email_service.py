@@ -223,7 +223,7 @@ def get_mail_config() -> ConnectionConfig:
         MAIL_SSL_TLS=use_ssl,
         USE_CREDENTIALS=_parse_bool_setting("SMTP_USE_CREDENTIALS", True),
         VALIDATE_CERTS=_parse_bool_setting("SMTP_VALIDATE_CERTS", True),
-        MAIL_FROM_NAME=get_smtp_setting("SMTP_FROM_NAME", "RMS Уведомления"),
+        MAIL_FROM_NAME=get_smtp_setting("SMTP_FROM_NAME", "RMS"),
     )
 
 
@@ -441,12 +441,15 @@ async def send_password_reset_email(
 
 async def send_recruiter_weekly_reminder(recipients: list[str], base_url: Optional[str] = None) -> dict:
     resolved_url = (base_url or os.environ.get("RMS_BASE_URL", "http://rms-poc-sandbox.apps.stage.rt.ru")).rstrip('/')
-    subject = "Заполнение отчетности в RMS"
+    subject = "Заполнение отчётности в RMS"
     text_content = (
-        "Привет, не забудь заполнить отчет по вакансиям за текущую неделю.\n"
-        "Срок заполнения — сегодня до 14.00 по МСК.\n\n"
-        f"Система {resolved_url}/\n"
-        "Инструкция по работе в системе \\\\sks10fs003.ks.rt.ru\\RTI\\Общая\\Прием\\БАЗА_ЗНАНИЙ\\Рекрутмент\\RMS система"
+        "Добрый день!\n\n"
+        "Напоминаем о необходимости заполнить отчёт по вакансиям за текущую неделю.\n"
+        "Срок заполнения — сегодня до 14.00 по мск.\n\n"
+        f"Система: {resolved_url}/\n"
+        "Инструкция по работе в системе: \\\\ks.rt.ru\\RT\\Общая\\Локальные\\БАЗА_ЗНАНИЙ\\Рекрутинг\\RMS в системе\n\n"
+        "С уважением,\n"
+        "Команда RMS"
     )
 
     html_content = get_recruiter_weekly_reminder_html(base_url=resolved_url)
