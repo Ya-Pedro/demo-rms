@@ -172,6 +172,7 @@ const EventsPage = () => {
   const [candFilters, setCandFilters] = useState({
     search: '',
     stage: [],
+    is_offer: undefined,
     project_id: undefined,
     vacancy_id: undefined,
     owner_recruiter_id: undefined,
@@ -293,6 +294,7 @@ const EventsPage = () => {
       const params = {
         search: candFilters.search || undefined,
         stage: candFilters.stage,
+        is_offer: candFilters.is_offer,
         project_id: candFilters.project_id,
         vacancy_id: candFilters.vacancy_id,
         owner_recruiter_id: candFilters.owner_recruiter_id,
@@ -514,6 +516,7 @@ const EventsPage = () => {
     setCandFilters({
       search: '',
       stage: [],
+      is_offer: undefined,
       project_id: undefined,
       vacancy_id: undefined,
       owner_recruiter_id: undefined,
@@ -539,6 +542,7 @@ const EventsPage = () => {
   const hasCandFilter =
     Boolean(candFilters.search) ||
     candFilters.stage.length > 0 ||
+    candFilters.is_offer !== undefined ||
     candFilters.project_id !== undefined ||
     candFilters.vacancy_id !== undefined ||
     candFilters.owner_recruiter_id !== undefined ||
@@ -565,10 +569,10 @@ const EventsPage = () => {
       label: 'Всего событий',
       value: candSummary.total || 0,
       color: token.colorText,
-      active: candFilters.stage.length === 0,
+      active: candFilters.stage.length === 0 && candFilters.is_offer === undefined,
       onClick: () => {
         setCandPage(1);
-        setCandFilters((prev) => ({ ...prev, stage: [] }));
+        setCandFilters((prev) => ({ ...prev, stage: [], is_offer: undefined }));
       },
     },
     {
@@ -576,13 +580,13 @@ const EventsPage = () => {
       label: 'Офферы',
       value: candSummary.offers || 0,
       color: token.colorPrimary,
-      active:
-        candFilters.stage.length === 1 && candFilters.stage[0] === 'Оффер',
+      active: candFilters.is_offer === true && candFilters.stage.length === 0,
       onClick: () => {
         setCandPage(1);
         setCandFilters((prev) => ({
           ...prev,
-          stage: prev.stage.length === 1 && prev.stage[0] === 'Оффер' ? [] : ['Оффер'],
+          is_offer: prev.is_offer === true && prev.stage.length === 0 ? undefined : true,
+          stage: [],
         }));
       },
     },
@@ -591,12 +595,16 @@ const EventsPage = () => {
       label: 'Принято / Выход',
       value: candSummary.accepted || 0,
       color: token.colorSuccess,
-      active: candFilters.stage.includes('Оффер принят') && candFilters.stage.includes('Выход'),
+      active:
+        candFilters.stage.includes('Оффер принят') &&
+        candFilters.stage.includes('Выход') &&
+        candFilters.is_offer === undefined,
       onClick: () => {
         const target = ['Оффер принят', 'Подготовка документов', 'Выход'];
         setCandPage(1);
         setCandFilters((prev) => ({
           ...prev,
+          is_offer: undefined,
           stage: prev.stage.length === 3 && prev.stage[0] === 'Оффер принят' ? [] : target,
         }));
       },
@@ -606,12 +614,13 @@ const EventsPage = () => {
       label: 'Отказы',
       value: candSummary.rejected || 0,
       color: token.colorError,
-      active: candFilters.stage.includes('Отказ от оффера'),
+      active: candFilters.stage.includes('Отказ от оффера') && candFilters.is_offer === undefined,
       onClick: () => {
         const target = ['Отказ от оффера', 'Отказ / снят'];
         setCandPage(1);
         setCandFilters((prev) => ({
           ...prev,
+          is_offer: undefined,
           stage: prev.stage.length === 2 && prev.stage[0] === 'Отказ от оффера' ? [] : target,
         }));
       },

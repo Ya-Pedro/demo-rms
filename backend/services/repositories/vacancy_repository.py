@@ -272,13 +272,6 @@ class VacancyRepository:
         )
         if conditions:
             m_q = m_q.where(and_(*conditions))
-        if current_user and current_user.role == UserRole.RECRUITER:
-            m_q = m_q.where(
-                or_(
-                    WeeklyReport.user_id == current_user.id,
-                    and_(WeeklyReport.user_id.is_(None), Vacancy.recruiter_id == current_user.id),
-                )
-            )
         m_q = m_q.group_by(WeeklyReport.vacancy_id)
 
         rows = (await self.db.execute(m_q)).all()
@@ -288,13 +281,15 @@ class VacancyRepository:
         self, vacancy_id: int, week_num: int, year: int
     ) -> WeeklyReport | None:
         result = await self.db.execute(
-            select(WeeklyReport).where(
+            select(WeeklyReport)
+            .where(
                 WeeklyReport.vacancy_id == vacancy_id,
                 WeeklyReport.week_number == week_num,
                 WeeklyReport.year == year,
             )
+            .order_by(WeeklyReport.id.desc())
         )
-        return result.scalar_one_or_none()
+        return result.scalars().first()
 
     async def create_week_report(self, data: dict) -> WeeklyReport:
         report = WeeklyReport(**data)

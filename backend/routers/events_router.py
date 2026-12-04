@@ -15,7 +15,7 @@ from sqlalchemy.orm import selectinload
 
 from auth import get_current_user
 from database import get_db
-from models import Dictionary, DictionaryType, User, UserRole, Vacancy, VacancyCandidateEvent
+from models import Dictionary, DictionaryType, User, UserRole, Vacancy, VacancyCandidateEvent, VacancyHistory
 from schemas import (
     CANDIDATE_FINAL_STAGES,
     CandidateEventCreate,
@@ -28,7 +28,11 @@ from services.candidate_event_service import (
     CandidateEventService,
     HistoryBackfillService,
 )
-from services.vacancy_snapshot_service import DEFAULT_OFFER_REJECTION_REASONS, to_local_date
+from services.vacancy_snapshot_service import (
+    DEFAULT_OFFER_REJECTION_REASONS,
+    to_local_date,
+    to_local_datetime,
+)
 
 router = APIRouter(prefix="/events", tags=["События и история"])
 
@@ -160,6 +164,7 @@ async def get_event_options(
             "candidate_company": v.candidate_company,
             "source_id": v.source_id,
             "salary_gross": v.salary_gross,
+            "writable": True,
         }
         for v in vac_rows
     ]
@@ -172,7 +177,12 @@ async def get_event_options(
 
     all_projects = [{"id": d.id, "value": d.value} for d in dict_rows if d.type == DictionaryType.PROJECT]
     sources = [{"id": d.id, "value": d.value} for d in dict_rows if d.type == DictionaryType.SOURCE]
-    statuses = [d.value for d in dict_rows if d.type == DictionaryType.VACANCY_STATUS]
+    statuses = list(
+        dict.fromkeys([
+            *(d.value for d in dict_rows if d.type == DictionaryType.VACANCY_STATUS),
+            *CANDIDATE_FINAL_STAGES,
+        ])
+    )
     dict_reasons = [d.value for d in dict_rows if d.type == DictionaryType.OFFER_REJECTION_REASON]
     reasons_merged = list(dict.fromkeys([*dict_reasons, *DEFAULT_OFFER_REJECTION_REASONS]))
 
@@ -190,21 +200,84 @@ async def get_event_options(
             for u in user_rows
         ]
     else:
-        acc_proj_ids = {v["project_id"] for v in vacancies_out if v["project_id"] is not None}
-        ev_proj_ids = set(
-            (
+        ev_conds = [
+            VacancyCandidateEvent.owner_recruiter_id == current_user.id,
+            VacancyCandidateEvent.co_recruiter_id == current_user.id,
+            VacancyCandidateEvent.created_by_id == current_user.id,
+        ]
+        if accessible_ids:
+            ev_conds.append(VacancyCandidateEvent.vacancy_id.in_(list(accessible_ids)))
+        ev_scope_rows = (
+            await db.execute(
+                select(
+                    VacancyCandidateEvent.vacancy_id,
+                    VacancyCandidateEvent.project_id,
+                    VacancyCandidateEvent.owner_recruiter_id,
+                    VacancyCandidateEvent.co_recruiter_id,
+                    VacancyCandidateEvent.created_by_id,
+                ).where(or_(*ev_conds))
+            )
+        ).all()
+
+        hist_conds = [
+            VacancyHistory.user_id == current_user.id,
+            VacancyHistory.recruiter_id_snapshot == current_user.id,
+        ]
+        if accessible_ids:
+            hist_conds.append(VacancyHistory.vacancy_id.in_(list(accessible_ids)))
+        hist_scope_rows = (
+            await db.execute(
+                select(
+                    VacancyHistory.vacancy_id,
+                    VacancyHistory.project_id_snapshot,
+                    VacancyHistory.recruiter_id_snapshot,
+                    VacancyHistory.user_id,
+                ).where(or_(*hist_conds))
+            )
+        ).all()
+
+        known_vac_ids = {v["id"] for v in vacancies_out}
+        extra_vac_ids = (
+            {r[0] for r in ev_scope_rows if r[0] is not None}
+            | {r[0] for r in hist_scope_rows if r[0] is not None}
+        ) - known_vac_ids
+        if extra_vac_ids:
+            extra_vacs = (
                 await db.execute(
-                    select(VacancyCandidateEvent.project_id).where(
-                        or_(
-                            VacancyCandidateEvent.owner_recruiter_id == current_user.id,
-                            VacancyCandidateEvent.co_recruiter_id == current_user.id,
-                            VacancyCandidateEvent.created_by_id == current_user.id,
-                        ),
-                        VacancyCandidateEvent.project_id.isnot(None),
+                    select(Vacancy)
+                    .options(
+                        selectinload(Vacancy.project),
+                        selectinload(Vacancy.status),
+                        selectinload(Vacancy.recruiter),
+                        selectinload(Vacancy.co_recruiter),
                     )
+                    .where(Vacancy.id.in_(list(extra_vac_ids)))
+                    .order_by(Vacancy.id.desc())
                 )
             ).scalars().all()
-        )
+            for v in extra_vacs:
+                vacancies_out.append({
+                    "id": v.id,
+                    "vacancy_id": v.vacancy_id,
+                    "position_name": v.position_name,
+                    "project_id": v.project_id,
+                    "project_name": v.project.value if v.project else None,
+                    "status_name": v.status.value if v.status else None,
+                    "recruiter_id": v.recruiter_id,
+                    "recruiter_name": v.recruiter.full_name if v.recruiter else None,
+                    "co_recruiter_id": v.co_recruiter_id,
+                    "co_recruiter_name": v.co_recruiter.full_name if v.co_recruiter else None,
+                    "candidate_name": v.candidate_name,
+                    "candidate_company": v.candidate_company,
+                    "source_id": v.source_id,
+                    "salary_gross": v.salary_gross,
+                    "writable": False,
+                })
+
+        acc_proj_ids = {v["project_id"] for v in vacancies_out if v["project_id"] is not None}
+        ev_proj_ids = {r[1] for r in ev_scope_rows if r[1] is not None} | {
+            r[1] for r in hist_scope_rows if r[1] is not None
+        }
         allowed_proj = acc_proj_ids | ev_proj_ids
         projects = [p for p in all_projects if p["id"] in allowed_proj]
 
@@ -214,6 +287,14 @@ async def get_event_options(
                 rec_ids.add(v["recruiter_id"])
             if v["co_recruiter_id"]:
                 rec_ids.add(v["co_recruiter_id"])
+        for row in ev_scope_rows:
+            for uid in row[2:]:
+                if uid is not None:
+                    rec_ids.add(uid)
+        for row in hist_scope_rows:
+            for uid in row[2:]:
+                if uid is not None:
+                    rec_ids.add(uid)
         rec_rows = (
             await db.execute(
                 select(User).where(User.id.in_(list(rec_ids))).order_by(User.full_name.asc())
@@ -508,10 +589,8 @@ async def export_global_history(
         dt_val = item.get("created_at")
         dt_str = ""
         if isinstance(dt_val, datetime):
-            loc_d = to_local_date(dt_val)
-            dt_str = dt_val.strftime("%d.%m.%Y %H:%M") if dt_val.tzinfo is None else (
-                dt_val.astimezone(timezone.utc).strftime("%d.%m.%Y %H:%M") if loc_d is None else dt_val.strftime("%d.%m.%Y %H:%M")
-            )
+            loc_dt = to_local_datetime(dt_val)
+            dt_str = (loc_dt or dt_val).strftime("%d.%m.%Y %H:%M")
         changes_parsed = item.get("changes_parsed") or {}
         changes_lines = [
             f"{k}: {v.get('old', '—')} -> {v.get('new', '—')}" if isinstance(v, dict) else f"{k}: {v}"

@@ -259,10 +259,12 @@ const CandidateEventModal = ({
               optionFilterProp="label"
               placeholder="Выберите вакансию"
               onChange={handleVacancyChange}
-              options={vacanciesOptions.map((v) => ({
-                value: v.id,
-                label: `${v.vacancy_id ? `[${v.vacancy_id}] ` : ''}${v.position_name}${v.project_name ? ` — ${v.project_name}` : ''}`,
-              }))}
+              options={(vacanciesOptions || [])
+                .filter((v) => v.writable !== false)
+                .map((v) => ({
+                  value: v.id,
+                  label: `${v.vacancy_id ? `[${v.vacancy_id}] ` : ''}${v.position_name}${v.project_name ? ` — ${v.project_name}` : ''}`,
+                }))}
             />
           </Form.Item>
         )}

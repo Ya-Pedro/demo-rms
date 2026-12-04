@@ -21,6 +21,7 @@ from models import (
     Vacancy,
     VacancyCandidateEvent,
     VacancyHistory,
+    WeeklyReport,
 )
 from schemas import (
     CANDIDATE_FINAL_STAGES,
@@ -33,6 +34,7 @@ from services.vacancy_snapshot_service import (
     _baseline_vacancy_dict,
     _resolve_history_event_date,
     load_reference_maps,
+    local_day_bounds_utc,
     local_today,
     to_local_date,
 )
@@ -93,6 +95,11 @@ def resolve_event_week(event_date: Optional[date] = None) -> tuple[date, int, in
     d = event_date or local_today()
     iso = d.isocalendar()
     return d, int(iso[1]), int(iso[0])
+
+
+def _iso_week_monday(year: int, week_number: int) -> date:
+    jan4 = date(year, 1, 4)
+    return jan4 - timedelta(days=jan4.weekday()) + timedelta(weeks=week_number - 1)
 
 
 def _safe_rel_attr(obj: Any, rel_name: str, attr_name: str = "value") -> Any:
@@ -539,6 +546,103 @@ class CandidateEventService:
             vacancy.status_id = status_dict_id
             vacancy.status_changed_at = event_date
 
+    async def _sync_weekly_report_from_events(
+        self,
+        vacancy: Vacancy,
+        week_number: int,
+        year: int,
+        event: VacancyCandidateEvent,
+        current_user: User,
+    ) -> None:
+        """Синхронизирует WeeklyReport и счетчики Vacancy из событий кандидатов без двойного учета."""
+        week_events = (
+            await self.db.execute(
+                select(VacancyCandidateEvent).where(
+                    VacancyCandidateEvent.vacancy_id == vacancy.id,
+                    VacancyCandidateEvent.week_number == week_number,
+                    VacancyCandidateEvent.year == year,
+                )
+            )
+        ).scalars().all()
+        week_offers = sum(1 for e in week_events if (e.is_offer or e.stage in OFFER_STAGES))
+        week_accepted = sum(1 for e in week_events if e.stage in ACCEPTED_STAGES)
+
+        wr_rows = list(
+            (
+                await self.db.execute(
+                    select(WeeklyReport)
+                    .where(
+                        WeeklyReport.vacancy_id == vacancy.id,
+                        WeeklyReport.week_number == week_number,
+                        WeeklyReport.year == year,
+                    )
+                    .order_by(WeeklyReport.id.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        cur_week_offers = sum(r.offer_made or 0 for r in wr_rows)
+        cur_week_accepted = sum(r.offer_accepted or 0 for r in wr_rows)
+        is_rejected = event.stage in REJECTED_STAGES and bool(event.offer_rejection_reason)
+        is_cleared_forward = event.stage in ("Оффер", "Оффер принят", "Подготовка документов", "Выход")
+
+        if not wr_rows:
+            if week_offers > 0 or week_accepted > 0 or is_rejected:
+                report_user_id = (
+                    current_user.id
+                    if current_user.role == UserRole.RECRUITER
+                    else (event.owner_recruiter_id or vacancy.recruiter_id or current_user.id)
+                )
+                self.db.add(
+                    WeeklyReport(
+                        vacancy_id=vacancy.id,
+                        week_number=week_number,
+                        year=year,
+                        week_start=_iso_week_monday(year, week_number),
+                        resumes_sent=0,
+                        candidates_agreed=0,
+                        interviews_planned=0,
+                        interviews_conducted=0,
+                        offer_made=week_offers,
+                        offer_accepted=week_accepted,
+                        offer_rejection_reason=event.offer_rejection_reason if is_rejected else None,
+                        comment=_parse_snap_str(event.comment),
+                        user_id=report_user_id,
+                    )
+                )
+        else:
+            preferred_uid = event.owner_recruiter_id or current_user.id
+            target_wr = next((r for r in wr_rows if r.user_id == preferred_uid), None)
+            if target_wr is None:
+                target_wr = next((r for r in wr_rows if r.user_id == current_user.id), None)
+            if target_wr is None:
+                target_wr = next((r for r in wr_rows if r.user_id is None), None)
+            if target_wr is None:
+                target_wr = wr_rows[0]
+
+            if week_offers > cur_week_offers:
+                target_wr.offer_made = (target_wr.offer_made or 0) + (week_offers - cur_week_offers)
+            if week_accepted > cur_week_accepted:
+                target_wr.offer_accepted = (target_wr.offer_accepted or 0) + (week_accepted - cur_week_accepted)
+            if is_rejected:
+                target_wr.offer_rejection_reason = event.offer_rejection_reason
+            elif is_cleared_forward:
+                target_wr.offer_rejection_reason = None
+
+        await self.db.flush()
+
+        all_totals = (
+            await self.db.execute(
+                select(
+                    func.coalesce(func.sum(WeeklyReport.offer_made), 0),
+                    func.coalesce(func.sum(WeeklyReport.offer_accepted), 0),
+                ).where(WeeklyReport.vacancy_id == vacancy.id)
+            )
+        ).one()
+        vacancy.offer_made = max(vacancy.offer_made or 0, int(all_totals[0] or 0))
+        vacancy.offer_accepted_cnt = max(vacancy.offer_accepted_cnt or 0, int(all_totals[1] or 0))
+
     async def create_event(
         self,
         payload: CandidateEventCreate,
@@ -640,6 +744,9 @@ class CandidateEventService:
             )
 
         await self.db.flush()
+        if payload.sync_vacancy_card:
+            await self._sync_weekly_report_from_events(vacancy, week_num, yr, event, current_user)
+            await self.db.flush()
 
         from services.vacancy_history_service import VacancyHistoryService
         hist = VacancyHistoryService(self.db)
@@ -748,6 +855,11 @@ class CandidateEventService:
             )
 
         await self.db.flush()
+        if sync_card and vacancy is not None:
+            await self._sync_weekly_report_from_events(
+                vacancy, event.week_number, event.year, event, current_user
+            )
+            await self.db.flush()
 
         from services.vacancy_history_service import VacancyHistoryService
         hist = VacancyHistoryService(self.db)
@@ -823,9 +935,10 @@ class CandidateEventService:
         offer_acc_delta = (vacancy.offer_accepted_cnt or 0) - _parse_snap_int(before_snap.get("offer_accepted_cnt"))
 
         in_final_status = status_val in VACANCY_AUTO_SYNC_STAGES
+        is_closed_accepted = status_val == "Закрыта" and (vacancy.offer_accepted_cnt or 0) > 0
         should_sync = bool(
             cand_name
-            and (in_final_status or reason_changed or offer_made_delta > 0 or offer_acc_delta > 0)
+            and (in_final_status or is_closed_accepted or reason_changed or offer_made_delta > 0 or offer_acc_delta > 0)
         )
 
         # Edge case: rejection entered when user simultaneously cleared candidate_name -> attribute to old candidate
@@ -837,19 +950,6 @@ class CandidateEventService:
         if not should_sync or not effective_cand:
             return None
 
-        if reason_changed:
-            stage = "Отказ от оффера"
-        elif offer_acc_delta > 0 and status_val not in ("Подготовка документов", "Выход"):
-            stage = "Оффер принят"
-        elif in_final_status:
-            stage = status_val
-        elif offer_made_delta > 0:
-            stage = "Оффер"
-        elif reason_now:
-            stage = "Отказ от оффера"
-        else:
-            return None
-
         ev_date, week_num, yr = resolve_event_week(vacancy.status_changed_at or local_today())
         existing = (
             None
@@ -857,11 +957,36 @@ class CandidateEventService:
             else await self._find_recent_candidate_event(vacancy.id, effective_cand, ev_date)
         )
 
+        if reason_changed:
+            stage = "Отказ от оффера"
+        elif offer_acc_delta > 0 and status_val not in ("Подготовка документов", "Выход"):
+            stage = "Оффер принят"
+        elif is_closed_accepted:
+            if existing is not None and existing.stage in ACCEPTED_STAGES:
+                stage = existing.stage
+            elif existing is not None or offer_acc_delta > 0:
+                stage = "Оффер принят"
+            else:
+                return None
+        elif in_final_status:
+            stage = status_val
+        elif offer_made_delta > 0:
+            if existing is not None and existing.stage in (ACCEPTED_STAGES | REJECTED_STAGES):
+                stage = existing.stage
+            else:
+                stage = "Оффер"
+        elif reason_now:
+            stage = "Отказ от оффера"
+        else:
+            return None
+
         if existing is not None:
             existing.stage = stage
             existing.is_offer = existing.is_offer or (stage in OFFER_STAGES)
             if reason_now:
                 existing.offer_rejection_reason = reason_now
+            elif stage in ("Оффер", "Оффер принят", "Подготовка документов", "Выход"):
+                existing.offer_rejection_reason = None
             if vacancy.candidate_company:
                 existing.candidate_company = vacancy.candidate_company
             if vacancy.source_id:
@@ -948,6 +1073,21 @@ class CandidateEventService:
         vacancy = await self.load_vacancy_full(vacancy_id)
         if not vacancy:
             return None
+
+        if offer_made_delta != 0 or offer_accepted_delta != 0:
+            wr_totals = (
+                await self.db.execute(
+                    select(
+                        func.coalesce(func.sum(WeeklyReport.offer_made), 0),
+                        func.coalesce(func.sum(WeeklyReport.offer_accepted), 0),
+                    ).where(WeeklyReport.vacancy_id == vacancy.id)
+                )
+            ).one()
+            if offer_made_delta != 0:
+                vacancy.offer_made = max(0, int(wr_totals[0] or 0))
+            if offer_accepted_delta != 0:
+                vacancy.offer_accepted_cnt = max(0, int(wr_totals[1] or 0))
+
         cand_name = normalize_candidate_name(vacancy.candidate_name)
         if not cand_name:
             return None
@@ -959,23 +1099,27 @@ class CandidateEventService:
         if not reason_changed and offer_made_delta <= 0 and offer_accepted_delta <= 0:
             return None
 
-        if reason_changed:
-            stage = "Отказ от оффера"
-        elif offer_accepted_delta > 0:
-            stage = "Оффер принят"
-        else:
-            stage = "Оффер"
-
         today = local_today()
         cur_iso = today.isocalendar()
         if int(cur_iso[0]) == year and int(cur_iso[1]) == week_number:
             ev_date = today
         else:
-            jan4 = date(year, 1, 4)
-            week_start = jan4 - timedelta(days=jan4.weekday()) + timedelta(weeks=week_number - 1)
-            ev_date = week_start + timedelta(days=4)
+            ev_date = _iso_week_monday(year, week_number) + timedelta(days=4)
 
         existing = await self._find_recent_candidate_event(vacancy.id, cand_name, ev_date)
+
+        if reason_changed:
+            stage = "Отказ от оффера"
+        elif offer_accepted_delta > 0:
+            if existing is not None and existing.stage in ("Подготовка документов", "Выход"):
+                stage = existing.stage
+            else:
+                stage = "Оффер принят"
+        elif existing is not None and existing.stage in (ACCEPTED_STAGES | REJECTED_STAGES):
+            stage = existing.stage
+        else:
+            stage = "Оффер"
+
         if existing is not None:
             existing.stage = stage
             existing.is_offer = True
@@ -984,6 +1128,8 @@ class CandidateEventService:
             existing.event_date = ev_date
             if norm_new_reason:
                 existing.offer_rejection_reason = norm_new_reason
+            elif stage in ("Оффер", "Оффер принят", "Подготовка документов", "Выход") and not _parse_snap_str(offer_rejection_reason):
+                existing.offer_rejection_reason = None
             if _parse_snap_str(comment):
                 existing.comment = _parse_snap_str(comment)
             return existing
@@ -1087,13 +1233,11 @@ class CandidateEventService:
 
         if eff_from is not None:
             q = q.where(
-                VacancyHistory.created_at
-                >= datetime(eff_from.year, eff_from.month, eff_from.day, 0, 0, 0, tzinfo=timezone.utc)
+                VacancyHistory.created_at >= local_day_bounds_utc(eff_from, True, is_pg)
             )
         if eff_to is not None:
             q = q.where(
-                VacancyHistory.created_at
-                <= datetime(eff_to.year, eff_to.month, eff_to.day, 23, 59, 59, tzinfo=timezone.utc)
+                VacancyHistory.created_at <= local_day_bounds_utc(eff_to, False, is_pg)
             )
 
         if is_pg:
@@ -1110,6 +1254,7 @@ class CandidateEventService:
                         VacancyHistory.status_name_snapshot.ilike(pat),
                         VacancyHistory.changes.ilike(pat),
                         VacancyHistory.context_snapshot.ilike(pat),
+                        VacancyHistory.user.has(User.full_name.ilike(pat)),
                     )
                 )
 

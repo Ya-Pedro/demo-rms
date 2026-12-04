@@ -82,33 +82,53 @@ HIST_LABEL_TO_SPEC: dict[str, tuple[str, Any]] = {
 }
 
 
-def local_today() -> date:
-    """Текущая дата в локальной таймзоне приложения."""
+def _app_timezone():
+    """Таймзона приложения из APP_TIMEZONE (по умолчанию Europe/Moscow)."""
     try:
         import zoneinfo
-        tz = zoneinfo.ZoneInfo(os.environ.get("APP_TIMEZONE", "Europe/Moscow"))
-        return datetime.now(tz).date()
+        return zoneinfo.ZoneInfo(os.environ.get("APP_TIMEZONE", "Europe/Moscow"))
     except Exception:
-        return (datetime.now(timezone.utc) + timedelta(hours=3)).date()
+        return timezone(timedelta(hours=3))
+
+
+def local_today() -> date:
+    """Текущая дата в локальной таймзоне приложения."""
+    return datetime.now(_app_timezone()).date()
+
+
+def to_local_datetime(val: Any) -> Optional[datetime]:
+    """Приводит datetime к локальной таймзоне приложения."""
+    if not isinstance(val, datetime):
+        return None
+    dt = val if val.tzinfo is not None else val.replace(tzinfo=timezone.utc)
+    return dt.astimezone(_app_timezone())
 
 
 def to_local_date(val: Any) -> Optional[date]:
     if val is None:
         return None
     if isinstance(val, datetime):
-        try:
-            import zoneinfo
-            tz = zoneinfo.ZoneInfo(os.environ.get("APP_TIMEZONE", "Europe/Moscow"))
-            if val.tzinfo is None:
-                val = val.replace(tzinfo=timezone.utc)
-            return val.astimezone(tz).date()
-        except Exception:
-            if val.tzinfo is None:
-                return (val + timedelta(hours=3)).date()
-            return val.astimezone(timezone(timedelta(hours=3))).date()
+        loc_dt = to_local_datetime(val)
+        return loc_dt.date() if loc_dt else None
     if isinstance(val, date):
         return val
     return None
+
+
+def local_day_bounds_utc(day: date, is_start: bool, is_pg: bool = True) -> datetime:
+    """Возвращает границу локальных суток (00:00 или 23:59:59.999999) в UTC."""
+    dt_local = datetime(
+        day.year,
+        day.month,
+        day.day,
+        0 if is_start else 23,
+        0 if is_start else 59,
+        0 if is_start else 59,
+        0 if is_start else 999999,
+        tzinfo=_app_timezone(),
+    )
+    dt_utc = dt_local.astimezone(timezone.utc)
+    return dt_utc if is_pg else dt_utc.replace(tzinfo=None)
 
 
 def get_week_start(year: int, week: int) -> date:

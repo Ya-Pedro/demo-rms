@@ -1,0 +1,699 @@
+import io
+import json
+import os
+import sys
+import types
+from datetime import date, datetime, timedelta, timezone
+
+import openpyxl
+import pytest
+import pytest_asyncio
+from fastapi import Depends, FastAPI, Header, HTTPException
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import event, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
+
+BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+os.environ.setdefault("RMS_ALLOW_DEFAULT_SECRET", "1")
+os.environ.setdefault("ENV", "development")
+
+if "fastapi_cache" not in sys.modules:
+    _fc_mod = types.ModuleType("fastapi_cache")
+
+    class _DummyFastAPICache:
+        @staticmethod
+        def init(*args, **kwargs):
+            return None
+
+        @staticmethod
+        async def clear(*args, **kwargs):
+            return None
+
+    _fc_mod.FastAPICache = _DummyFastAPICache
+    _fc_deco = types.ModuleType("fastapi_cache.decorator")
+
+    def _dummy_cache(*args, **kwargs):
+        def _wrapper(fn):
+            return fn
+        return _wrapper
+
+    _fc_deco.cache = _dummy_cache
+    sys.modules["fastapi_cache"] = _fc_mod
+    sys.modules["fastapi_cache.decorator"] = _fc_deco
+
+from auth import get_current_user
+from database import Base, get_db
+from models import (
+    Dictionary,
+    DictionaryType,
+    User,
+    UserRole,
+    Vacancy,
+    VacancyCandidateEvent,
+    VacancyDelegation,
+    VacancyHistory,
+    WeeklyReport,
+)
+from routers.dashboards_router import router as dashboards_router
+from routers.delegation_router import router as delegation_router
+from routers.events_router import router as events_router
+from routers.reports_router import router as reports_router
+from routers.vacancies_router import router as vacancies_router
+from services.candidate_event_service import resolve_event_week
+from services.vacancy_snapshot_service import local_today
+
+
+@pytest_asyncio.fixture
+async def cross_ctx():
+    engine = create_async_engine(
+        "sqlite+aiosqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _register_utf8_lower(dbapi_conn, _conn_record):
+        dbapi_conn.create_function("lower", 1, lambda s: s.lower() if isinstance(s, str) else s)
+
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    SessionLocal = async_sessionmaker(
+        bind=engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+    )
+
+    async with SessionLocal() as seed_db:
+        users = [
+            User(id=1, email="sa@test.local", hashed_password="x", full_name="Суперадмин Главный", role=UserRole.SUPERADMIN, is_active=True),
+            User(id=2, email="adm@test.local", hashed_password="x", full_name="Админ Проверяющий", role=UserRole.ADMIN, is_active=True),
+            User(id=3, email="rec_a@test.local", hashed_password="x", full_name="Анна Основная", role=UserRole.RECRUITER, is_active=True),
+            User(id=4, email="rec_b@test.local", hashed_password="x", full_name="Борис Сорекрутер", role=UserRole.RECRUITER, is_active=True),
+            User(id=5, email="rec_c@test.local", hashed_password="x", full_name="Вера Делегат", role=UserRole.RECRUITER, is_active=True),
+            User(id=6, email="rec_d@test.local", hashed_password="x", full_name="Глеб Сторонний", role=UserRole.RECRUITER, is_active=True),
+        ]
+        seed_db.add_all(users)
+
+        dicts = [
+            Dictionary(id=1, type=DictionaryType.VACANCY_STATUS, value="Открыта", sort_order=1),
+            Dictionary(id=2, type=DictionaryType.VACANCY_STATUS, value="Согласование фин условий", sort_order=2),
+            Dictionary(id=3, type=DictionaryType.VACANCY_STATUS, value="Проверка СБ", sort_order=3),
+            Dictionary(id=4, type=DictionaryType.VACANCY_STATUS, value="Оффер", sort_order=4),
+            Dictionary(id=5, type=DictionaryType.VACANCY_STATUS, value="Подготовка документов", sort_order=5),
+            Dictionary(id=6, type=DictionaryType.VACANCY_STATUS, value="Выход", sort_order=6),
+            Dictionary(id=7, type=DictionaryType.VACANCY_STATUS, value="Закрыта", sort_order=7),
+            Dictionary(id=10, type=DictionaryType.PROJECT, value="Альфа Система", sort_order=1),
+            Dictionary(id=11, type=DictionaryType.PROJECT, value="Бета Платформа", sort_order=2),
+            Dictionary(id=20, type=DictionaryType.BLOCK, value="ИТ Блок", sort_order=1),
+            Dictionary(id=30, type=DictionaryType.SOURCE, value="HeadHunter", sort_order=1),
+            Dictionary(id=40, type=DictionaryType.ADMIN_MANAGER, value="Иванов К.П.", sort_order=1),
+            Dictionary(id=50, type=DictionaryType.SPECIALIST_LEVEL, value="Senior", sort_order=1),
+            Dictionary(id=60, type=DictionaryType.IT_ROLE, value="Backend разработчик", sort_order=1),
+        ]
+        seed_db.add_all(dicts)
+        await seed_db.commit()
+
+    app = FastAPI()
+    app.include_router(vacancies_router, prefix="/api")
+    app.include_router(reports_router, prefix="/api")
+    app.include_router(delegation_router, prefix="/api")
+    app.include_router(dashboards_router, prefix="/api")
+    app.include_router(events_router, prefix="/api")
+
+    async def _override_get_db():
+        async with SessionLocal() as session:
+            yield session
+
+    async def _override_get_current_user(
+        x_test_user_id: int = Header(1, alias="X-Test-User-Id"),
+        db: AsyncSession = Depends(_override_get_db),
+    ):
+        u = (await db.execute(select(User).where(User.id == x_test_user_id))).scalar_one_or_none()
+        if not u:
+            raise HTTPException(status_code=401, detail="User not found")
+        return u
+
+    app.dependency_overrides[get_db] = _override_get_db
+    app.dependency_overrides[get_current_user] = _override_get_current_user
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        yield {
+            "client": client,
+            "session_factory": SessionLocal,
+        }
+
+    await engine.dispose()
+
+
+def _hdr(uid: int) -> dict[str, str]:
+    return {"X-Test-User-Id": str(uid)}
+
+
+def _extract_funnel_map(dash_json: dict) -> dict[str, int]:
+    return {item["stage"]: item["value"] for item in dash_json.get("chart3_funnel", [])}
+
+
+@pytest.mark.asyncio
+async def test_cross_tab_numbers_and_sync_all_roles(cross_ctx):
+    client: AsyncClient = cross_ctx["client"]
+    sf = cross_ctx["session_factory"]
+    today = local_today()
+    _, cur_week, cur_year = resolve_event_week(today)
+
+    # 1. Primary recruiter (3) creates V1 with co_recruiter (4), then delegates to rec_c (5)
+    v1_res = await client.post(
+        "/api/vacancies",
+        headers=_hdr(3),
+        json={
+            "position_name": "Синхронизированный Архитектор",
+            "quantity": 1,
+            "status_id": 1,
+            "project_id": 10,
+            "block_id": 20,
+            "level_id": 50,
+            "it_role_id": 60,
+            "admin_manager_id": 40,
+            "recruiter_id": 3,
+            "co_recruiter_id": 4,
+            "open_date": today.isoformat(),
+            "resume_at_customer": 5,
+            "resume_approved": 3,
+            "interviews_plan": 2,
+            "interviews_fact": 2,
+        },
+    )
+    assert v1_res.status_code == 201, v1_res.text
+    v1 = v1_res.json()
+
+    del_res = await client.post(
+        f"/api/vacancies/{v1['id']}/delegations",
+        headers=_hdr(1),
+        json={
+            "delegated_to_id": 5,
+            "start_date": today.isoformat(),
+            "end_date": (today + timedelta(days=7)).isoformat(),
+        },
+    )
+    assert del_res.status_code in (200, 201), del_res.text
+
+    # 2. Create Candidate Event with sync_vacancy_card=True -> must sync Vacancy, WeeklyReport & Dashboard
+    ev1_res = await client.post(
+        "/api/events/candidates",
+        headers=_hdr(3),
+        json={
+            "vacancy_id": v1["id"],
+            "candidate_name": "Кандидат Альфа",
+            "candidate_company": "ФинТех",
+            "source_id": 30,
+            "salary_gross": 320000,
+            "owner_recruiter_id": 3,
+            "stage": "Оффер",
+            "event_date": today.isoformat(),
+            "sync_vacancy_card": True,
+        },
+    )
+    assert ev1_res.status_code == 201, ev1_res.text
+    ev1 = ev1_res.json()
+
+    # Check ALL 5 authorized roles see identical offer_made=1 across Vacancies, Reports, and Events!
+    for uid in (1, 2, 3, 4, 5):
+        v_list = (await client.get("/api/vacancies", headers=_hdr(uid))).json()
+        v1_row = next(x for x in v_list["items"] if x["id"] == v1["id"])
+        assert v1_row["offer_made"] == 1, f"uid={uid} /api/vacancies offer_made={v1_row['offer_made']}"
+        assert v1_row["offer_accepted"] == 0
+        assert v1_row["candidate_name"] == "Кандидат Альфа"
+        assert v1_row["status"]["value"] == "Оффер"
+
+        r_all = (
+            await client.get(
+                f"/api/reports/all?week_number={cur_week}&year={cur_year}",
+                headers=_hdr(uid),
+            )
+        ).json()
+        r1_row = next(x for x in r_all["items"] if x["id"] == v1["id"])
+        assert r1_row["total_offer_made"] == 1, f"uid={uid} reports total_offer_made={r1_row['total_offer_made']}"
+        assert r1_row["total_offer_accepted"] == 0
+        assert sum(x["total_offer_made"] for x in r_all["items"]) == 1
+        assert r1_row["total_resumes_sent"] == 5
+
+        ev_list = (await client.get("/api/events/candidates", headers=_hdr(uid))).json()
+        assert ev_list["summary"] == {"total": 1, "offers": 1, "accepted": 0, "rejected": 0, "in_progress": 1}
+
+    # Unrelated recruiter (6) sees 0 everywhere
+    assert (await client.get("/api/vacancies", headers=_hdr(6))).json()["total"] == 0
+    assert (await client.get("/api/reports/all", headers=_hdr(6))).json()["total"] == 0
+    assert (await client.get("/api/events/candidates", headers=_hdr(6))).json()["total"] == 0
+    assert (await client.get("/api/events/history", headers=_hdr(6))).json()["total"] == 0
+
+    # 3. Idempotent update of ev1 with sync_vacancy_card=True -> NO double counting!
+    upd1 = await client.patch(
+        f"/api/events/candidates/{ev1['id']}",
+        headers=_hdr(3),
+        json={"candidate_name": "Кандидат Альфа-Исправленный", "sync_vacancy_card": True},
+    )
+    assert upd1.status_code == 200, upd1.text
+    r_after_upd = next(x for x in (await client.get("/api/vacancies", headers=_hdr(3))).json()["items"] if x["id"] == v1["id"])
+    assert r_after_upd["offer_made"] == 1
+    assert r_after_upd["candidate_name"] == "Кандидат Альфа-Исправленный"
+
+    # 4. Add second candidate in same week -> Оффер принят -> counts must become 2 offers, 1 accepted
+    ev2_res = await client.post(
+        "/api/events/candidates",
+        headers=_hdr(4),  # co-recruiter edits/creates!
+        json={
+            "vacancy_id": v1["id"],
+            "candidate_name": "Кандидат Бета",
+            "stage": "Оффер принят",
+            "event_date": today.isoformat(),
+            "sync_vacancy_card": True,
+        },
+    )
+    assert ev2_res.status_code == 201, ev2_res.text
+    ev2 = ev2_res.json()
+
+    for uid in (1, 2, 3, 4, 5):
+        v1_row = next(x for x in (await client.get("/api/vacancies", headers=_hdr(uid))).json()["items"] if x["id"] == v1["id"])
+        r1_row = next(x for x in (await client.get("/api/reports/all", headers=_hdr(uid))).json()["items"] if x["id"] == v1["id"])
+        assert v1_row["offer_made"] == 2
+        assert v1_row["offer_accepted"] == 1
+        assert v1_row["offer_accepted_cnt"] == 1
+        assert r1_row["total_offer_made"] == 2
+        assert r1_row["total_offer_accepted"] == 1
+
+    # Dashboard consistency for admin & superadmin (recruiters get 403 on dashboards)
+    assert (await client.get("/api/dashboards/metrics", headers=_hdr(3))).status_code == 403
+    for uid in (1, 2):
+        dash_resp = await client.get("/api/dashboards/metrics", headers=_hdr(uid))
+        assert dash_resp.status_code == 200
+        fmap = _extract_funnel_map(dash_resp.json())
+        assert fmap["Оффер сделан"] == 2, f"uid={uid} dash funnel={fmap}"
+        assert fmap["Оффер принят"] == 1, f"uid={uid} dash funnel={fmap}"
+
+    # Sorting on /api/vacancies by offer_made matches displayed value for recruiter
+    sorted_vacs = (await client.get("/api/vacancies?sort_by=offer_made&sort_order=desc", headers=_hdr(3))).json()
+    assert sorted_vacs["items"][0]["offer_made"] == 2
+
+    # 5. Advance ev2 -> "Выход", then bump report offer_made 2->3 directly -> must NOT regress ev2 stage!
+    await client.patch(
+        f"/api/events/candidates/{ev2['id']}",
+        headers=_hdr(1),
+        json={"stage": "Выход", "sync_vacancy_card": True},
+    )
+    async with sf() as db:
+        wr = (
+            await db.execute(
+                select(WeeklyReport).where(
+                    WeeklyReport.vacancy_id == v1["id"],
+                    WeeklyReport.week_number == cur_week,
+                    WeeklyReport.year == cur_year,
+                )
+            )
+        ).scalars().first()
+        assert wr is not None
+        wr_id = wr.id
+
+    rep_patch = await client.patch(
+        f"/api/reports/{wr_id}",
+        headers=_hdr(3),
+        json={"offer_made": 3},
+    )
+    assert rep_patch.status_code == 200, rep_patch.text
+
+    evs_after_bump = (await client.get(f"/api/events/candidates?vacancy_id={v1['id']}", headers=_hdr(1))).json()
+    ev2_after = next(x for x in evs_after_bump["items"] if x["id"] == ev2["id"])
+    assert ev2_after["stage"] == "Выход", f"Unexpected stage regression: {ev2_after['stage']}"
+
+    v1_bumped = next(x for x in (await client.get("/api/vacancies", headers=_hdr(3))).json()["items"] if x["id"] == v1["id"])
+    r1_bumped = next(x for x in (await client.get("/api/reports/all", headers=_hdr(3))).json()["items"] if x["id"] == v1["id"])
+    assert v1_bumped["offer_made"] == 3
+    assert r1_bumped["total_offer_made"] == 3
+
+    # Also test Reports "only_active_work=true" filter + week_number filter parity
+    r_active = (
+        await client.get(
+            f"/api/reports/all?only_active_work=true&week_number={cur_week}&year={cur_year}",
+            headers=_hdr(3),
+        )
+    ).json()
+    assert any(x["id"] == v1["id"] and x["total_offer_made"] == 3 for x in r_active["items"])
+
+    # 6. Admin creates V2 for rec_a (3) and adds an event -> rec_a must see non-zero metrics in BOTH Vacancies and Reports!
+    v2 = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(2),
+            json={
+                "position_name": "Админ Вакансия Для Рекрутера",
+                "quantity": 1,
+                "status_id": 1,
+                "project_id": 11,
+                "recruiter_id": 3,
+                "open_date": today.isoformat(),
+            },
+        )
+    ).json()
+    await client.post(
+        "/api/events/candidates",
+        headers=_hdr(2),
+        json={
+            "vacancy_id": v2["id"],
+            "candidate_name": "Сидоров Пётр",
+            "stage": "Оффер",
+            "event_date": today.isoformat(),
+            "sync_vacancy_card": True,
+        },
+    )
+    rec_a_vacs = (await client.get("/api/vacancies", headers=_hdr(3))).json()["items"]
+    v2_for_rec_a = next(x for x in rec_a_vacs if x["id"] == v2["id"])
+    assert v2_for_rec_a["offer_made"] == 1
+    assert v2_for_rec_a["status"]["value"] == "Оффер"
+
+    # Transition V2 directly from Оффер -> Закрыта with offer_accepted_cnt=1 -> event advances to Оффер принят
+    close_res = await client.patch(
+        f"/api/vacancies/{v2['id']}",
+        headers=_hdr(1),
+        json={
+            "status_id": 7,
+            "close_date": today.isoformat(),
+            "offer_accepted": 1,
+            "offer_accepted_cnt": 1,
+        },
+    )
+    assert close_res.status_code == 200, close_res.text
+    v2_evs = (await client.get(f"/api/events/candidates?vacancy_id={v2['id']}", headers=_hdr(3))).json()["items"]
+    assert len(v2_evs) == 1
+    assert v2_evs[0]["stage"] == "Оффер принят"
+
+    # Reports XLSX export total must equal Reports API total!
+    rep_all_adm = (await client.get("/api/reports/all", headers=_hdr(1))).json()
+    expected_rep_offer_made = sum(x["total_offer_made"] for x in rep_all_adm["items"])
+    expected_rep_offer_acc = sum(x["total_offer_accepted"] for x in rep_all_adm["items"])
+    rep_xlsx = await client.get("/api/reports/all/export", headers=_hdr(1))
+    assert rep_xlsx.status_code == 200
+    wb = openpyxl.load_workbook(io.BytesIO(rep_xlsx.content))
+    ws = wb.active
+    headers = [ws.cell(1, col).value for col in range(1, ws.max_column + 1)]
+    offer_made_col = next(i for i, h in enumerate(headers, 1) if h and "Оффер сделан" in str(h))
+    offer_acc_col = next(i for i, h in enumerate(headers, 1) if h and "Оффер принят" in str(h))
+    xlsx_offer_sum = sum(int(ws.cell(r, offer_made_col).value or 0) for r in range(2, ws.max_row + 1) if ws.cell(r, 1).value not in (None, "Итого"))
+    xlsx_acc_sum = sum(int(ws.cell(r, offer_acc_col).value or 0) for r in range(2, ws.max_row + 1) if ws.cell(r, 1).value not in (None, "Итого"))
+    assert xlsx_offer_sum == expected_rep_offer_made
+    assert xlsx_acc_sum == expected_rep_offer_acc
+
+
+@pytest.mark.asyncio
+async def test_delegation_lifecycle_and_reassigned_vacancy_options(cross_ctx):
+    client: AsyncClient = cross_ctx["client"]
+    sf = cross_ctx["session_factory"]
+    today = local_today()
+
+    # Create V3 assigned to rec_a (3) + create historical candidate event
+    v3 = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(3),
+            json={
+                "position_name": "Переданная Вакансия",
+                "quantity": 1,
+                "status_id": 4,
+                "project_id": 11,
+                "recruiter_id": 3,
+                "candidate_name": "Исторический Кандидат",
+                "offer_made": 1,
+                "open_date": today.isoformat(),
+            },
+        )
+    ).json()
+
+    # Unrelated recruiter (6) cannot create delegations (403); owner/admin/superadmin creates & revokes
+    forbid_del = await client.post(
+        f"/api/vacancies/{v3['id']}/delegations",
+        headers=_hdr(6),
+        json={
+            "delegated_to_id": 5,
+            "start_date": (today - timedelta(days=2)).isoformat(),
+            "end_date": (today + timedelta(days=2)).isoformat(),
+        },
+    )
+    assert forbid_del.status_code == 403
+
+    del_post = await client.post(
+        f"/api/vacancies/{v3['id']}/delegations",
+        headers=_hdr(1),
+        json={
+            "delegated_to_id": 5,
+            "start_date": (today - timedelta(days=2)).isoformat(),
+            "end_date": (today + timedelta(days=2)).isoformat(),
+        },
+    )
+    assert del_post.status_code in (200, 201), del_post.text
+    d_active = del_post.json()
+    assert any(x["vacancy_id"] == v3["id"] for x in (await client.get("/api/events/candidates", headers=_hdr(5))).json()["items"])
+    # Check expired delegation in DB doesn't grant access to rec_d (6)
+    async with sf() as db:
+        db.add(
+            VacancyDelegation(
+                vacancy_id=v3["id"],
+                delegated_to_id=6,
+                delegated_by_id=1,
+                start_date=today - timedelta(days=10),
+                end_date=today - timedelta(days=1),
+                is_active=True,
+            )
+        )
+        await db.commit()
+    assert (await client.get("/api/vacancies", headers=_hdr(6))).json()["total"] == 0
+    assert (await client.get("/api/events/candidates", headers=_hdr(6))).json()["total"] == 0
+
+    # Revoke active delegation -> rec_c (5) loses Vacancy scope for V3
+    rev_res = await client.delete(f"/api/delegations/{d_active['id']}", headers=_hdr(1))
+    assert rev_res.status_code == 204
+    assert (await client.get("/api/vacancies", headers=_hdr(5))).json()["total"] == 0
+
+    # Reassign V3 from rec_a (3) -> rec_b (4)
+    re_res = await client.patch(
+        f"/api/vacancies/{v3['id']}",
+        headers=_hdr(1),
+        json={"recruiter_id": 4},
+    )
+    assert re_res.status_code == 200
+
+    # rec_a STILL sees own historical candidate event and history for V3,
+    # and /api/events/options includes V3 with writable=False AND merges statuses
+    opts = (await client.get("/api/events/options", headers=_hdr(3))).json()
+    assert "Оффер принят" in opts["statuses"]
+    assert "Отказ от оффера" in opts["statuses"]
+    assert "Открыта" in opts["statuses"]
+
+    v3_opt = next((v for v in opts["vacancies"] if v["id"] == v3["id"]), None)
+    assert v3_opt is not None, "Reassigned historical vacancy missing from options filter list"
+    assert v3_opt["writable"] is False
+    assert any(r["id"] == 4 for r in opts["recruiters"]), "New recruiter on historical event should appear in options"
+
+    # Creating a new event on reassigned V3 by rec_a must fail with 403
+    forbid_res = await client.post(
+        "/api/events/candidates",
+        headers=_hdr(3),
+        json={"vacancy_id": v3["id"], "candidate_name": "Нельзя", "stage": "Оффер"},
+    )
+    assert forbid_res.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_all_filters_search_timezone_and_exports_every_role(cross_ctx):
+    client: AsyncClient = cross_ctx["client"]
+    sf = cross_ctx["session_factory"]
+
+    v_alpha = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={
+                "position_name": "DevOps Платформа",
+                "quantity": 1,
+                "status_id": 1,
+                "project_id": 10,
+                "recruiter_id": 3,
+                "open_date": "2026-12-01",
+            },
+        )
+    ).json()
+    v_beta = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={
+                "position_name": "QA Инженер",
+                "quantity": 1,
+                "status_id": 1,
+                "project_id": 11,
+                "recruiter_id": 4,
+                "open_date": "2026-12-01",
+            },
+        )
+    ).json()
+
+    seed_events = [
+        {"vacancy_id": v_alpha["id"], "candidate_name": "Сергей Согласование", "stage": "Согласование фин условий", "event_date": "2026-12-02", "owner_recruiter_id": 3},
+        {"vacancy_id": v_alpha["id"], "candidate_name": "Мария СБ", "stage": "Проверка СБ", "event_date": "2026-12-02", "owner_recruiter_id": 3},
+        {"vacancy_id": v_alpha["id"], "candidate_name": "Олег Оффер", "stage": "Оффер", "event_date": "2026-12-03", "owner_recruiter_id": 3},
+        {"vacancy_id": v_alpha["id"], "candidate_name": "Ирина Принят", "stage": "Оффер принят", "event_date": "2026-12-03", "owner_recruiter_id": 3},
+        {"vacancy_id": v_beta["id"], "candidate_name": "Николай Выход", "stage": "Выход", "event_date": "2026-12-04", "owner_recruiter_id": 4},
+        {"vacancy_id": v_beta["id"], "candidate_name": "Елена Отказ", "stage": "Отказ от оффера", "offer_rejection_reason": "Контроффер от текущего работодателя", "event_date": "2026-12-04", "owner_recruiter_id": 4},
+        {"vacancy_id": v_beta["id"], "candidate_name": "Павел Снят", "stage": "Отказ / снят", "offer_rejection_reason": "Зарплатные ожидания", "event_date": "2026-12-04", "owner_recruiter_id": 4},
+    ]
+    for ev_payload in seed_events:
+        r = await client.post("/api/events/candidates", headers=_hdr(1), json={**ev_payload, "sync_vacancy_card": False})
+        assert r.status_code == 201, r.text
+
+    # 1. Verify stat-tile parity: summary counters MUST equal matching table filters!
+    all_cands = (await client.get("/api/events/candidates", headers=_hdr(1))).json()
+    assert all_cands["summary"] == {"total": 7, "offers": 4, "accepted": 2, "rejected": 2, "in_progress": 3}
+
+    offers_only = (await client.get("/api/events/candidates?is_offer=true", headers=_hdr(1))).json()
+    assert offers_only["total"] == all_cands["summary"]["offers"] == 4
+
+    accepted_tile = (await client.get("/api/events/candidates?stage=Оффер принят&stage=Подготовка документов&stage=Выход", headers=_hdr(1))).json()
+    assert accepted_tile["total"] == all_cands["summary"]["accepted"] == 2
+
+    rejected_tile = (await client.get("/api/events/candidates?stage=Отказ от оффера&stage=Отказ / снят", headers=_hdr(1))).json()
+    assert rejected_tile["total"] == all_cands["summary"]["rejected"] == 2
+
+    # 2. Mixed-case Cyrillic search, rejection_reason, project_id, owner_recruiter_id, date range
+    assert (await client.get("/api/events/candidates?search=сергей", headers=_hdr(1))).json()["total"] == 1
+    assert (await client.get("/api/events/candidates?search=devops", headers=_hdr(1))).json()["total"] == 4
+    assert (await client.get("/api/events/candidates?search=QA Инженер", headers=_hdr(1))).json()["total"] == 3
+    assert (await client.get("/api/events/candidates?rejection_reason=Контроффер", headers=_hdr(1))).json()["total"] == 1
+    assert (await client.get("/api/events/candidates?project_id=10", headers=_hdr(1))).json()["total"] == 4
+    assert (await client.get("/api/events/candidates?owner_recruiter_id=4", headers=_hdr(1))).json()["total"] == 3
+    assert (await client.get("/api/events/candidates?date_from=2026-12-04&date_to=2026-12-04", headers=_hdr(1))).json()["total"] == 3
+
+    # Pagination integrity
+    p1 = (await client.get("/api/events/candidates?skip=0&limit=3", headers=_hdr(1))).json()
+    p2 = (await client.get("/api/events/candidates?skip=3&limit=10", headers=_hdr(1))).json()
+    assert p1["total"] == p2["total"] == 7
+    ids1 = {x["id"] for x in p1["items"]}
+    ids2 = {x["id"] for x in p2["items"]}
+    assert len(ids1) == 3 and len(ids2) == 4 and ids1.isdisjoint(ids2)
+
+    # 3. Moscow timezone midnight boundary & author search in Журнал событий + VacancyHistory + XLSX!
+    async with sf() as db:
+        h_before_msk_midnight = VacancyHistory(
+            vacancy_id=v_alpha["id"],
+            user_id=2,  # Админ Проверяющий
+            action_type="UPDATE",
+            changes='{"Комментарий": {"old": "—", "new": "До полуночи МСК"}}',
+            vacancy_snapshot="DevOps Платформа",
+            status_name_snapshot="Проверка СБ",
+            project_id_snapshot=10,
+            recruiter_id_snapshot=3,
+            created_at=datetime(2026, 12, 3, 20, 30, 0, tzinfo=timezone.utc),  # 23:30 MSK Dec 3
+        )
+        h_after_msk_midnight = VacancyHistory(
+            vacancy_id=v_alpha["id"],
+            user_id=2,
+            action_type="UPDATE",
+            changes='{"Комментарий": {"old": "—", "new": "После полуночи МСК"}}',
+            vacancy_snapshot="DevOps Платформа",
+            status_name_snapshot="Оффер принят",
+            project_id_snapshot=10,
+            recruiter_id_snapshot=3,
+            created_at=datetime(2026, 12, 3, 21, 30, 0, tzinfo=timezone.utc),  # 00:30 MSK Dec 4!
+        )
+        db.add_all([h_before_msk_midnight, h_after_msk_midnight])
+        await db.commit()
+
+    # Dec 4 MSK query MUST return the 21:30 UTC Dec 3 entry (00:30 MSK Dec 4) and exclude 20:30 UTC Dec 3 (23:30 MSK Dec 3)!
+    dec4_hist = (await client.get(
+        "/api/events/history?date_from=2026-12-04&date_to=2026-12-04&search=ПОЛУНОЧИ",
+        headers=_hdr(3),
+    )).json()
+    assert dec4_hist["total"] == 1
+    assert dec4_hist["items"][0]["status_name_snapshot"] == "Оффер принят"
+
+    # Vacancy drawer /history date filter MUST also match Moscow bounds!
+    v_hist_dec4 = (await client.get(
+        f"/api/vacancies/{v_alpha['id']}/history?start_date=2026-12-04&end_date=2026-12-04",
+        headers=_hdr(3),
+    )).json()
+    assert any("После полуночи МСК" in json.dumps(it.get("changes") or {}, ensure_ascii=False) for it in v_hist_dec4)
+    assert not any("До полуночи МСК" in json.dumps(it.get("changes") or {}, ensure_ascii=False) for it in v_hist_dec4)
+
+    # Status snapshot filter for candidate stages + author search + XLSX local MSK time + default #F5F5F5 styling!
+    st_hist = (await client.get("/api/events/history?status_name=Оффер принят&search=Проверяющий", headers=_hdr(1))).json()
+    assert any(x["status_name_snapshot"] == "Оффер принят" for x in st_hist["items"])
+
+    xlsx_hist = await client.get("/api/events/history/export?date_from=2026-12-04&date_to=2026-12-04&status_name=Оффер принят", headers=_hdr(1))
+    assert xlsx_hist.status_code == 200
+    wb_h = openpyxl.load_workbook(io.BytesIO(xlsx_hist.content))
+    ws_h = wb_h.active
+    col1_vals = [ws_h.cell(r, 1).value for r in range(2, ws_h.max_row + 1)]
+    assert "04.12.2026 00:30" in col1_vals, f"Expected MSK time 04.12.2026 00:30, got {col1_vals}"
+    hdr_fill_rgb = str(ws_h.cell(1, 1).fill.start_color.rgb or "")
+    assert "1D39C4" not in hdr_fill_rgb.upper()
+
+    # Candidate XLSX export default styling
+    xlsx_c = await client.get("/api/events/candidates/export?is_offer=true", headers=_hdr(1))
+    assert xlsx_c.status_code == 200
+    wb_c = openpyxl.load_workbook(io.BytesIO(xlsx_c.content))
+    ws_c = wb_c.active
+    assert ws_c.max_row == 5  # 1 header + 4 offers
+
+
+@pytest.mark.asyncio
+async def test_rbac_delete_preferences_and_negative_cases(cross_ctx):
+    client: AsyncClient = cross_ctx["client"]
+
+    v = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(3),
+            json={"position_name": "Права Тест", "quantity": 1, "status_id": 1, "recruiter_id": 3},
+        )
+    ).json()
+
+    # Invalid stage -> 422
+    bad_stage = await client.post(
+        "/api/events/candidates",
+        headers=_hdr(3),
+        json={"vacancy_id": v["id"], "candidate_name": "Тест", "stage": "НесуществующийЭтап"},
+    )
+    assert bad_stage.status_code == 422
+
+    # Unrelated recruiter cannot edit or delete
+    ev = (
+        await client.post(
+            "/api/events/candidates",
+            headers=_hdr(3),
+            json={"vacancy_id": v["id"], "candidate_name": "Тест Право", "stage": "Оффер"},
+        )
+    ).json()
+    assert (await client.patch(f"/api/events/candidates/{ev['id']}", headers=_hdr(6), json={"stage": "Выход"})).status_code == 403
+    assert (await client.delete(f"/api/events/candidates/{ev['id']}", headers=_hdr(6))).status_code == 403
+
+    # History delete strictly SUPERADMIN only (recruiter=403, admin=403, superadmin=200)
+    hist_items = (await client.get("/api/events/history", headers=_hdr(1))).json()["items"]
+    assert len(hist_items) >= 2
+    hid1, hid2 = hist_items[0]["id"], hist_items[1]["id"]
+
+    assert (await client.delete(f"/api/events/history/{hid1}", headers=_hdr(3))).status_code == 403
+    assert (await client.delete(f"/api/events/history/{hid1}", headers=_hdr(2))).status_code == 403
+    assert (await client.post("/api/events/history/bulk-delete", headers=_hdr(2), json={"ids": [hid1]})).status_code == 403
+    assert (await client.post("/api/events/backfill", headers=_hdr(3))).status_code == 403
+    assert (await client.post("/api/events/backfill?dry_run=true", headers=_hdr(2))).status_code == 200
+
+    assert (await client.delete(f"/api/events/history/{hid1}", headers=_hdr(1))).status_code == 204
+    assert (await client.post("/api/events/history/bulk-delete", headers=_hdr(1), json={"ids": [hid2]})).json()["deleted"] == 1
+
+    # Preferences per-account isolation (admin=2 vs superadmin=1) + recruiter 403
+    assert (await client.put("/api/events/preferences", headers=_hdr(3), json={"candidates": {}})).status_code == 403
+    await client.put("/api/events/preferences", headers=_hdr(1), json={"candidates": {"showMigratedBadge": False}})
+    await client.put("/api/events/preferences", headers=_hdr(2), json={"candidates": {"showMigratedBadge": True}})
+    assert (await client.get("/api/events/preferences", headers=_hdr(1))).json()["candidates"]["showMigratedBadge"] is False
+    assert (await client.get("/api/events/preferences", headers=_hdr(2))).json()["candidates"]["showMigratedBadge"] is True

@@ -16,15 +16,17 @@ from models import User, Vacancy, WeeklyReport, UserRole
 from services.repositories.vacancy_repository import VacancyRepository
 from services.vacancy_filter import apply_vacancy_filters
 
+from services.vacancy_snapshot_service import local_today
+
                                                                                
 
 def get_current_week_monday() -> date:
-    today = date.today()
+    today = local_today()
     return today - timedelta(days=today.weekday())
 
 def get_current_week_info() -> tuple[int, int]:
                                                 
-    iso = date.today().isocalendar()
+    iso = local_today().isocalendar()
     return iso[1], iso[0]
 
                                                                                 

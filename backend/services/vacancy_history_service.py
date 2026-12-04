@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from models import VacancyHistory, Vacancy, User
+from services.vacancy_snapshot_service import local_day_bounds_utc
 
 logger = logging.getLogger(__name__)
 
@@ -550,16 +551,15 @@ class VacancyHistoryService:
             .options(selectinload(VacancyHistory.user))
             .where(VacancyHistory.vacancy_id == vacancy_id)
         )
+        try:
+            bind = self.db.get_bind()
+            is_pg = bind is not None and bind.dialect.name == "postgresql"
+        except Exception:
+            is_pg = False
         if start_date:
-            q = q.where(VacancyHistory.created_at >= datetime(
-                start_date.year, start_date.month, start_date.day,
-                0, 0, 0, tzinfo=timezone.utc,
-            ))
+            q = q.where(VacancyHistory.created_at >= local_day_bounds_utc(start_date, True, is_pg))
         if end_date:
-            q = q.where(VacancyHistory.created_at <= datetime(
-                end_date.year, end_date.month, end_date.day,
-                23, 59, 59, tzinfo=timezone.utc,
-            ))
+            q = q.where(VacancyHistory.created_at <= local_day_bounds_utc(end_date, False, is_pg))
         q = q.order_by(VacancyHistory.created_at.desc())
         result = await self.db.execute(q)
         return result.scalars().all()

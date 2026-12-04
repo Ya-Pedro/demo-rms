@@ -48,11 +48,9 @@ router = APIRouter(prefix="/reports", tags=["Еженедельные отчет
 logger = logging.getLogger(__name__)
 
 def get_current_week_info():
-                                          
-    now = datetime.now()
-    week_number = now.isocalendar()[1]
-    year = now.year
-    return week_number, year
+    from services.vacancy_snapshot_service import local_today
+    iso = local_today().isocalendar()
+    return iso[1], iso[0]
 
 def _get_week_start(year: int, week: int) -> date:
                                                    
