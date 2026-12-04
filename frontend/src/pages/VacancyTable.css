@@ -29,10 +29,7 @@
   overflow: visible !important;
 }
 
-/* Sticky-заголовки (fixed left/right / start/end) — выше обычных заголовков */
-.vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix,
-.vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix-start,
-.vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix-end,
+/* Sticky-заголовки (fixed left/right) — выше обычных заголовков */
 .vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix-left,
 .vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix-right {
   z-index: 4 !important;
@@ -40,9 +37,6 @@
 }
 
 /* Sticky-ячейки тела — перекрывают обычные при горизонтальном скролле */
-.vacancy-table-container .ant-table-tbody > tr > td.ant-table-cell-fix,
-.vacancy-table-container .ant-table-tbody > tr > td.ant-table-cell-fix-start,
-.vacancy-table-container .ant-table-tbody > tr > td.ant-table-cell-fix-end,
 .vacancy-table-container .ant-table-tbody > tr > td.ant-table-cell-fix-left,
 .vacancy-table-container .ant-table-tbody > tr > td.ant-table-cell-fix-right {
   z-index: 2 !important;
@@ -50,9 +44,6 @@
 }
 
 /* Hover-состояние sticky-ячеек (дефолт — для строк без статус-класса) */
-.vacancy-table-container .ant-table-tbody > tr:not([class*="vt-row--"]):hover > td.ant-table-cell-fix,
-.vacancy-table-container .ant-table-tbody > tr:not([class*="vt-row--"]):hover > td.ant-table-cell-fix-start,
-.vacancy-table-container .ant-table-tbody > tr:not([class*="vt-row--"]):hover > td.ant-table-cell-fix-end,
 .vacancy-table-container .ant-table-tbody > tr:not([class*="vt-row--"]):hover > td.ant-table-cell-fix-left,
 .vacancy-table-container .ant-table-tbody > tr:not([class*="vt-row--"]):hover > td.ant-table-cell-fix-right {
   background: var(--table-header-bg) !important;
@@ -159,17 +150,11 @@
   }
 
   /* Sticky column z-index adjustments for mobile to avoid conflicts */
-  .vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix,
-  .vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix-start,
-  .vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix-end,
   .vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix-left,
   .vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix-right {
     z-index: 3 !important;
   }
 
-  .vacancy-table-container .ant-table-tbody > tr > td.ant-table-cell-fix,
-  .vacancy-table-container .ant-table-tbody > tr > td.ant-table-cell-fix-start,
-  .vacancy-table-container .ant-table-tbody > tr > td.ant-table-cell-fix-end,
   .vacancy-table-container .ant-table-tbody > tr > td.ant-table-cell-fix-left,
   .vacancy-table-container .ant-table-tbody > tr > td.ant-table-cell-fix-right {
     z-index: 1 !important;

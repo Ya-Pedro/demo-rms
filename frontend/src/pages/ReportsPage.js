@@ -1093,7 +1093,7 @@ const ReportsPage = () => {
       </div>
 
       {/* ── Таблица ── */}
-      <div className="reports-table-container" data-tour-reports="table" style={{ flex:1, overflow:'hidden', background:'var(--card-bg)', borderRadius:6 }}>
+      <div data-tour-reports="table" style={{ flex:1, overflow:'hidden', background:'var(--card-bg)', borderRadius:6 }}>
         {/* Строка активных фильтров столбцов */}
         {activeTableFiltersCount > 0 && (
           <div style={{

@@ -1,8 +1,6 @@
 import React, { useCallback, useState } from 'react';
-import { Button, Checkbox, Modal, Tag, Tooltip, Typography } from 'antd';
+import { Button, Checkbox, Modal, Tag, Tooltip } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined, PushpinOutlined } from '@ant-design/icons';
-
-const { Text } = Typography;
 
 export const PIN_LABEL = { left: 'Слева', none: 'Нет' };
 export const PIN_COLOR = { left: '#1890FF', none: undefined };
@@ -285,9 +283,6 @@ const ColumnSettingsModal = React.memo(
         data-testid="columns-settings-modal"
         destroyOnClose
       >
-        <Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 10 }}>
-          Закреплённые столбцы фиксируются слева таблицы и остаются на месте при прокрутке влево и вправо.
-        </Text>
         <div style={{ maxHeight: 450, overflowY: 'auto' }}>
           {localOrder.map((item, idx) => {
             const pinned = item.fixed && item.fixed !== 'none';

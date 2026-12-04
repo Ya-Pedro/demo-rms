@@ -1,132 +1,68 @@
 /* ======================================================================
-   STICKY COLUMNS (ReportsPage + AntD v6 fix-start/fix-end)
-   ====================================================================== */
-
-.reports-table-container .ant-table-thead > tr > th.ant-table-cell-fix,
-.reports-table-container .ant-table-thead > tr > th.ant-table-cell-fix-start,
-.reports-table-container .ant-table-thead > tr > th.ant-table-cell-fix-end {
-  z-index: 4 !important;
-  background: var(--table-header-bg) !important;
-}
-
-.reports-table-container .ant-table-tbody > tr > td.ant-table-cell-fix,
-.reports-table-container .ant-table-tbody > tr > td.ant-table-cell-fix-start,
-.reports-table-container .ant-table-tbody > tr > td.ant-table-cell-fix-end {
-  z-index: 2 !important;
-  background: var(--card-bg) !important;
-}
-
-.reports-table-container .ant-table-tbody > tr:not([class*="vt-row--"]):hover > td.ant-table-cell-fix,
-.reports-table-container .ant-table-tbody > tr:not([class*="vt-row--"]):hover > td.ant-table-cell-fix-start,
-.reports-table-container .ant-table-tbody > tr:not([class*="vt-row--"]):hover > td.ant-table-cell-fix-end {
-  background: var(--table-header-bg) !important;
-}
-
-.reports-table-container .ant-table-header {
-  z-index: 3 !important;
-}
-
-/* ======================================================================
    STATUS ROW COLORS
    ====================================================================== */
 
 .vt-row--open > td,
-.vt-row--open > td.ant-table-cell-fix,
-.vt-row--open > td.ant-table-cell-fix-start,
-.vt-row--open > td.ant-table-cell-fix-end,
 .vt-row--open > td.ant-table-cell-fix-left,
 .vt-row--open > td.ant-table-cell-fix-right {
   background: var(--row-open) !important;
 }
 .vt-row--open:hover > td,
-.vt-row--open:hover > td.ant-table-cell-fix,
-.vt-row--open:hover > td.ant-table-cell-fix-start,
-.vt-row--open:hover > td.ant-table-cell-fix-end,
 .vt-row--open:hover > td.ant-table-cell-fix-left,
 .vt-row--open:hover > td.ant-table-cell-fix-right {
   background: var(--row-open-hover) !important;
 }
 
 .vt-row--beige > td,
-.vt-row--beige > td.ant-table-cell-fix,
-.vt-row--beige > td.ant-table-cell-fix-start,
-.vt-row--beige > td.ant-table-cell-fix-end,
 .vt-row--beige > td.ant-table-cell-fix-left,
 .vt-row--beige > td.ant-table-cell-fix-right {
   background: var(--row-beige) !important;
 }
 .vt-row--beige:hover > td,
-.vt-row--beige:hover > td.ant-table-cell-fix,
-.vt-row--beige:hover > td.ant-table-cell-fix-start,
-.vt-row--beige:hover > td.ant-table-cell-fix-end,
 .vt-row--beige:hover > td.ant-table-cell-fix-left,
 .vt-row--beige:hover > td.ant-table-cell-fix-right {
   background: var(--row-beige-hover) !important;
 }
 
 .vt-row--light-green > td,
-.vt-row--light-green > td.ant-table-cell-fix,
-.vt-row--light-green > td.ant-table-cell-fix-start,
-.vt-row--light-green > td.ant-table-cell-fix-end,
 .vt-row--light-green > td.ant-table-cell-fix-left,
 .vt-row--light-green > td.ant-table-cell-fix-right {
   background: var(--row-lgreen) !important;
 }
 .vt-row--light-green:hover > td,
-.vt-row--light-green:hover > td.ant-table-cell-fix,
-.vt-row--light-green:hover > td.ant-table-cell-fix-start,
-.vt-row--light-green:hover > td.ant-table-cell-fix-end,
 .vt-row--light-green:hover > td.ant-table-cell-fix-left,
 .vt-row--light-green:hover > td.ant-table-cell-fix-right {
   background: var(--row-lgreen-hover) !important;
 }
 
 .vt-row--green > td,
-.vt-row--green > td.ant-table-cell-fix,
-.vt-row--green > td.ant-table-cell-fix-start,
-.vt-row--green > td.ant-table-cell-fix-end,
 .vt-row--green > td.ant-table-cell-fix-left,
 .vt-row--green > td.ant-table-cell-fix-right {
   background: var(--row-green) !important;
 }
 .vt-row--green:hover > td,
-.vt-row--green:hover > td.ant-table-cell-fix,
-.vt-row--green:hover > td.ant-table-cell-fix-start,
-.vt-row--green:hover > td.ant-table-cell-fix-end,
 .vt-row--green:hover > td.ant-table-cell-fix-left,
 .vt-row--green:hover > td.ant-table-cell-fix-right {
   background: var(--row-green-hover) !important;
 }
 
 .vt-row--blue > td,
-.vt-row--blue > td.ant-table-cell-fix,
-.vt-row--blue > td.ant-table-cell-fix-start,
-.vt-row--blue > td.ant-table-cell-fix-end,
 .vt-row--blue > td.ant-table-cell-fix-left,
 .vt-row--blue > td.ant-table-cell-fix-right {
   background: var(--row-blue) !important;
 }
 .vt-row--blue:hover > td,
-.vt-row--blue:hover > td.ant-table-cell-fix,
-.vt-row--blue:hover > td.ant-table-cell-fix-start,
-.vt-row--blue:hover > td.ant-table-cell-fix-end,
 .vt-row--blue:hover > td.ant-table-cell-fix-left,
 .vt-row--blue:hover > td.ant-table-cell-fix-right {
   background: var(--row-blue-hover) !important;
 }
 
 .vt-row--red > td,
-.vt-row--red > td.ant-table-cell-fix,
-.vt-row--red > td.ant-table-cell-fix-start,
-.vt-row--red > td.ant-table-cell-fix-end,
 .vt-row--red > td.ant-table-cell-fix-left,
 .vt-row--red > td.ant-table-cell-fix-right {
   background: var(--row-red) !important;
 }
 .vt-row--red:hover > td,
-.vt-row--red:hover > td.ant-table-cell-fix,
-.vt-row--red:hover > td.ant-table-cell-fix-start,
-.vt-row--red:hover > td.ant-table-cell-fix-end,
 .vt-row--red:hover > td.ant-table-cell-fix-left,
 .vt-row--red:hover > td.ant-table-cell-fix-right {
   background: var(--row-red-hover) !important;
