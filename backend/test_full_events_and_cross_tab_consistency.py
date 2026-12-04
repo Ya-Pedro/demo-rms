@@ -697,3 +697,144 @@ async def test_rbac_delete_preferences_and_negative_cases(cross_ctx):
     await client.put("/api/events/preferences", headers=_hdr(2), json={"candidates": {"showMigratedBadge": True}})
     assert (await client.get("/api/events/preferences", headers=_hdr(1))).json()["candidates"]["showMigratedBadge"] is False
     assert (await client.get("/api/events/preferences", headers=_hdr(2))).json()["candidates"]["showMigratedBadge"] is True
+
+
+@pytest.mark.asyncio
+async def test_adding_accepted_candidate_after_rejection_preserves_accepted_stage(cross_ctx):
+    """Regression test for #7979:
+    Adding an accepted finalist in a week that already has a rejected candidate + saving the WeeklyReport
+    must never inherit the previous candidate's rejection reason or downgrade 'Оффер принят' to 'Отказ от оффера'.
+    """
+    client: AsyncClient = cross_ctx["client"]
+    sf = cross_ctx["session_factory"]
+
+    vac = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={
+                "position_name": "Системный аналитик",
+                "quantity": 1,
+                "status_id": 4,
+                "recruiter_id": 3,
+            },
+        )
+    ).json()
+    vid = vac["id"]
+
+    # 1. Candidate 1 rejected in the week
+    r1 = await client.post(
+        "/api/events/candidates",
+        headers=_hdr(1),
+        json={
+            "vacancy_id": vid,
+            "candidate_name": "Рочняк Алексей",
+            "stage": "Отказ от оффера",
+            "offer_rejection_reason": "Отказ без объяснения причин",
+            "sync_vacancy_card": True,
+        },
+    )
+    assert r1.status_code == 201, r1.text
+    ev1 = r1.json()
+    assert ev1["stage"] == "Отказ от оффера"
+    assert ev1["offer_rejection_reason"] == "Отказ без объяснения причин"
+
+    # Fetch the week's report and set baseline metrics (e.g. offer_made=3, offer_accepted=2)
+    reps = (await client.get(f"/api/reports/vacancy/{vid}", headers=_hdr(1))).json()["items"]
+    assert len(reps) == 1
+    rep = reps[0]
+    rep_patch_init = await client.patch(
+        f"/api/reports/{rep['id']}",
+        headers=_hdr(1),
+        json={
+            "offer_made": 3,
+            "offer_accepted": 2,
+            "offer_rejection_reason": "Отказ без объяснения причин",
+        },
+    )
+    assert rep_patch_init.status_code == 200, rep_patch_init.text
+
+    # 2. Add Candidate 2 as "Оффер принят" (even if stale offer_rejection_reason is mistakenly passed)
+    r2 = await client.post(
+        "/api/events/candidates",
+        headers=_hdr(1),
+        json={
+            "vacancy_id": vid,
+            "candidate_name": "Соловенчук Галина",
+            "stage": "Оффер принят",
+            "offer_rejection_reason": "Отказ без объяснения причин",
+            "sync_vacancy_card": True,
+        },
+    )
+    assert r2.status_code == 201, r2.text
+    ev2 = r2.json()
+    assert ev2["stage"] == "Оффер принят"
+    assert ev2["offer_rejection_reason"] is None
+
+    # DB WeeklyReport must preserve the earlier rejection reason while Candidate 1 is still rejected
+    reps_mid = (await client.get(f"/api/reports/vacancy/{vid}", headers=_hdr(1))).json()["items"]
+    assert reps_mid[0]["offer_rejection_reason"] == "Отказ без объяснения причин"
+
+    # 3. User clicks "Сохранить" in the open Report modal (bumps offer_accepted 2 -> 3 while keeping report reason)
+    rep_save = await client.patch(
+        f"/api/reports/{rep['id']}",
+        headers=_hdr(1),
+        json={
+            "offer_made": 3,
+            "offer_accepted": 3,
+            "offer_rejection_reason": "Отказ без объяснения причин",
+        },
+    )
+    assert rep_save.status_code == 200, rep_save.text
+
+    ev_list = (
+        await client.get("/api/events/candidates", headers=_hdr(1), params={"vacancy_id": vid})
+    ).json()
+    by_name = {item["candidate_name"]: item for item in ev_list["items"]}
+    assert by_name["Рочняк Алексей"]["stage"] == "Отказ от оффера"
+    assert by_name["Рочняк Алексей"]["offer_rejection_reason"] == "Отказ без объяснения причин"
+    assert by_name["Соловенчук Галина"]["stage"] == "Оффер принят"
+    assert by_name["Соловенчук Галина"]["offer_rejection_reason"] is None
+
+    # 4. Also verify sole-candidate stage edit (Отказ от оффера -> Оффер принят) DOES clear single-offer report reason
+    vac2 = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={"position_name": "Единственный кандидат", "quantity": 1, "status_id": 4, "recruiter_id": 3},
+        )
+    ).json()
+    ev_sole = (
+        await client.post(
+            "/api/events/candidates",
+            headers=_hdr(1),
+            json={
+                "vacancy_id": vac2["id"],
+                "candidate_name": "Единый Кандидат",
+                "stage": "Отказ от оффера",
+                "offer_rejection_reason": "Низкая ЗП",
+                "sync_vacancy_card": True,
+            },
+        )
+    ).json()
+    ev_sole_upd = await client.patch(
+        f"/api/events/candidates/{ev_sole['id']}",
+        headers=_hdr(1),
+        json={"stage": "Оффер принят", "sync_vacancy_card": True},
+    )
+    assert ev_sole_upd.status_code == 200
+    assert ev_sole_upd.json()["offer_rejection_reason"] is None
+    reps2 = (await client.get(f"/api/reports/vacancy/{vac2['id']}", headers=_hdr(1))).json()["items"]
+    assert reps2[0]["offer_rejection_reason"] is None
+
+    # Double-check persisted DB rows directly
+    async with sf() as check_db:
+        rows = (
+            await check_db.execute(
+                select(VacancyCandidateEvent).where(VacancyCandidateEvent.vacancy_id == vid)
+            )
+        ).scalars().all()
+        assert {r.candidate_name: r.stage for r in rows} == {
+            "Рочняк Алексей": "Отказ от оффера",
+            "Соловенчук Галина": "Оффер принят",
+        }

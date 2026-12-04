@@ -764,7 +764,7 @@ const DashboardPage = () => {
                           open: true,
                           presetVacancy: reportVacancy,
                           defaultEventDate: defDate,
-                          defaultRejectionReasons: reportForm.getFieldValue('offer_rejection_reason'),
+                          defaultRejectionReasons: null,
                           fromReport: true,
                         });
                       }}
@@ -808,7 +808,7 @@ const DashboardPage = () => {
                     open: true,
                     presetVacancy: editingVacancy,
                     defaultEventDate: null,
-                    defaultRejectionReasons: editingVacancy.offer_rejection_reason || null,
+                    defaultRejectionReasons: null,
                     fromReport: false,
                   })
                 }
@@ -1116,6 +1116,7 @@ const DashboardPage = () => {
         currentUser={user}
         defaultEventDate={candModalState.defaultEventDate}
         defaultRejectionReasons={candModalState.defaultRejectionReasons}
+        fromReport={candModalState.fromReport}
       />
     </div>
   );

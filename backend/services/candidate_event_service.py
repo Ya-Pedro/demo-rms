@@ -553,6 +553,8 @@ class CandidateEventService:
         year: int,
         event: VacancyCandidateEvent,
         current_user: User,
+        *,
+        allow_clear_reason: bool = False,
     ) -> None:
         """Синхронизирует WeeklyReport и счетчики Vacancy из событий кандидатов без двойного учета."""
         week_events = (
@@ -586,6 +588,7 @@ class CandidateEventService:
         cur_week_accepted = sum(r.offer_accepted or 0 for r in wr_rows)
         is_rejected = event.stage in REJECTED_STAGES and bool(event.offer_rejection_reason)
         is_cleared_forward = event.stage in ("Оффер", "Оффер принят", "Подготовка документов", "Выход")
+        has_rejected_in_week = any(e.stage in REJECTED_STAGES for e in week_events)
 
         if not wr_rows:
             if week_offers > 0 or week_accepted > 0 or is_rejected:
@@ -627,7 +630,12 @@ class CandidateEventService:
                 target_wr.offer_accepted = (target_wr.offer_accepted or 0) + (week_accepted - cur_week_accepted)
             if is_rejected:
                 target_wr.offer_rejection_reason = event.offer_rejection_reason
-            elif is_cleared_forward:
+            elif (
+                is_cleared_forward
+                and allow_clear_reason
+                and not has_rejected_in_week
+                and max(cur_week_offers, week_offers) <= 1
+            ):
                 target_wr.offer_rejection_reason = None
 
         await self.db.flush()
@@ -720,7 +728,11 @@ class CandidateEventService:
             co_recruiter_name=co_rec_name,
             stage=stage,
             is_offer=is_offer_val,
-            offer_rejection_reason=payload.offer_rejection_reason,
+            offer_rejection_reason=(
+                _parse_snap_str(payload.offer_rejection_reason)
+                if stage in REJECTED_STAGES
+                else None
+            ),
             event_date=ev_date,
             week_number=week_num,
             year=yr,
@@ -802,7 +814,7 @@ class CandidateEventService:
         if "comment" in update_data:
             event.comment = _parse_snap_str(update_data["comment"])
         if "offer_rejection_reason" in update_data:
-            event.offer_rejection_reason = update_data["offer_rejection_reason"]
+            event.offer_rejection_reason = _parse_snap_str(update_data["offer_rejection_reason"])
 
         if "source_id" in update_data:
             event.source_id = update_data["source_id"]
@@ -835,6 +847,9 @@ class CandidateEventService:
         if "is_offer" in update_data and update_data["is_offer"] is not None:
             event.is_offer = bool(update_data["is_offer"])
 
+        if event.stage not in REJECTED_STAGES:
+            event.offer_rejection_reason = None
+
         if "event_date" in update_data and update_data["event_date"] is not None:
             ev_date, week_num, yr = resolve_event_week(update_data["event_date"])
             event.event_date = ev_date
@@ -857,7 +872,12 @@ class CandidateEventService:
         await self.db.flush()
         if sync_card and vacancy is not None:
             await self._sync_weekly_report_from_events(
-                vacancy, event.week_number, event.year, event, current_user
+                vacancy,
+                event.week_number,
+                event.year,
+                event,
+                current_user,
+                allow_clear_reason=True,
             )
             await self.db.flush()
 
@@ -1107,10 +1127,33 @@ class CandidateEventService:
             ev_date = _iso_week_monday(year, week_number) + timedelta(days=4)
 
         existing = await self._find_recent_candidate_event(vacancy.id, cand_name, ev_date)
+        week_events = (
+            await self.db.execute(
+                select(VacancyCandidateEvent).where(
+                    VacancyCandidateEvent.vacancy_id == vacancy.id,
+                    VacancyCandidateEvent.year == year,
+                    VacancyCandidateEvent.week_number == week_number,
+                )
+            )
+        ).scalars().all()
+        has_other_rejected = any(
+            e.stage in REJECTED_STAGES and (existing is None or e.id != existing.id)
+            for e in week_events
+        )
+        preserve_accepted = (
+            existing is not None
+            and existing.stage in ACCEPTED_STAGES
+            and (offer_accepted_delta > 0 or has_other_rejected)
+        )
+        preserve_rejected = (
+            existing is not None
+            and existing.stage in REJECTED_STAGES
+            and (bool(norm_new_reason) or offer_made_delta > 0)
+        )
 
-        if reason_changed:
+        if reason_changed and not preserve_accepted and not (offer_accepted_delta > 0 and has_other_rejected):
             stage = "Отказ от оффера"
-        elif offer_accepted_delta > 0:
+        elif offer_accepted_delta > 0 and not preserve_rejected:
             if existing is not None and existing.stage in ("Подготовка документов", "Выход"):
                 stage = existing.stage
             else:
@@ -1120,15 +1163,18 @@ class CandidateEventService:
         else:
             stage = "Оффер"
 
+        event_reason = norm_new_reason if stage in REJECTED_STAGES else None
+
         if existing is not None:
             existing.stage = stage
             existing.is_offer = True
             existing.week_number = week_number
             existing.year = year
             existing.event_date = ev_date
-            if norm_new_reason:
-                existing.offer_rejection_reason = norm_new_reason
-            elif stage in ("Оффер", "Оффер принят", "Подготовка документов", "Выход") and not _parse_snap_str(offer_rejection_reason):
+            if stage in REJECTED_STAGES:
+                if event_reason:
+                    existing.offer_rejection_reason = event_reason
+            else:
                 existing.offer_rejection_reason = None
             if _parse_snap_str(comment):
                 existing.comment = _parse_snap_str(comment)
@@ -1162,7 +1208,7 @@ class CandidateEventService:
             co_recruiter_name=vacancy.co_recruiter.full_name if vacancy.co_recruiter else None,
             stage=stage,
             is_offer=True,
-            offer_rejection_reason=norm_new_reason,
+            offer_rejection_reason=event_reason,
             event_date=ev_date,
             week_number=week_number,
             year=year,

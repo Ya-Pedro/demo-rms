@@ -72,6 +72,7 @@ const CandidateEventModal = ({
   currentUser = null,
   defaultEventDate = null,
   defaultRejectionReasons = null,
+  fromReport = false,
 }) => {
   const { token } = theme.useToken();
   const [form] = Form.useForm();
@@ -81,10 +82,8 @@ const CandidateEventModal = ({
   const selectedStage = Form.useWatch('stage', form);
 
   const isEdit = Boolean(initialEvent?.id);
-  const showRejectionReason =
-    selectedStage === 'Отказ от оффера' ||
-    selectedStage === 'Отказ / снят' ||
-    Boolean(initialEvent?.offer_rejection_reason);
+  const isRejectionStage = (st) => st === 'Отказ от оффера' || st === 'Отказ / снят';
+  const showRejectionReason = isRejectionStage(selectedStage);
 
   const stageItems = (stagesOptions || CANDIDATE_STAGE_OPTIONS).map((s) =>
     typeof s === 'string' ? { value: s, label: s } : s
@@ -122,8 +121,8 @@ const CandidateEventModal = ({
 
     form.setFieldsValue({
       vacancy_id: v?.id,
-      candidate_name: v?.candidate_name || '',
-      candidate_company: v?.candidate_company || '',
+      candidate_name: fromReport ? '' : (v?.candidate_name || ''),
+      candidate_company: fromReport ? '' : (v?.candidate_company || ''),
       source_id: v?.source_id || undefined,
       salary_gross: v?.salary_gross || undefined,
       owner_recruiter_id: defaultOwner,
@@ -133,7 +132,7 @@ const CandidateEventModal = ({
       comment: '',
       sync_vacancy_card: true,
     });
-  }, [open, initialEvent, presetVacancy, currentUser, defaultEventDate, defaultRejectionReasons, form]);
+  }, [open, initialEvent, presetVacancy, currentUser, defaultEventDate, defaultRejectionReasons, fromReport, form]);
 
   const handleVacancyChange = (vacId) => {
     if (isEdit || presetVacancy) return;
@@ -165,7 +164,8 @@ const CandidateEventModal = ({
       const values = await form.validateFields();
       setSaving(true);
 
-      const reasons = parseReasonArray(values.offer_rejection_reason);
+      const isRejection = isRejectionStage(values.stage);
+      const reasons = isRejection ? parseReasonArray(values.offer_rejection_reason) : [];
       const payload = {
         candidate_name: values.candidate_name?.trim(),
         candidate_company: values.candidate_company?.trim() || null,
@@ -247,7 +247,16 @@ const CandidateEventModal = ({
         </div>
       )}
 
-      <Form form={form} layout="vertical" size="middle">
+      <Form
+        form={form}
+        layout="vertical"
+        size="middle"
+        onValuesChange={(changed) => {
+          if ('stage' in changed && !isRejectionStage(changed.stage)) {
+            form.setFieldValue('offer_rejection_reason', []);
+          }
+        }}
+      >
         {!presetVacancy && !isEdit && (
           <Form.Item
             name="vacancy_id"
