@@ -138,6 +138,7 @@ async def get_event_options(
             selectinload(Vacancy.recruiter),
             selectinload(Vacancy.co_recruiter),
             selectinload(Vacancy.source),
+            selectinload(Vacancy.admin_manager),
         )
         .order_by(Vacancy.id.desc())
     )
@@ -155,6 +156,7 @@ async def get_event_options(
             "position_name": v.position_name,
             "project_id": v.project_id,
             "project_name": v.project.value if v.project else None,
+            "admin_manager_name": v.admin_manager.value if v.admin_manager else None,
             "status_name": v.status.value if v.status else None,
             "recruiter_id": v.recruiter_id,
             "recruiter_name": v.recruiter.full_name if v.recruiter else None,
@@ -185,6 +187,9 @@ async def get_event_options(
     )
     dict_reasons = [d.value for d in dict_rows if d.type == DictionaryType.OFFER_REJECTION_REASON]
     reasons_merged = list(dict.fromkeys([*dict_reasons, *DEFAULT_OFFER_REJECTION_REASONS]))
+    dict_admin_managers = [
+        d.value for d in dict_rows if d.type == DictionaryType.ADMIN_MANAGER and d.value
+    ]
 
     if svc.is_admin(current_user):
         projects = all_projects
@@ -199,6 +204,19 @@ async def get_event_options(
             }
             for u in user_rows
         ]
+        ev_am_rows = (
+            await db.execute(
+                select(VacancyCandidateEvent.admin_manager_name)
+                .where(VacancyCandidateEvent.admin_manager_name.isnot(None))
+                .distinct()
+            )
+        ).scalars().all()
+        admin_managers = list(
+            dict.fromkeys([
+                *dict_admin_managers,
+                *[am.strip() for am in ev_am_rows if am and am.strip()],
+            ])
+        )
     else:
         ev_conds = [
             VacancyCandidateEvent.owner_recruiter_id == current_user.id,
@@ -215,6 +233,7 @@ async def get_event_options(
                     VacancyCandidateEvent.owner_recruiter_id,
                     VacancyCandidateEvent.co_recruiter_id,
                     VacancyCandidateEvent.created_by_id,
+                    VacancyCandidateEvent.admin_manager_name,
                 ).where(or_(*ev_conds))
             )
         ).all()
@@ -250,6 +269,7 @@ async def get_event_options(
                         selectinload(Vacancy.status),
                         selectinload(Vacancy.recruiter),
                         selectinload(Vacancy.co_recruiter),
+                        selectinload(Vacancy.admin_manager),
                     )
                     .where(Vacancy.id.in_(list(extra_vac_ids)))
                     .order_by(Vacancy.id.desc())
@@ -262,6 +282,7 @@ async def get_event_options(
                     "position_name": v.position_name,
                     "project_id": v.project_id,
                     "project_name": v.project.value if v.project else None,
+                    "admin_manager_name": v.admin_manager.value if v.admin_manager else None,
                     "status_name": v.status.value if v.status else None,
                     "recruiter_id": v.recruiter_id,
                     "recruiter_name": v.recruiter.full_name if v.recruiter else None,
@@ -280,6 +301,11 @@ async def get_event_options(
         }
         allowed_proj = acc_proj_ids | ev_proj_ids
         projects = [p for p in all_projects if p["id"] in allowed_proj]
+        allowed_am = {
+            *(v["admin_manager_name"] for v in vacancies_out if v.get("admin_manager_name")),
+            *(r[5] for r in ev_scope_rows if r[5]),
+        }
+        admin_managers = sorted(allowed_am, key=lambda s: s.casefold())
 
         rec_ids = {current_user.id}
         for v in vacancies_out:
@@ -288,7 +314,7 @@ async def get_event_options(
             if v["co_recruiter_id"]:
                 rec_ids.add(v["co_recruiter_id"])
         for row in ev_scope_rows:
-            for uid in row[2:]:
+            for uid in row[2:5]:
                 if uid is not None:
                     rec_ids.add(uid)
         for row in hist_scope_rows:
@@ -315,6 +341,7 @@ async def get_event_options(
         "vacancies": vacancies_out,
         "recruiters": recruiters,
         "projects": projects,
+        "admin_managers": admin_managers,
         "sources": sources,
         "statuses": statuses,
         "rejection_reasons": reasons_merged,
@@ -328,6 +355,8 @@ async def list_candidate_events(
     is_offer: Optional[bool] = Query(None),
     project_id: Optional[int] = Query(None),
     vacancy_id: Optional[int] = Query(None),
+    vacancy_code: Optional[str] = Query(None),
+    admin_manager: Optional[str] = Query(None),
     owner_recruiter_id: Optional[int] = Query(None),
     rejection_reason: Optional[str] = Query(None),
     date_from: Optional[str] = Query(None),
@@ -348,6 +377,8 @@ async def list_candidate_events(
         is_offer=is_offer,
         project_id=project_id,
         vacancy_id=vacancy_id,
+        vacancy_code=vacancy_code,
+        admin_manager=admin_manager,
         owner_recruiter_id=owner_recruiter_id,
         rejection_reason=rejection_reason,
         date_from=_parse_optional_date(date_from),
@@ -408,6 +439,8 @@ async def export_candidate_events(
     is_offer: Optional[bool] = Query(None),
     project_id: Optional[int] = Query(None),
     vacancy_id: Optional[int] = Query(None),
+    vacancy_code: Optional[str] = Query(None),
+    admin_manager: Optional[str] = Query(None),
     owner_recruiter_id: Optional[int] = Query(None),
     rejection_reason: Optional[str] = Query(None),
     date_from: Optional[str] = Query(None),
@@ -426,6 +459,8 @@ async def export_candidate_events(
         is_offer=is_offer,
         project_id=project_id,
         vacancy_id=vacancy_id,
+        vacancy_code=vacancy_code,
+        admin_manager=admin_manager,
         owner_recruiter_id=owner_recruiter_id,
         rejection_reason=rejection_reason,
         date_from=_parse_optional_date(date_from),
@@ -495,6 +530,8 @@ async def search_global_history(
     status_name: Optional[str] = Query(None),
     project_id: Optional[int] = Query(None),
     vacancy_id: Optional[int] = Query(None),
+    vacancy_code: Optional[str] = Query(None),
+    admin_manager: Optional[str] = Query(None),
     user_id: Optional[int] = Query(None),
     recruiter_id: Optional[int] = Query(None),
     candidate_name: Optional[str] = Query(None),
@@ -515,6 +552,8 @@ async def search_global_history(
         status_name=status_name,
         project_id=project_id,
         vacancy_id=vacancy_id,
+        vacancy_code=vacancy_code,
+        admin_manager=admin_manager,
         user_id=user_id,
         recruiter_id=recruiter_id,
         candidate_name=candidate_name,
@@ -542,6 +581,8 @@ async def export_global_history(
     status_name: Optional[str] = Query(None),
     project_id: Optional[int] = Query(None),
     vacancy_id: Optional[int] = Query(None),
+    vacancy_code: Optional[str] = Query(None),
+    admin_manager: Optional[str] = Query(None),
     user_id: Optional[int] = Query(None),
     recruiter_id: Optional[int] = Query(None),
     candidate_name: Optional[str] = Query(None),
@@ -560,6 +601,8 @@ async def export_global_history(
         status_name=status_name,
         project_id=project_id,
         vacancy_id=vacancy_id,
+        vacancy_code=vacancy_code,
+        admin_manager=admin_manager,
         user_id=user_id,
         recruiter_id=recruiter_id,
         candidate_name=candidate_name,
@@ -577,6 +620,7 @@ async def export_global_history(
         ("ID вакансии", 14),
         ("Вакансия", 30),
         ("Проект", 24),
+        ("Адм. руководитель", 22),
         ("Статус (на момент события)", 24),
         ("Кандидат (на момент события)", 26),
         ("Рекрутер (на момент события)", 24),
@@ -603,6 +647,7 @@ async def export_global_history(
             item.get("vacancy_code") or (f"#{item['vacancy_id']}" if item.get("vacancy_id") else ""),
             item.get("vacancy_snapshot") or "",
             item.get("project_name") or "",
+            item.get("admin_manager_name") or "",
             item.get("status_name_snapshot") or "",
             item.get("candidate_name_snapshot") or "",
             item.get("recruiter_name_snapshot") or "",
@@ -655,6 +700,20 @@ async def bulk_delete_history_entries(
         ids=payload.ids,
         delete_all=payload.delete_all,
         current_user=current_user,
+        search=payload.search,
+        action_types=payload.action_type,
+        status_name=payload.status_name,
+        project_id=payload.project_id,
+        vacancy_id=payload.vacancy_id,
+        vacancy_code=payload.vacancy_code,
+        admin_manager=payload.admin_manager,
+        user_id=payload.user_id,
+        recruiter_id=payload.recruiter_id,
+        candidate_name=payload.candidate_name,
+        date_from=_parse_optional_date(payload.date_from),
+        date_to=_parse_optional_date(payload.date_to),
+        week_number=payload.week_number,
+        year=payload.year,
     )
     await _clear_dashboards_cache()
     return res

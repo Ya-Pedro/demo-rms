@@ -112,6 +112,7 @@ async def cross_ctx():
             Dictionary(id=20, type=DictionaryType.BLOCK, value="ИТ Блок", sort_order=1),
             Dictionary(id=30, type=DictionaryType.SOURCE, value="HeadHunter", sort_order=1),
             Dictionary(id=40, type=DictionaryType.ADMIN_MANAGER, value="Иванов К.П.", sort_order=1),
+            Dictionary(id=41, type=DictionaryType.ADMIN_MANAGER, value="Петрова М.А.", sort_order=2),
             Dictionary(id=50, type=DictionaryType.SPECIALIST_LEVEL, value="Senior", sort_order=1),
             Dictionary(id=60, type=DictionaryType.IT_ROLE, value="Backend разработчик", sort_order=1),
         ]
@@ -838,3 +839,166 @@ async def test_adding_accepted_candidate_after_rejection_preserves_accepted_stag
             "Рочняк Алексей": "Отказ от оффера",
             "Соловенчук Галина": "Оффер принят",
         }
+
+
+@pytest.mark.asyncio
+async def test_events_admin_manager_vacancy_code_filters_and_filtered_bulk_delete(cross_ctx):
+    client: AsyncClient = cross_ctx["client"]
+
+    v1 = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={
+                "vacancy_id": "7979",
+                "position_name": "Аналитик Альфа",
+                "quantity": 1,
+                "status_id": 4,
+                "recruiter_id": 3,
+                "admin_manager_id": 40,
+            },
+        )
+    ).json()
+    v2 = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={
+                "vacancy_id": "8844",
+                "position_name": "Разработчик Бета",
+                "quantity": 1,
+                "status_id": 4,
+                "recruiter_id": 3,
+                "admin_manager_id": 41,
+            },
+        )
+    ).json()
+    v_del = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={
+                "vacancy_id": "9999",
+                "position_name": "Удаляемая Вакансия",
+                "quantity": 1,
+                "status_id": 1,
+                "recruiter_id": 3,
+                "admin_manager_id": 41,
+            },
+        )
+    ).json()
+
+    await client.post(
+        "/api/events/candidates",
+        headers=_hdr(1),
+        json={
+            "vacancy_id": v1["id"],
+            "candidate_name": "Кандидат Семёнов",
+            "stage": "Оффер принят",
+            "sync_vacancy_card": True,
+        },
+    )
+    await client.post(
+        "/api/events/candidates",
+        headers=_hdr(1),
+        json={
+            "vacancy_id": v2["id"],
+            "candidate_name": "Кандидат Орлова",
+            "stage": "Оффер",
+            "sync_vacancy_card": True,
+        },
+    )
+    del_resp = await client.delete(f"/api/vacancies/{v_del['id']}", headers=_hdr(1))
+    assert del_resp.status_code == 204
+
+    v1_code = v1["vacancy_id"]
+    v2_code = v2["vacancy_id"]
+    assert v1_code and v2_code and v1_code != v2_code
+
+    # 1. Options include both admin_managers
+    opts = (await client.get("/api/events/options", headers=_hdr(1))).json()
+    assert "Иванов К.П." in opts["admin_managers"]
+    assert "Петрова М.А." in opts["admin_managers"]
+
+    # Recruiter options stay scoped
+    opts_rec = (await client.get("/api/events/options", headers=_hdr(3))).json()
+    assert "Иванов К.П." in opts_rec["admin_managers"]
+
+    # 2. Candidates filter by vacancy_code (with and without '#') and admin_manager
+    cand_code = (
+        await client.get("/api/events/candidates", headers=_hdr(1), params={"vacancy_code": f"#{v1_code}"})
+    ).json()
+    assert cand_code["total"] == 1
+    assert cand_code["items"][0]["candidate_name"] == "Кандидат Семёнов"
+
+    cand_am = (
+        await client.get("/api/events/candidates", headers=_hdr(1), params={"admin_manager": "Петрова М.А."})
+    ).json()
+    assert cand_am["total"] == 1
+    assert cand_am["items"][0]["candidate_name"] == "Кандидат Орлова"
+
+    # 3. History filter by vacancy_code & admin_manager + excel export
+    hist_code = (
+        await client.get("/api/events/history", headers=_hdr(1), params={"vacancy_code": v1_code})
+    ).json()
+    assert hist_code["total"] >= 2
+    assert all(item["vacancy_code"] == v1_code for item in hist_code["items"])
+
+    hist_am = (
+        await client.get("/api/events/history", headers=_hdr(1), params={"admin_manager": "Иванов К.П."})
+    ).json()
+    assert hist_am["total"] == hist_code["total"]
+    assert all(item["admin_manager_name"] == "Иванов К.П." for item in hist_am["items"])
+
+    xlsx_hist = await client.get(
+        "/api/events/history/export",
+        headers=_hdr(1),
+        params={"admin_manager": "Иванов К.П."},
+    )
+    assert xlsx_hist.status_code == 200
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx_hist.content))
+    ws = wb.active
+    hdrs = [ws.cell(1, c).value for c in range(1, ws.max_column + 1)]
+    assert "Адм. руководитель" in hdrs
+
+    # 4. Critical regression: bulk-delete with delete_all=True AND active filter MUST NOT wipe unfiltered rows!
+    hist_before = (await client.get("/api/events/history", headers=_hdr(1))).json()
+    del_only_before = (
+        await client.get("/api/events/history", headers=_hdr(1), params={"action_type": ["DELETE"]})
+    ).json()
+    assert del_only_before["total"] == 1
+    assert hist_before["total"] > 1
+
+    bulk_del = await client.post(
+        "/api/events/history/bulk-delete",
+        headers=_hdr(1),
+        json={"delete_all": True, "action_type": ["DELETE"]},
+    )
+    assert bulk_del.status_code == 200
+    assert bulk_del.json()["deleted"] == 1
+
+    hist_after_del = (await client.get("/api/events/history", headers=_hdr(1))).json()
+    assert hist_after_del["total"] == hist_before["total"] - 1
+    assert all(item["action_type"] != "DELETE" for item in hist_after_del["items"])
+
+    # Filtered bulk-delete by vacancy_code removes only matching vacancy's history
+    bulk_code = await client.post(
+        "/api/events/history/bulk-delete",
+        headers=_hdr(1),
+        json={"delete_all": True, "vacancy_code": v2_code},
+    )
+    assert bulk_code.status_code == 200
+    assert bulk_code.json()["deleted"] >= 2
+    hist_remaining = (await client.get("/api/events/history", headers=_hdr(1))).json()
+    assert {item["vacancy_code"] for item in hist_remaining["items"]} == {v1_code, v_del["vacancy_id"]}
+
+    bulk_del_vac = await client.post(
+        "/api/events/history/bulk-delete",
+        headers=_hdr(1),
+        json={"delete_all": True, "vacancy_code": v_del["vacancy_id"]},
+    )
+    assert bulk_del_vac.status_code == 200
+    assert bulk_del_vac.json()["deleted"] == 1
+    hist_only_v1 = (await client.get("/api/events/history", headers=_hdr(1))).json()
+    assert hist_only_v1["total"] == hist_code["total"]
+    assert all(item["vacancy_code"] == v1_code for item in hist_only_v1["items"])

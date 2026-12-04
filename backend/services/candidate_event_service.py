@@ -194,6 +194,14 @@ def extract_history_snapshot_columns(
     }
 
 
+def _normalize_vacancy_code_query(val: Any) -> Optional[str]:
+    s = _parse_snap_str(val)
+    if not s:
+        return None
+    cleaned = s.lstrip("#").strip()
+    return cleaned or None
+
+
 def _event_matches_search(ev: VacancyCandidateEvent, q_cf: str) -> bool:
     haystack = [
         ev.candidate_name,
@@ -231,6 +239,7 @@ def _history_matches_search(
             ctx.get("vacancy_code"),
             ctx.get("project_name"),
             ctx.get("block_name"),
+            ctx.get("admin_manager_name"),
             ctx.get("recruiter_name"),
             ctx.get("co_recruiter_name"),
             ctx.get("candidate_name"),
@@ -347,6 +356,8 @@ class CandidateEventService:
         is_offer: Optional[bool] = None,
         project_id: Optional[int] = None,
         vacancy_id: Optional[int] = None,
+        vacancy_code: Optional[str] = None,
+        admin_manager: Optional[str] = None,
         owner_recruiter_id: Optional[int] = None,
         rejection_reason: Optional[str] = None,
         date_from: Optional[date] = None,
@@ -385,6 +396,26 @@ class CandidateEventService:
             )
 
         if is_postgres:
+            code_q = _normalize_vacancy_code_query(vacancy_code)
+            if code_q:
+                pat = f"%{code_q}%"
+                stmt = stmt.where(
+                    or_(
+                        VacancyCandidateEvent.vacancy_code.ilike(pat),
+                        VacancyCandidateEvent.vacancy.has(Vacancy.vacancy_id.ilike(pat)),
+                    )
+                )
+            am_q = _parse_snap_str(admin_manager)
+            if am_q:
+                am_cf = am_q.casefold()
+                stmt = stmt.where(
+                    or_(
+                        func.lower(VacancyCandidateEvent.admin_manager_name) == am_cf,
+                        VacancyCandidateEvent.vacancy.has(
+                            Vacancy.admin_manager.has(func.lower(Dictionary.value) == am_cf)
+                        ),
+                    )
+                )
             if rejection_reason:
                 pattern = f"%{rejection_reason.strip()}%"
                 stmt = stmt.where(VacancyCandidateEvent.offer_rejection_reason.ilike(pattern))
@@ -435,6 +466,8 @@ class CandidateEventService:
         is_offer: Optional[bool] = None,
         project_id: Optional[int] = None,
         vacancy_id: Optional[int] = None,
+        vacancy_code: Optional[str] = None,
+        admin_manager: Optional[str] = None,
         owner_recruiter_id: Optional[int] = None,
         rejection_reason: Optional[str] = None,
         date_from: Optional[date] = None,
@@ -448,7 +481,9 @@ class CandidateEventService:
         accessible_ids = await self.get_accessible_vacancy_ids(user)
         is_pg = await self._is_postgres()
 
-        stmt = select(VacancyCandidateEvent)
+        stmt = select(VacancyCandidateEvent).options(
+            selectinload(VacancyCandidateEvent.vacancy).selectinload(Vacancy.admin_manager)
+        )
         stmt = self._apply_event_scope(stmt, user, accessible_ids)
         stmt = self._apply_event_sql_filters(
             stmt,
@@ -458,6 +493,8 @@ class CandidateEventService:
             is_offer=is_offer,
             project_id=project_id,
             vacancy_id=vacancy_id,
+            vacancy_code=vacancy_code,
+            admin_manager=admin_manager,
             owner_recruiter_id=owner_recruiter_id,
             rejection_reason=rejection_reason,
             date_from=date_from,
@@ -473,6 +510,27 @@ class CandidateEventService:
         rows = list((await self.db.execute(stmt)).scalars().all())
 
         if not is_pg:
+            code_q = _normalize_vacancy_code_query(vacancy_code)
+            if code_q:
+                code_cf = code_q.casefold()
+                rows = [
+                    r for r in rows
+                    if (r.vacancy_code and code_cf in r.vacancy_code.casefold())
+                    or (r.vacancy and r.vacancy.vacancy_id and code_cf in r.vacancy.vacancy_id.casefold())
+                ]
+            am_q = _parse_snap_str(admin_manager)
+            if am_q:
+                am_cf = am_q.casefold()
+                rows = [
+                    r for r in rows
+                    if (r.admin_manager_name and r.admin_manager_name.strip().casefold() == am_cf)
+                    or (
+                        r.vacancy
+                        and r.vacancy.admin_manager
+                        and r.vacancy.admin_manager.value
+                        and r.vacancy.admin_manager.value.strip().casefold() == am_cf
+                    )
+                ]
             if rejection_reason:
                 rcf = rejection_reason.strip().casefold()
                 rows = [
@@ -1220,7 +1278,7 @@ class CandidateEventService:
         self.db.add(event)
         return event
 
-    async def search_global_history(
+    async def _query_global_history_rows(
         self,
         user: User,
         *,
@@ -1229,6 +1287,8 @@ class CandidateEventService:
         status_name: Optional[str] = None,
         project_id: Optional[int] = None,
         vacancy_id: Optional[int] = None,
+        vacancy_code: Optional[str] = None,
+        admin_manager: Optional[str] = None,
         user_id: Optional[int] = None,
         recruiter_id: Optional[int] = None,
         candidate_name: Optional[str] = None,
@@ -1236,13 +1296,14 @@ class CandidateEventService:
         date_to: Optional[date] = None,
         week_number: Optional[int] = None,
         year: Optional[int] = None,
-        skip: int = 0,
-        limit: int = 100,
-    ) -> dict[str, Any]:
+    ) -> list[dict[str, Any]]:
         accessible_ids = await self.get_accessible_vacancy_ids(user)
         is_pg = await self._is_postgres()
 
-        q = select(VacancyHistory).options(selectinload(VacancyHistory.user))
+        q = select(VacancyHistory).options(
+            selectinload(VacancyHistory.user),
+            selectinload(VacancyHistory.vacancy).selectinload(Vacancy.admin_manager),
+        )
 
         if accessible_ids is not None:
             scope_conds = [
@@ -1286,11 +1347,32 @@ class CandidateEventService:
                 VacancyHistory.created_at <= local_day_bounds_utc(eff_to, False, is_pg)
             )
 
+        code_q = _normalize_vacancy_code_query(vacancy_code)
+        am_q = _parse_snap_str(admin_manager)
+
         if is_pg:
             if status_name:
                 q = q.where(VacancyHistory.status_name_snapshot.ilike(f"%{status_name.strip()}%"))
             if candidate_name:
                 q = q.where(VacancyHistory.candidate_name_snapshot.ilike(f"%{candidate_name.strip()}%"))
+            if code_q:
+                pat_code = f"%{code_q}%"
+                q = q.where(
+                    or_(
+                        VacancyHistory.context_snapshot.ilike(pat_code),
+                        VacancyHistory.vacancy.has(Vacancy.vacancy_id.ilike(pat_code)),
+                    )
+                )
+            if am_q:
+                pat_am = f"%{am_q}%"
+                q = q.where(
+                    or_(
+                        VacancyHistory.context_snapshot.ilike(pat_am),
+                        VacancyHistory.vacancy.has(
+                            Vacancy.admin_manager.has(func.lower(Dictionary.value) == am_q.casefold())
+                        ),
+                    )
+                )
             if search and search.strip():
                 pat = f"%{search.strip()}%"
                 q = q.where(
@@ -1316,9 +1398,18 @@ class CandidateEventService:
         status_cf = status_name.strip().casefold() if status_name and not is_pg else None
         cand_cf = candidate_name.strip().casefold() if candidate_name and not is_pg else None
         search_cf = search.strip().casefold() if search and search.strip() and not is_pg else None
+        code_cf = code_q.casefold() if code_q else None
+        am_cf = am_q.casefold() if am_q else None
 
         for h in rows:
             ctx = parse_context_snapshot(h.context_snapshot)
+            vac_code = (ctx.get("vacancy_code") if ctx else None) or (
+                h.vacancy.vacancy_id if h.vacancy else None
+            )
+            am_name = (ctx.get("admin_manager_name") if ctx else None) or (
+                h.vacancy.admin_manager.value if h.vacancy and h.vacancy.admin_manager else None
+            )
+
             if status_cf and not (
                 h.status_name_snapshot and status_cf in h.status_name_snapshot.casefold()
             ):
@@ -1326,6 +1417,10 @@ class CandidateEventService:
             if cand_cf and not (
                 h.candidate_name_snapshot and cand_cf in h.candidate_name_snapshot.casefold()
             ):
+                continue
+            if code_cf and not (vac_code and code_cf in str(vac_code).casefold()):
+                continue
+            if am_cf and not (am_name and am_name.strip().casefold() == am_cf):
                 continue
             if search_cf and not _history_matches_search(h, ctx, search_cf):
                 continue
@@ -1347,10 +1442,11 @@ class CandidateEventService:
             filtered.append({
                 "id": h.id,
                 "vacancy_id": h.vacancy_id,
-                "vacancy_code": ctx.get("vacancy_code") if ctx else None,
+                "vacancy_code": vac_code,
                 "vacancy_snapshot": h.vacancy_snapshot,
                 "project_id": h.project_id_snapshot,
                 "project_name": ctx.get("project_name") if ctx else None,
+                "admin_manager_name": am_name,
                 "action_type": h.action_type,
                 "changes": h.changes,
                 "changes_parsed": changes_parsed,
@@ -1371,6 +1467,46 @@ class CandidateEventService:
                 ),
             })
 
+        return filtered
+
+    async def search_global_history(
+        self,
+        user: User,
+        *,
+        search: Optional[str] = None,
+        action_types: Optional[list[str]] = None,
+        status_name: Optional[str] = None,
+        project_id: Optional[int] = None,
+        vacancy_id: Optional[int] = None,
+        vacancy_code: Optional[str] = None,
+        admin_manager: Optional[str] = None,
+        user_id: Optional[int] = None,
+        recruiter_id: Optional[int] = None,
+        candidate_name: Optional[str] = None,
+        date_from: Optional[date] = None,
+        date_to: Optional[date] = None,
+        week_number: Optional[int] = None,
+        year: Optional[int] = None,
+        skip: int = 0,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        filtered = await self._query_global_history_rows(
+            user,
+            search=search,
+            action_types=action_types,
+            status_name=status_name,
+            project_id=project_id,
+            vacancy_id=vacancy_id,
+            vacancy_code=vacancy_code,
+            admin_manager=admin_manager,
+            user_id=user_id,
+            recruiter_id=recruiter_id,
+            candidate_name=candidate_name,
+            date_from=date_from,
+            date_to=date_to,
+            week_number=week_number,
+            year=year,
+        )
         total = len(filtered)
         paged = filtered[skip: skip + limit] if limit > 0 else filtered[skip:]
         return {"items": paged, "total": total}
@@ -1399,6 +1535,21 @@ class CandidateEventService:
         ids: list[int],
         delete_all: bool,
         current_user: User,
+        *,
+        search: Optional[str] = None,
+        action_types: Optional[list[str]] = None,
+        status_name: Optional[str] = None,
+        project_id: Optional[int] = None,
+        vacancy_id: Optional[int] = None,
+        vacancy_code: Optional[str] = None,
+        admin_manager: Optional[str] = None,
+        user_id: Optional[int] = None,
+        recruiter_id: Optional[int] = None,
+        candidate_name: Optional[str] = None,
+        date_from: Optional[date] = None,
+        date_to: Optional[date] = None,
+        week_number: Optional[int] = None,
+        year: Optional[int] = None,
     ) -> dict[str, int]:
         if current_user.role != UserRole.SUPERADMIN:
             raise HTTPException(
@@ -1406,17 +1557,68 @@ class CandidateEventService:
                 detail="Удалять записи журнала может только суперадминистратор",
             )
         if delete_all:
-            res = await self.db.execute(sa_delete(VacancyHistory))
+            has_filter = any([
+                bool(search and search.strip()),
+                bool(action_types),
+                bool(status_name and status_name.strip()),
+                project_id is not None,
+                vacancy_id is not None,
+                bool(_normalize_vacancy_code_query(vacancy_code)),
+                bool(_parse_snap_str(admin_manager)),
+                user_id is not None,
+                recruiter_id is not None,
+                bool(candidate_name and candidate_name.strip()),
+                date_from is not None,
+                date_to is not None,
+                week_number is not None,
+                year is not None,
+            ])
+            if not has_filter:
+                res = await self.db.execute(sa_delete(VacancyHistory))
+                await self.db.commit()
+                return {"deleted": int(res.rowcount or 0)}
+
+            matching = await self._query_global_history_rows(
+                current_user,
+                search=search,
+                action_types=action_types,
+                status_name=status_name,
+                project_id=project_id,
+                vacancy_id=vacancy_id,
+                vacancy_code=vacancy_code,
+                admin_manager=admin_manager,
+                user_id=user_id,
+                recruiter_id=recruiter_id,
+                candidate_name=candidate_name,
+                date_from=date_from,
+                date_to=date_to,
+                week_number=week_number,
+                year=year,
+            )
+            matching_ids = [item["id"] for item in matching]
+            if not matching_ids:
+                return {"deleted": 0}
+            deleted_total = 0
+            for start in range(0, len(matching_ids), 5000):
+                chunk = matching_ids[start: start + 5000]
+                res = await self.db.execute(
+                    sa_delete(VacancyHistory).where(VacancyHistory.id.in_(chunk))
+                )
+                deleted_total += int(res.rowcount or 0)
             await self.db.commit()
-            return {"deleted": int(res.rowcount or 0)}
+            return {"deleted": deleted_total}
         clean_ids = [int(x) for x in ids if x is not None]
         if not clean_ids:
             return {"deleted": 0}
-        res = await self.db.execute(
-            sa_delete(VacancyHistory).where(VacancyHistory.id.in_(clean_ids))
-        )
+        deleted_total = 0
+        for start in range(0, len(clean_ids), 5000):
+            chunk = clean_ids[start: start + 5000]
+            res = await self.db.execute(
+                sa_delete(VacancyHistory).where(VacancyHistory.id.in_(chunk))
+            )
+            deleted_total += int(res.rowcount or 0)
         await self.db.commit()
-        return {"deleted": int(res.rowcount or 0)}
+        return {"deleted": deleted_total}
 
     async def get_events_preferences(self, current_user: User) -> dict[str, Any]:
         key = f"events_ui_prefs:{current_user.id}"

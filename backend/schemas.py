@@ -625,6 +625,20 @@ class CandidateEventResponse(BaseModel):
 class HistoryBulkDeleteRequest(BaseModel):
     ids: List[int] = []
     delete_all: bool = False
+    search: Optional[str] = None
+    action_type: Optional[List[str]] = None
+    status_name: Optional[str] = None
+    project_id: Optional[int] = None
+    vacancy_id: Optional[int] = None
+    vacancy_code: Optional[str] = None
+    admin_manager: Optional[str] = None
+    user_id: Optional[int] = None
+    recruiter_id: Optional[int] = None
+    candidate_name: Optional[str] = None
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+    week_number: Optional[int] = None
+    year: Optional[int] = None
 
 
 class EventsViewPreferencesRequest(BaseModel):

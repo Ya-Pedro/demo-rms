@@ -150,6 +150,7 @@ const EventsPage = () => {
     vacancies: [],
     recruiters: [],
     projects: [],
+    admin_managers: [],
     sources: [],
     statuses: [],
     rejection_reasons: [],
@@ -169,12 +170,15 @@ const EventsPage = () => {
   const [candPage, setCandPage] = useState(1);
   const [candPageSize, setCandPageSize] = useState(25);
   const [candSearchInput, setCandSearchInput] = useState('');
+  const [candVacCodeInput, setCandVacCodeInput] = useState('');
   const [candFilters, setCandFilters] = useState({
     search: '',
     stage: [],
     is_offer: undefined,
     project_id: undefined,
     vacancy_id: undefined,
+    vacancy_code: '',
+    admin_manager: undefined,
     owner_recruiter_id: undefined,
     rejection_reason: undefined,
     dateRange: null,
@@ -187,12 +191,15 @@ const EventsPage = () => {
   const [histPage, setHistPage] = useState(1);
   const [histPageSize, setHistPageSize] = useState(25);
   const [histSearchInput, setHistSearchInput] = useState('');
+  const [histVacCodeInput, setHistVacCodeInput] = useState('');
   const [histFilters, setHistFilters] = useState({
     search: '',
     action_type: [],
     status_name: undefined,
     project_id: undefined,
     vacancy_id: undefined,
+    vacancy_code: '',
+    admin_manager: undefined,
     recruiter_id: undefined,
     dateRange: null,
   });
@@ -289,6 +296,35 @@ const EventsPage = () => {
     return () => clearTimeout(t);
   }, [histSearchInput]);
 
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setCandPage(1);
+      setCandFilters((prev) =>
+        prev.vacancy_code === candVacCodeInput
+          ? prev
+          : { ...prev, vacancy_code: candVacCodeInput }
+      );
+    }, 250);
+    return () => clearTimeout(t);
+  }, [candVacCodeInput]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setHistPage(1);
+      setHistFilters((prev) =>
+        prev.vacancy_code === histVacCodeInput
+          ? prev
+          : { ...prev, vacancy_code: histVacCodeInput }
+      );
+    }, 250);
+    return () => clearTimeout(t);
+  }, [histVacCodeInput]);
+
+  useEffect(() => {
+    setSelectedHistKeys([]);
+    setSelectAllHist(false);
+  }, [histFilters]);
+
   const buildCandParams = useCallback(
     (includePaging = true) => {
       const params = {
@@ -297,6 +333,8 @@ const EventsPage = () => {
         is_offer: candFilters.is_offer,
         project_id: candFilters.project_id,
         vacancy_id: candFilters.vacancy_id,
+        vacancy_code: candFilters.vacancy_code?.trim() || undefined,
+        admin_manager: candFilters.admin_manager,
         owner_recruiter_id: candFilters.owner_recruiter_id,
         rejection_reason: candFilters.rejection_reason,
         date_from: candFilters.dateRange?.[0]?.format('YYYY-MM-DD'),
@@ -319,6 +357,8 @@ const EventsPage = () => {
         status_name: histFilters.status_name,
         project_id: histFilters.project_id,
         vacancy_id: histFilters.vacancy_id,
+        vacancy_code: histFilters.vacancy_code?.trim() || undefined,
+        admin_manager: histFilters.admin_manager,
         recruiter_id: histFilters.recruiter_id,
         date_from: histFilters.dateRange?.[0]?.format('YYYY-MM-DD'),
         date_to: histFilters.dateRange?.[1]?.format('YYYY-MM-DD'),
@@ -331,6 +371,29 @@ const EventsPage = () => {
     },
     [histFilters, histPage, histPageSize]
   );
+
+  const hasCandFilter =
+    Boolean(candFilters.search) ||
+    candFilters.stage.length > 0 ||
+    candFilters.is_offer !== undefined ||
+    candFilters.project_id !== undefined ||
+    candFilters.vacancy_id !== undefined ||
+    Boolean(candFilters.vacancy_code?.trim()) ||
+    candFilters.admin_manager !== undefined ||
+    candFilters.owner_recruiter_id !== undefined ||
+    candFilters.rejection_reason !== undefined ||
+    Boolean(candFilters.dateRange);
+
+  const hasHistFilter =
+    Boolean(histFilters.search) ||
+    histFilters.action_type.length > 0 ||
+    histFilters.status_name !== undefined ||
+    histFilters.project_id !== undefined ||
+    histFilters.vacancy_id !== undefined ||
+    Boolean(histFilters.vacancy_code?.trim()) ||
+    histFilters.admin_manager !== undefined ||
+    histFilters.recruiter_id !== undefined ||
+    Boolean(histFilters.dateRange);
 
   const fetchCandidates = useCallback(async () => {
     setCandLoading(true);
@@ -397,9 +460,13 @@ const EventsPage = () => {
     if (!isSuperAdmin || selectedHistKeys.length === 0) return;
     Modal.confirm({
       title: selectAllHist
-        ? `Удалить ВСЕ записи журнала (${histTotal})?`
+        ? (hasHistFilter
+            ? `Удалить все записи по текущему фильтру (${histTotal})?`
+            : `Удалить ВСЕ записи журнала (${histTotal})?`)
         : `Удалить выбранные записи журнала (${selectedHistKeys.length})?`,
-      content: 'Это действие удалит выбранные записи из журнала истории безвозвратно.',
+      content: selectAllHist && hasHistFilter
+        ? 'Будут безвозвратно удалены только записи журнала, попадающие под установленные фильтры.'
+        : 'Это действие удалит выбранные записи из журнала истории безвозвратно.',
       okText: 'Удалить',
       okType: 'danger',
       cancelText: 'Отмена',
@@ -407,7 +474,7 @@ const EventsPage = () => {
         setBulkDeleteHistLoading(true);
         try {
           const payload = selectAllHist
-            ? { delete_all: true }
+            ? { delete_all: true, ...buildHistParams(false) }
             : { ids: selectedHistKeys };
           const res = await api.post('/events/history/bulk-delete', payload);
           message.success(`Удалено записей: ${res.data?.deleted ?? selectedHistKeys.length}`);
@@ -512,6 +579,7 @@ const EventsPage = () => {
 
   const resetCandFilters = () => {
     setCandSearchInput('');
+    setCandVacCodeInput('');
     setCandPage(1);
     setCandFilters({
       search: '',
@@ -519,6 +587,8 @@ const EventsPage = () => {
       is_offer: undefined,
       project_id: undefined,
       vacancy_id: undefined,
+      vacancy_code: '',
+      admin_manager: undefined,
       owner_recruiter_id: undefined,
       rejection_reason: undefined,
       dateRange: null,
@@ -527,6 +597,7 @@ const EventsPage = () => {
 
   const resetHistFilters = () => {
     setHistSearchInput('');
+    setHistVacCodeInput('');
     setHistPage(1);
     setHistFilters({
       search: '',
@@ -534,29 +605,12 @@ const EventsPage = () => {
       status_name: undefined,
       project_id: undefined,
       vacancy_id: undefined,
+      vacancy_code: '',
+      admin_manager: undefined,
       recruiter_id: undefined,
       dateRange: null,
     });
   };
-
-  const hasCandFilter =
-    Boolean(candFilters.search) ||
-    candFilters.stage.length > 0 ||
-    candFilters.is_offer !== undefined ||
-    candFilters.project_id !== undefined ||
-    candFilters.vacancy_id !== undefined ||
-    candFilters.owner_recruiter_id !== undefined ||
-    candFilters.rejection_reason !== undefined ||
-    Boolean(candFilters.dateRange);
-
-  const hasHistFilter =
-    Boolean(histFilters.search) ||
-    histFilters.action_type.length > 0 ||
-    histFilters.status_name !== undefined ||
-    histFilters.project_id !== undefined ||
-    histFilters.vacancy_id !== undefined ||
-    histFilters.recruiter_id !== undefined ||
-    Boolean(histFilters.dateRange);
 
   const openVacancyHistory = (vacId, code, positionName) => {
     if (!vacId) return;
@@ -694,9 +748,15 @@ const EventsPage = () => {
             ) : null}
             {val}
           </div>
-          {candPrefs.showProjectSubline && (r.project_name || r.block_name) && (
+          {candPrefs.showProjectSubline && (r.project_name || r.block_name || r.admin_manager_name) && (
             <Text type="secondary" style={{ fontSize: 12 }}>
-              {[r.project_name, r.block_name].filter(Boolean).join(' · ')}
+              {[
+                r.project_name,
+                r.block_name,
+                r.admin_manager_name ? `Адм. рук.: ${r.admin_manager_name}` : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             </Text>
           )}
         </div>
@@ -842,9 +902,14 @@ const EventsPage = () => {
               ) : null}
               {val || '—'}
             </div>
-            {histPrefs.showProjectSubline && r.project_name && (
+            {histPrefs.showProjectSubline && (r.project_name || r.admin_manager_name) && (
               <Text type="secondary" style={{ fontSize: 12 }}>
-                {r.project_name}
+                {[
+                  r.project_name,
+                  r.admin_manager_name ? `Адм. рук.: ${r.admin_manager_name}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
               </Text>
             )}
           </div>
@@ -1027,7 +1092,9 @@ const EventsPage = () => {
               onClick={handleBulkDeleteHistory}
             >
               {selectAllHist
-                ? `Удалить ВСЕ (${histTotal})`
+                ? (hasHistFilter
+                    ? `Удалить по фильтру (${histTotal})`
+                    : `Удалить ВСЕ (${histTotal})`)
                 : `Удалить выбранные (${selectedHistKeys.length})`}
             </Button>
           )}
@@ -1161,6 +1228,13 @@ const EventsPage = () => {
                 }}
                 options={(options.projects || []).map((p) => ({ value: p.id, label: p.value }))}
               />
+              <Input
+                allowClear
+                placeholder="ID вакансии"
+                value={candVacCodeInput}
+                onChange={(e) => setCandVacCodeInput(e.target.value)}
+                style={{ width: isMobile ? '100%' : 130 }}
+              />
               <Select
                 allowClear
                 showSearch
@@ -1175,6 +1249,22 @@ const EventsPage = () => {
                 options={(options.vacancies || []).map((v) => ({
                   value: v.id,
                   label: `${v.vacancy_id ? `[${v.vacancy_id}] ` : ''}${v.position_name}`,
+                }))}
+              />
+              <Select
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder="Адм. руководитель"
+                style={{ width: isMobile ? '100%' : 195 }}
+                value={candFilters.admin_manager}
+                onChange={(val) => {
+                  setCandPage(1);
+                  setCandFilters((prev) => ({ ...prev, admin_manager: val }));
+                }}
+                options={(options.admin_managers || []).map((m) => ({
+                  value: m,
+                  label: m,
                 }))}
               />
               <Select
@@ -1306,6 +1396,13 @@ const EventsPage = () => {
               }}
               options={(options.projects || []).map((p) => ({ value: p.id, label: p.value }))}
             />
+            <Input
+              allowClear
+              placeholder="ID вакансии"
+              value={histVacCodeInput}
+              onChange={(e) => setHistVacCodeInput(e.target.value)}
+              style={{ width: isMobile ? '100%' : 130 }}
+            />
             <Select
               allowClear
               showSearch
@@ -1320,6 +1417,22 @@ const EventsPage = () => {
               options={(options.vacancies || []).map((v) => ({
                 value: v.id,
                 label: `${v.vacancy_id ? `[${v.vacancy_id}] ` : ''}${v.position_name}`,
+              }))}
+            />
+            <Select
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder="Адм. руководитель"
+              style={{ width: isMobile ? '100%' : 195 }}
+              value={histFilters.admin_manager}
+              onChange={(val) => {
+                setHistPage(1);
+                setHistFilters((prev) => ({ ...prev, admin_manager: val }));
+              }}
+              options={(options.admin_managers || []).map((m) => ({
+                value: m,
+                label: m,
               }))}
             />
             <Select
@@ -1371,8 +1484,12 @@ const EventsPage = () => {
                         if (selected && histTotal > histRows.length) {
                           Modal.confirm({
                             title: 'Выбор записей журнала',
-                            content: `Выбраны все записи на странице (${histRows.length}). Выбрать вообще все записи в журнале (${histTotal}) для удаления?`,
-                            okText: `Выбрать все (${histTotal})`,
+                            content: hasHistFilter
+                              ? `Выбраны все записи на странице (${histRows.length}). Выбрать все записи по текущему фильтру (${histTotal}) для удаления?`
+                              : `Выбраны все записи на странице (${histRows.length}). Выбрать вообще все записи в журнале (${histTotal}) для удаления?`,
+                            okText: hasHistFilter
+                              ? `Выбрать по фильтру (${histTotal})`
+                              : `Выбрать все (${histTotal})`,
                             cancelText: `Только на странице (${histRows.length})`,
                             onOk: () => setSelectAllHist(true),
                             onCancel: () => setSelectAllHist(false),
