@@ -191,6 +191,7 @@ class DelegationService:
                 start_date=start_date,
                 end_date=end_date,
                 user=current_user,
+                vacancy=vacancy,
             )
             await self.db.commit()
         except Exception:
@@ -240,6 +241,7 @@ class DelegationService:
                 vacancy_name=_vac.position_name if _vac else f"Вакансия #{delegation.vacancy_id}",
                 delegated_to_name=to_name,
                 user=current_user,
+                vacancy=_vac,
             )
         except Exception:
             import logging, traceback

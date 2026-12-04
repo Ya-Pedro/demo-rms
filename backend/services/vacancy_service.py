@@ -311,9 +311,12 @@ class VacancyService:
         if current_user is not None:
             try:
                 from services.vacancy_history_service import VacancyHistoryService
+                from services.candidate_event_service import CandidateEventService
                 _h = VacancyHistoryService(self.db)
+                _ces = CandidateEventService(self.db)
                 for created_v in created_list:
                     await _h.record_create(created_v, current_user)
+                    await _ces.sync_from_vacancy_save(created_v.id, {}, current_user, is_create=True)
                 await self.repo.commit()
             except Exception:
                 import logging, traceback
@@ -453,8 +456,12 @@ class VacancyService:
         if _hist_before is not None:
             try:
                 from services.vacancy_history_service import VacancyHistoryService
+                from services.candidate_event_service import CandidateEventService
                 _hist_svc2 = VacancyHistoryService(self.db)
                 await _hist_svc2.record_update(_hist_before, vacancy, current_user)
+                await CandidateEventService(self.db).sync_from_vacancy_save(
+                    vacancy.id, _hist_before, current_user, is_create=False
+                )
                 await self.repo.commit()
             except Exception:
                 import logging, traceback

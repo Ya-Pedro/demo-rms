@@ -181,7 +181,40 @@ class VacancyHistoryService:
     def _add(self, entry: VacancyHistory) -> None:
         self.db.add(entry)
 
-                                                                                
+    async def _snapshot_kwargs(
+        self,
+        vacancy_id: Optional[int],
+        vacancy: Optional[Vacancy] = None,
+        extra: Optional[dict] = None,
+    ) -> dict:
+        from sqlalchemy import inspect as _sa_inspect
+        from services.candidate_event_service import (
+            CandidateEventService,
+            extract_history_snapshot_columns,
+        )
+
+        target_vac = vacancy
+        need_load = False
+        if target_vac is None and vacancy_id is not None:
+            need_load = True
+        elif target_vac is not None and getattr(target_vac, "id", None) is not None:
+            try:
+                unloaded = _sa_inspect(target_vac).unloaded
+                if any(
+                    rel in unloaded
+                    for rel in ("status", "project", "block", "admin_manager", "source", "recruiter", "co_recruiter")
+                ):
+                    need_load = True
+            except Exception:
+                pass
+
+        if need_load and (vacancy_id or getattr(target_vac, "id", None)):
+            vid = vacancy_id or target_vac.id
+            loaded = await CandidateEventService(self.db).load_vacancy_full(vid)
+            if loaded is not None:
+                target_vac = loaded
+
+        return extract_history_snapshot_columns(target_vac, extra=extra)
 
     async def record_create(self, vacancy: Vacancy, user: User) -> None:
         changes = {}
@@ -195,17 +228,17 @@ class VacancyHistoryService:
                 if val and val != "—":
                     changes[label] = {"old": "—", "new": val}
 
+        snap_kwargs = await self._snapshot_kwargs(vacancy.id, vacancy=vacancy)
         self._add(VacancyHistory(
             vacancy_id=vacancy.id,
             user_id=user.id,
             action_type="CREATE",
             changes=json.dumps(changes, ensure_ascii=False),
             vacancy_snapshot=vacancy.position_name,
+            **snap_kwargs,
         ))
         logger.debug("history CREATE vacancy_id=%s user=%s fields=%d",
                      vacancy.id, user.id, len(changes))
-
-                                                                                
 
     async def record_update(
         self,
@@ -225,27 +258,27 @@ class VacancyHistoryService:
             logger.debug("history UPDATE: no diff, skipping")
             return
 
+        snap_kwargs = await self._snapshot_kwargs(vacancy_after.id, vacancy=vacancy_after)
         self._add(VacancyHistory(
             vacancy_id=vacancy_after.id,
             user_id=user.id,
             action_type="UPDATE",
             changes=json.dumps(diff, ensure_ascii=False),
             vacancy_snapshot=vacancy_after.position_name,
+            **snap_kwargs,
         ))
-
-                                                                                
 
     async def record_delete(self, vacancy: Vacancy, user: User) -> None:
         changes = {"Вакансия": {"old": vacancy.position_name, "new": "—"}}
+        snap_kwargs = await self._snapshot_kwargs(vacancy.id, vacancy=vacancy)
         self._add(VacancyHistory(
             vacancy_id=None,
             user_id=user.id,
             action_type="DELETE",
             changes=json.dumps(changes, ensure_ascii=False),
             vacancy_snapshot=f"{vacancy.position_name} (ID: {vacancy.vacancy_id or vacancy.id})",
+            **snap_kwargs,
         ))
-
-                                                                                
 
     async def record_delegation_created(
         self,
@@ -255,6 +288,7 @@ class VacancyHistoryService:
         start_date: date,
         end_date: date,
         user: User,
+        vacancy: Optional[Vacancy] = None,
     ) -> None:
         changes = {
             "Временный рекрутер": {"old": "—", "new": delegated_to_name},
@@ -263,12 +297,14 @@ class VacancyHistoryService:
                 "new": f"{start_date.strftime('%d.%m.%Y')} – {end_date.strftime('%d.%m.%Y')}",
             },
         }
+        snap_kwargs = await self._snapshot_kwargs(vacancy_id, vacancy=vacancy)
         self._add(VacancyHistory(
             vacancy_id=vacancy_id,
             user_id=user.id,
             action_type="DELEGATE",
             changes=json.dumps(changes, ensure_ascii=False),
             vacancy_snapshot=vacancy_name,
+            **snap_kwargs,
         ))
 
     async def record_delegation_revoked(
@@ -278,20 +314,21 @@ class VacancyHistoryService:
         delegated_to_name: str,
         user: User,
         reason: str = "Отозвано",
+        vacancy: Optional[Vacancy] = None,
     ) -> None:
         changes = {
             "Временный рекрутер": {"old": delegated_to_name, "new": "—"},
             "Причина":            {"old": "—", "new": reason},
         }
+        snap_kwargs = await self._snapshot_kwargs(vacancy_id, vacancy=vacancy)
         self._add(VacancyHistory(
             vacancy_id=vacancy_id,
             user_id=user.id,
             action_type="UNDELEGATE",
             changes=json.dumps(changes, ensure_ascii=False),
             vacancy_snapshot=vacancy_name,
+            **snap_kwargs,
         ))
-
-                                                                                
 
     async def record_report_created(
         self,
@@ -305,6 +342,7 @@ class VacancyHistoryService:
         comment: Optional[str] = None,
         old_offer_rejection_reason: Optional[str] = None,
         old_comment: Optional[str] = None,
+        vacancy: Optional[Vacancy] = None,
     ) -> None:
         changes: dict = {}
         for field, label in REPORT_FIELD_LABELS.items():
@@ -319,18 +357,34 @@ class VacancyHistoryService:
         if not changes:
             changes["Неделя"] = {"old": "—", "new": f"Неделя {week_number}, {year}"}
 
+        report_snap = await self._snapshot_kwargs(
+            vacancy_id,
+            vacancy=vacancy,
+            extra={"week_number": week_number, "year": year},
+        )
         self._add(VacancyHistory(
             vacancy_id=vacancy_id,
             user_id=user.id,
             action_type="REPORT",
             changes=json.dumps(changes, ensure_ascii=False),
             vacancy_snapshot=vacancy_name,
+            **report_snap,
         ))
         logger.debug("history REPORT vacancy_id=%s week=%s/%s", vacancy_id, week_number, year)
 
         # Track offer rejection reason separately if provided
         if offer_rejection_reason and str(offer_rejection_reason).strip():
             norm_old_reason = (old_offer_rejection_reason or "").strip() or "—"
+            rej_snap = await self._snapshot_kwargs(
+                vacancy_id,
+                vacancy=vacancy,
+                extra={
+                    "week_number": week_number,
+                    "year": year,
+                    "stage": "Отказ от оффера",
+                    "offer_rejection_reason": str(offer_rejection_reason).strip(),
+                },
+            )
             self._add(VacancyHistory(
                 vacancy_id=vacancy_id,
                 user_id=user.id,
@@ -340,6 +394,7 @@ class VacancyHistoryService:
                     "Неделя": {"old": "—", "new": f"Неделя {week_number}, {year}"},
                 }, ensure_ascii=False),
                 vacancy_snapshot=vacancy_name,
+                **rej_snap,
             ))
 
     async def record_report_updated(
@@ -355,6 +410,7 @@ class VacancyHistoryService:
         new_offer_rejection_reason: Optional[str] = None,
         old_comment: Optional[str] = None,
         new_comment: Optional[str] = None,
+        vacancy: Optional[Vacancy] = None,
     ) -> None:
         changes: dict = {}
         for field, label in REPORT_FIELD_LABELS.items():
@@ -372,18 +428,34 @@ class VacancyHistoryService:
             }
 
         if changes:
+            report_snap = await self._snapshot_kwargs(
+                vacancy_id,
+                vacancy=vacancy,
+                extra={"week_number": week_number, "year": year},
+            )
             self._add(VacancyHistory(
                 vacancy_id=vacancy_id,
                 user_id=user.id,
                 action_type="REPORT",
                 changes=json.dumps(changes, ensure_ascii=False),
                 vacancy_snapshot=vacancy_name,
+                **report_snap,
             ))
 
         # Track offer rejection reason separately if changed
         norm_old_reason = (old_offer_rejection_reason or "").strip()
         norm_new_reason = (new_offer_rejection_reason or "").strip()
         if new_offer_rejection_reason is not None and norm_new_reason != norm_old_reason:
+            rej_snap = await self._snapshot_kwargs(
+                vacancy_id,
+                vacancy=vacancy,
+                extra={
+                    "week_number": week_number,
+                    "year": year,
+                    "stage": "Отказ от оффера" if norm_new_reason else None,
+                    "offer_rejection_reason": norm_new_reason or None,
+                },
+            )
             self._add(VacancyHistory(
                 vacancy_id=vacancy_id,
                 user_id=user.id,
@@ -396,7 +468,67 @@ class VacancyHistoryService:
                     "Неделя": {"old": "—", "new": f"Неделя {week_number}, {year}"},
                 }, ensure_ascii=False),
                 vacancy_snapshot=vacancy_name,
+                **rej_snap,
             ))
+
+    async def record_candidate_event(
+        self,
+        vacancy: Optional[Vacancy],
+        event,
+        user: User,
+        *,
+        is_update: bool = False,
+        old_stage: Optional[str] = None,
+        old_reason: Optional[str] = None,
+        old_candidate_name: Optional[str] = None,
+    ) -> None:
+        changes: dict = {
+            "Кандидат": {
+                "old": old_candidate_name if is_update and old_candidate_name and old_candidate_name != event.candidate_name else "—",
+                "new": event.candidate_name,
+            },
+            "Этап": {
+                "old": old_stage if is_update and old_stage else "—",
+                "new": event.stage,
+            },
+            "Неделя": {
+                "old": "—",
+                "new": f"Неделя {event.week_number}, {event.year}",
+            },
+        }
+        if event.owner_recruiter_name:
+            changes["Ответственный рекрутер"] = {"old": "—", "new": event.owner_recruiter_name}
+        if event.offer_rejection_reason or (is_update and old_reason):
+            changes["Причина отказа от оффера"] = {
+                "old": old_reason or "—",
+                "new": event.offer_rejection_reason or "—",
+            }
+        if event.comment:
+            changes["Комментарий"] = {"old": "—", "new": event.comment}
+
+        snap_kwargs = await self._snapshot_kwargs(
+            event.vacancy_id,
+            vacancy=vacancy,
+            extra={
+                "candidate_name": event.candidate_name,
+                "owner_recruiter_id": event.owner_recruiter_id,
+                "recruiter_name": event.owner_recruiter_name,
+                "stage": event.stage,
+                "is_offer": event.is_offer,
+                "offer_rejection_reason": event.offer_rejection_reason,
+                "week_number": event.week_number,
+                "year": event.year,
+                "event_id": event.id,
+            },
+        )
+        self._add(VacancyHistory(
+            vacancy_id=event.vacancy_id,
+            user_id=user.id,
+            action_type="CANDIDATE_EVENT",
+            changes=json.dumps(changes, ensure_ascii=False),
+            vacancy_snapshot=event.position_name,
+            **snap_kwargs,
+        ))
 
                                                                                 
 

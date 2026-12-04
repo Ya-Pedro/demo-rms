@@ -1,0 +1,570 @@
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from io import BytesIO
+from typing import Any, List, Optional
+from urllib.parse import quote
+
+import xlsxwriter
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
+from fastapi_cache import FastAPICache
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from auth import get_current_user
+from database import get_db
+from models import Dictionary, DictionaryType, User, UserRole, Vacancy, VacancyCandidateEvent
+from schemas import (
+    CANDIDATE_FINAL_STAGES,
+    CandidateEventCreate,
+    CandidateEventResponse,
+    CandidateEventUpdate,
+)
+from services.candidate_event_service import (
+    CandidateEventService,
+    HistoryBackfillService,
+)
+from services.vacancy_snapshot_service import DEFAULT_OFFER_REJECTION_REASONS, to_local_date
+
+router = APIRouter(prefix="/events", tags=["События и история"])
+
+ACTION_LABELS_RU = {
+    "CREATE": "Создание",
+    "UPDATE": "Изменение",
+    "DELETE": "Удаление",
+    "DELEGATE": "Делегирование",
+    "UNDELEGATE": "Отзыв делегирования",
+    "REPORT": "Еженедельный отчёт",
+    "OFFER_REJECTION": "Отказ от оффера",
+    "CANDIDATE_EVENT": "Кандидат / оффер",
+}
+
+
+async def _clear_dashboards_cache() -> None:
+    try:
+        await FastAPICache.clear(namespace="dashboards")
+    except Exception:
+        pass
+
+
+def _parse_optional_date(val: Optional[str]) -> Optional[date]:
+    if not val:
+        return None
+    s = val.strip()
+    if not s:
+        return None
+    try:
+        return date.fromisoformat(s)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Неверный формат даты: {s} (ожидается YYYY-MM-DD)",
+        )
+
+
+def _excel_streaming_response(buf: BytesIO, filename: str) -> StreamingResponse:
+    buf.seek(0)
+    encoded = quote(filename)
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded}",
+            "Cache-Control": "no-cache",
+        },
+    )
+
+
+def _build_excel_workbook(
+    sheet_name: str,
+    columns: list[tuple[str, int]],
+    rows: list[list[Any]],
+) -> BytesIO:
+    buf = BytesIO()
+    wb = xlsxwriter.Workbook(buf, {"in_memory": True})
+    ws = wb.add_worksheet(sheet_name[:31])
+
+    hdr_fmt = wb.add_format({
+        "bold": True,
+        "font_name": "Calibri",
+        "font_size": 11,
+        "font_color": "#FFFFFF",
+        "bg_color": "#4F46E5",
+        "border": 1,
+        "border_color": "#C7D2FE",
+        "align": "left",
+        "valign": "vcenter",
+        "text_wrap": True,
+    })
+    cell_even = wb.add_format({
+        "font_name": "Calibri",
+        "font_size": 10,
+        "bg_color": "#FFFFFF",
+        "border": 1,
+        "border_color": "#E2E8F0",
+        "valign": "top",
+        "text_wrap": True,
+    })
+    cell_odd = wb.add_format({
+        "font_name": "Calibri",
+        "font_size": 10,
+        "bg_color": "#F8FAFC",
+        "border": 1,
+        "border_color": "#E2E8F0",
+        "valign": "top",
+        "text_wrap": True,
+    })
+
+    ws.set_row(0, 28)
+    for col_idx, (title, width) in enumerate(columns):
+        ws.write(0, col_idx, title, hdr_fmt)
+        ws.set_column(col_idx, col_idx, width)
+
+    for row_idx, row_vals in enumerate(rows, start=1):
+        fmt = cell_odd if row_idx % 2 == 0 else cell_even
+        for col_idx, val in enumerate(row_vals):
+            ws.write(row_idx, col_idx, "" if val is None else val, fmt)
+
+    if rows:
+        ws.autofilter(0, 0, len(rows), len(columns) - 1)
+    ws.freeze_panes(1, 0)
+    wb.close()
+    return buf
+
+
+@router.get("/options")
+async def get_event_options(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    svc = CandidateEventService(db)
+    accessible_ids = await svc.get_accessible_vacancy_ids(current_user)
+
+    vac_q = (
+        select(Vacancy)
+        .options(
+            selectinload(Vacancy.project),
+            selectinload(Vacancy.status),
+            selectinload(Vacancy.recruiter),
+            selectinload(Vacancy.co_recruiter),
+            selectinload(Vacancy.source),
+        )
+        .order_by(Vacancy.id.desc())
+    )
+    if accessible_ids is not None:
+        if accessible_ids:
+            vac_q = vac_q.where(Vacancy.id.in_(list(accessible_ids)))
+        else:
+            vac_q = vac_q.where(Vacancy.id == -1)
+
+    vac_rows = list((await db.execute(vac_q)).scalars().all())
+    vacancies_out = [
+        {
+            "id": v.id,
+            "vacancy_id": v.vacancy_id,
+            "position_name": v.position_name,
+            "project_id": v.project_id,
+            "project_name": v.project.value if v.project else None,
+            "status_name": v.status.value if v.status else None,
+            "recruiter_id": v.recruiter_id,
+            "recruiter_name": v.recruiter.full_name if v.recruiter else None,
+            "co_recruiter_id": v.co_recruiter_id,
+            "co_recruiter_name": v.co_recruiter.full_name if v.co_recruiter else None,
+            "candidate_name": v.candidate_name,
+            "candidate_company": v.candidate_company,
+            "source_id": v.source_id,
+            "salary_gross": v.salary_gross,
+        }
+        for v in vac_rows
+    ]
+
+    dict_rows = (
+        await db.execute(
+            select(Dictionary).order_by(Dictionary.sort_order.asc(), Dictionary.value.asc())
+        )
+    ).scalars().all()
+
+    all_projects = [{"id": d.id, "value": d.value} for d in dict_rows if d.type == DictionaryType.PROJECT]
+    sources = [{"id": d.id, "value": d.value} for d in dict_rows if d.type == DictionaryType.SOURCE]
+    statuses = [d.value for d in dict_rows if d.type == DictionaryType.VACANCY_STATUS]
+    dict_reasons = [d.value for d in dict_rows if d.type == DictionaryType.OFFER_REJECTION_REASON]
+    reasons_merged = list(dict.fromkeys([*dict_reasons, *DEFAULT_OFFER_REJECTION_REASONS]))
+
+    if svc.is_admin(current_user):
+        projects = all_projects
+        user_rows = (
+            await db.execute(select(User).order_by(User.full_name.asc()))
+        ).scalars().all()
+        recruiters = [
+            {
+                "id": u.id,
+                "full_name": u.full_name,
+                "role": u.role.value if hasattr(u.role, "value") else str(u.role),
+            }
+            for u in user_rows
+        ]
+    else:
+        acc_proj_ids = {v["project_id"] for v in vacancies_out if v["project_id"] is not None}
+        ev_proj_ids = set(
+            (
+                await db.execute(
+                    select(VacancyCandidateEvent.project_id).where(
+                        or_(
+                            VacancyCandidateEvent.owner_recruiter_id == current_user.id,
+                            VacancyCandidateEvent.co_recruiter_id == current_user.id,
+                            VacancyCandidateEvent.created_by_id == current_user.id,
+                        ),
+                        VacancyCandidateEvent.project_id.isnot(None),
+                    )
+                )
+            ).scalars().all()
+        )
+        allowed_proj = acc_proj_ids | ev_proj_ids
+        projects = [p for p in all_projects if p["id"] in allowed_proj]
+
+        rec_ids = {current_user.id}
+        for v in vacancies_out:
+            if v["recruiter_id"]:
+                rec_ids.add(v["recruiter_id"])
+            if v["co_recruiter_id"]:
+                rec_ids.add(v["co_recruiter_id"])
+        rec_rows = (
+            await db.execute(
+                select(User).where(User.id.in_(list(rec_ids))).order_by(User.full_name.asc())
+            )
+        ).scalars().all()
+        recruiters = [
+            {
+                "id": u.id,
+                "full_name": u.full_name,
+                "role": u.role.value if hasattr(u.role, "value") else str(u.role),
+            }
+            for u in rec_rows
+        ]
+
+    return {
+        "stages": CANDIDATE_FINAL_STAGES,
+        "action_types": [{"value": k, "label": v} for k, v in ACTION_LABELS_RU.items()],
+        "vacancies": vacancies_out,
+        "recruiters": recruiters,
+        "projects": projects,
+        "sources": sources,
+        "statuses": statuses,
+        "rejection_reasons": reasons_merged,
+    }
+
+
+@router.get("/candidates")
+async def list_candidate_events(
+    search: Optional[str] = Query(None),
+    stage: Optional[List[str]] = Query(None),
+    is_offer: Optional[bool] = Query(None),
+    project_id: Optional[int] = Query(None),
+    vacancy_id: Optional[int] = Query(None),
+    owner_recruiter_id: Optional[int] = Query(None),
+    rejection_reason: Optional[str] = Query(None),
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
+    week_number: Optional[int] = Query(None, ge=1, le=53),
+    year: Optional[int] = Query(None, ge=2020, le=2100),
+    only_with_rejection: bool = Query(False),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    svc = CandidateEventService(db)
+    result = await svc.list_events(
+        current_user,
+        search=search,
+        stages=stage,
+        is_offer=is_offer,
+        project_id=project_id,
+        vacancy_id=vacancy_id,
+        owner_recruiter_id=owner_recruiter_id,
+        rejection_reason=rejection_reason,
+        date_from=_parse_optional_date(date_from),
+        date_to=_parse_optional_date(date_to),
+        week_number=week_number,
+        year=year,
+        only_with_rejection=only_with_rejection,
+        skip=skip,
+        limit=limit,
+    )
+    return {
+        "items": [CandidateEventResponse.model_validate(item).model_dump(mode="json") for item in result["items"]],
+        "total": result["total"],
+        "summary": result["summary"],
+    }
+
+
+@router.post("/candidates", response_model=CandidateEventResponse, status_code=status.HTTP_201_CREATED)
+async def create_candidate_event(
+    payload: CandidateEventCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    svc = CandidateEventService(db)
+    ev = await svc.create_event(payload, current_user)
+    await _clear_dashboards_cache()
+    return ev
+
+
+@router.patch("/candidates/{event_id}", response_model=CandidateEventResponse)
+async def update_candidate_event(
+    event_id: int,
+    payload: CandidateEventUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    svc = CandidateEventService(db)
+    ev = await svc.update_event(event_id, payload, current_user)
+    await _clear_dashboards_cache()
+    return ev
+
+
+@router.delete("/candidates/{event_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_candidate_event(
+    event_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    svc = CandidateEventService(db)
+    await svc.delete_event(event_id, current_user)
+    await _clear_dashboards_cache()
+
+
+@router.get("/candidates/export")
+async def export_candidate_events(
+    search: Optional[str] = Query(None),
+    stage: Optional[List[str]] = Query(None),
+    is_offer: Optional[bool] = Query(None),
+    project_id: Optional[int] = Query(None),
+    vacancy_id: Optional[int] = Query(None),
+    owner_recruiter_id: Optional[int] = Query(None),
+    rejection_reason: Optional[str] = Query(None),
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
+    week_number: Optional[int] = Query(None, ge=1, le=53),
+    year: Optional[int] = Query(None, ge=2020, le=2100),
+    only_with_rejection: bool = Query(False),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    svc = CandidateEventService(db)
+    result = await svc.list_events(
+        current_user,
+        search=search,
+        stages=stage,
+        is_offer=is_offer,
+        project_id=project_id,
+        vacancy_id=vacancy_id,
+        owner_recruiter_id=owner_recruiter_id,
+        rejection_reason=rejection_reason,
+        date_from=_parse_optional_date(date_from),
+        date_to=_parse_optional_date(date_to),
+        week_number=week_number,
+        year=year,
+        only_with_rejection=only_with_rejection,
+        skip=0,
+        limit=0,
+    )
+
+    columns = [
+        ("Дата", 13),
+        ("Неделя", 12),
+        ("ID вакансии", 14),
+        ("Вакансия", 30),
+        ("Проект", 24),
+        ("Блок", 20),
+        ("Заказчик", 24),
+        ("ФИО кандидата", 26),
+        ("Компания кандидата", 22),
+        ("Источник", 18),
+        ("ЗП (Gross)", 14),
+        ("Этап", 24),
+        ("Оффер", 10),
+        ("Причина отказа", 30),
+        ("Ответственный рекрутер", 24),
+        ("Доп. рекрутер", 22),
+        ("Комментарий", 32),
+        ("Источник записи", 20),
+        ("Автор записи", 22),
+    ]
+
+    rows: list[list[Any]] = []
+    for ev in result["items"]:
+        rows.append([
+            ev.event_date.strftime("%d.%m.%Y") if ev.event_date else "",
+            f"Нед. {ev.week_number}, {ev.year}",
+            ev.vacancy_code or f"#{ev.vacancy_id or ''}",
+            ev.position_name,
+            ev.project_name or "",
+            ev.block_name or "",
+            ev.admin_manager_name or "",
+            ev.candidate_name,
+            ev.candidate_company or "",
+            ev.source_name or "",
+            ev.salary_gross if ev.salary_gross is not None else "",
+            ev.stage,
+            "Да" if ev.is_offer else "Нет",
+            ev.offer_rejection_reason or "",
+            ev.owner_recruiter_name or "",
+            ev.co_recruiter_name or "",
+            ev.comment or "",
+            "Из истории" if ev.is_migrated else "Текущий учёт",
+            ev.created_by_name or "",
+        ])
+
+    buf = _build_excel_workbook("Финалисты и офферы", columns, rows)
+    stamp = datetime.now().strftime("%Y-%m-%d")
+    return _excel_streaming_response(buf, f"rms_candidates_offers_{stamp}.xlsx")
+
+
+@router.get("/history")
+async def search_global_history(
+    search: Optional[str] = Query(None),
+    action_type: Optional[List[str]] = Query(None),
+    status_name: Optional[str] = Query(None),
+    project_id: Optional[int] = Query(None),
+    vacancy_id: Optional[int] = Query(None),
+    user_id: Optional[int] = Query(None),
+    recruiter_id: Optional[int] = Query(None),
+    candidate_name: Optional[str] = Query(None),
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
+    week_number: Optional[int] = Query(None, ge=1, le=53),
+    year: Optional[int] = Query(None, ge=2020, le=2100),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    svc = CandidateEventService(db)
+    res = await svc.search_global_history(
+        current_user,
+        search=search,
+        action_types=action_type,
+        status_name=status_name,
+        project_id=project_id,
+        vacancy_id=vacancy_id,
+        user_id=user_id,
+        recruiter_id=recruiter_id,
+        candidate_name=candidate_name,
+        date_from=_parse_optional_date(date_from),
+        date_to=_parse_optional_date(date_to),
+        week_number=week_number,
+        year=year,
+        skip=skip,
+        limit=limit,
+    )
+    items_out = []
+    for item in res["items"]:
+        created = item["created_at"]
+        items_out.append({
+            **item,
+            "created_at": created.isoformat() if isinstance(created, datetime) else created,
+        })
+    return {"items": items_out, "total": res["total"]}
+
+
+@router.get("/history/export")
+async def export_global_history(
+    search: Optional[str] = Query(None),
+    action_type: Optional[List[str]] = Query(None),
+    status_name: Optional[str] = Query(None),
+    project_id: Optional[int] = Query(None),
+    vacancy_id: Optional[int] = Query(None),
+    user_id: Optional[int] = Query(None),
+    recruiter_id: Optional[int] = Query(None),
+    candidate_name: Optional[str] = Query(None),
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
+    week_number: Optional[int] = Query(None, ge=1, le=53),
+    year: Optional[int] = Query(None, ge=2020, le=2100),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    svc = CandidateEventService(db)
+    res = await svc.search_global_history(
+        current_user,
+        search=search,
+        action_types=action_type,
+        status_name=status_name,
+        project_id=project_id,
+        vacancy_id=vacancy_id,
+        user_id=user_id,
+        recruiter_id=recruiter_id,
+        candidate_name=candidate_name,
+        date_from=_parse_optional_date(date_from),
+        date_to=_parse_optional_date(date_to),
+        week_number=week_number,
+        year=year,
+        skip=0,
+        limit=0,
+    )
+
+    columns = [
+        ("Дата и время", 18),
+        ("Тип события", 22),
+        ("ID вакансии", 14),
+        ("Вакансия", 30),
+        ("Проект", 24),
+        ("Статус (на момент события)", 24),
+        ("Кандидат (на момент события)", 26),
+        ("Рекрутер (на момент события)", 24),
+        ("Кто изменил", 22),
+        ("Изменения", 46),
+    ]
+
+    rows: list[list[Any]] = []
+    for item in res["items"]:
+        dt_val = item.get("created_at")
+        dt_str = ""
+        if isinstance(dt_val, datetime):
+            loc_d = to_local_date(dt_val)
+            dt_str = dt_val.strftime("%d.%m.%Y %H:%M") if dt_val.tzinfo is None else (
+                dt_val.astimezone(timezone.utc).strftime("%d.%m.%Y %H:%M") if loc_d is None else dt_val.strftime("%d.%m.%Y %H:%M")
+            )
+        changes_parsed = item.get("changes_parsed") or {}
+        changes_lines = [
+            f"{k}: {v.get('old', '—')} -> {v.get('new', '—')}" if isinstance(v, dict) else f"{k}: {v}"
+            for k, v in changes_parsed.items()
+        ]
+        user_obj = item.get("user")
+        rows.append([
+            dt_str,
+            ACTION_LABELS_RU.get(item.get("action_type"), item.get("action_type")),
+            item.get("vacancy_code") or (f"#{item['vacancy_id']}" if item.get("vacancy_id") else ""),
+            item.get("vacancy_snapshot") or "",
+            item.get("project_name") or "",
+            item.get("status_name_snapshot") or "",
+            item.get("candidate_name_snapshot") or "",
+            item.get("recruiter_name_snapshot") or "",
+            user_obj.get("full_name") if isinstance(user_obj, dict) else "",
+            "\n".join(changes_lines),
+        ])
+
+    buf = _build_excel_workbook("Журнал событий", columns, rows)
+    stamp = datetime.now().strftime("%Y-%m-%d")
+    return _excel_streaming_response(buf, f"rms_history_log_{stamp}.xlsx")
+
+
+@router.post("/backfill")
+async def backfill_history_and_candidates(
+    dry_run: bool = Query(True),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role not in (UserRole.ADMIN, UserRole.SUPERADMIN):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Только администратор может запускать восстановление истории",
+        )
+    svc = HistoryBackfillService(db)
+    res = await svc.run_backfill(dry_run=dry_run)
+    if not dry_run:
+        await _clear_dashboards_cache()
+    return res

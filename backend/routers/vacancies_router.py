@@ -1325,7 +1325,15 @@ async def get_vacancy_history(
 ):
     from datetime import date as _date
     from services.vacancy_history_service import VacancyHistoryService, ROLE_LABELS
+    from services.candidate_event_service import parse_context_snapshot
     import json as _json
+
+    vac_res = await db.execute(select(Vacancy).where(Vacancy.id == vacancy_id))
+    vacancy_obj = vac_res.scalar_one_or_none()
+    if vacancy_obj is not None:
+        await VacancyService(db).check_recruiter_access(vacancy_obj, current_user)
+    elif current_user.role == UserRole.RECRUITER:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Вакансия не найдена")
 
     sd = _date.fromisoformat(start_date) if start_date else None
     ed = _date.fromisoformat(end_date)   if end_date   else None
@@ -1347,12 +1355,17 @@ async def get_vacancy_history(
 
     return [
         {
-            "id":               r.id,
-            "action_type":      r.action_type,
-            "changes":          _json.loads(r.changes) if r.changes else {},
-            "vacancy_snapshot": r.vacancy_snapshot,
-            "created_at":       r.created_at.isoformat() if r.created_at else None,
-            "user":             _user_info(r.user),
+            "id":                      r.id,
+            "action_type":             r.action_type,
+            "changes":                 _json.loads(r.changes) if r.changes else {},
+            "vacancy_snapshot":        r.vacancy_snapshot,
+            "context_snapshot":        parse_context_snapshot(r.context_snapshot),
+            "candidate_name_snapshot": r.candidate_name_snapshot,
+            "recruiter_id_snapshot":   r.recruiter_id_snapshot,
+            "status_name_snapshot":    r.status_name_snapshot,
+            "project_id_snapshot":     r.project_id_snapshot,
+            "created_at":              r.created_at.isoformat() if r.created_at else None,
+            "user":                    _user_info(r.user),
         }
         for r in records
     ]

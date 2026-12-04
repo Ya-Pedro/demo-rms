@@ -150,6 +150,7 @@ async def create_report(
 
     try:
         from services.vacancy_history_service import VacancyHistoryService
+        from services.candidate_event_service import CandidateEventService
         _hist = VacancyHistoryService(db)
         await _hist.record_report_created(
             vacancy_id=vacancy.id,
@@ -169,6 +170,18 @@ async def create_report(
             comment=getattr(report_data, 'comment', None),
             old_offer_rejection_reason=prev_offer_rejection_reason,
             old_comment=prev_comment,
+            vacancy=vacancy,
+        )
+        await CandidateEventService(db).sync_from_report_save(
+            vacancy_id=vacancy.id,
+            week_number=report_data.week_number,
+            year=report_data.year,
+            offer_rejection_reason=getattr(report_data, 'offer_rejection_reason', None),
+            old_offer_rejection_reason=prev_offer_rejection_reason,
+            offer_made_delta=report_data.offer_made or 0,
+            offer_accepted_delta=getattr(report_data, 'offer_accepted', 0) or 0,
+            comment=getattr(report_data, 'comment', None),
+            current_user=current_user,
         )
         await db.commit()
         await FastAPICache.clear(namespace="dashboards")
@@ -1401,6 +1414,7 @@ async def update_report(
 
     try:
         from services.vacancy_history_service import VacancyHistoryService
+        from services.candidate_event_service import CandidateEventService
         _hist2 = VacancyHistoryService(db)
         _new_metrics = {
             "resumes_sent":         report.resumes_sent,
@@ -1422,6 +1436,18 @@ async def update_report(
             new_offer_rejection_reason=report.offer_rejection_reason,
             old_comment=_old_comment,
             new_comment=report.comment,
+            vacancy=report.vacancy,
+        )
+        await CandidateEventService(db).sync_from_report_save(
+            vacancy_id=report.vacancy_id,
+            week_number=report.week_number,
+            year=report.year,
+            offer_rejection_reason=report.offer_rejection_reason,
+            old_offer_rejection_reason=_old_reason,
+            offer_made_delta=(report.offer_made or 0) - (_old_metrics.get("offer_made") or 0),
+            offer_accepted_delta=(report.offer_accepted or 0) - (_old_metrics.get("offer_accepted") or 0),
+            comment=report.comment,
+            current_user=current_user,
         )
         await db.commit()
         await FastAPICache.clear(namespace="dashboards")

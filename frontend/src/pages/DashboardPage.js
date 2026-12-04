@@ -2,14 +2,15 @@ import { tokenStorage } from '../tokenStorage';
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   Button, Select, Space, Modal, Form, Input,
-  InputNumber, DatePicker, message, Drawer, Divider, Checkbox, Row, Col, Spin, theme
+  InputNumber, DatePicker, message, Drawer, Divider, Checkbox, Row, Col, Spin, Tag, Typography, theme
 } from 'antd';
-import { PlusOutlined, CheckCircleOutlined } from '@ant-design/icons';
+import { PlusOutlined, CheckCircleOutlined, UserAddOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { api } from '../App';
 import VacancyTable from './VacancyTable';
 import useIsMobile from '../hooks/useIsMobile';
+import CandidateEventModal, { getStageTagColor } from '../components/CandidateEventModal';
 
 dayjs.extend(isoWeek);
 
@@ -196,6 +197,14 @@ const DashboardPage = () => {
   const [isReportWeekEditable, setIsReportWeekEditable] = useState(true);
 
   const [editingReportId, setEditingReportId] = useState(null);
+  const [reportCandidateEvents, setReportCandidateEvents] = useState([]);
+  const [candModalState, setCandModalState] = useState({
+    open: false,
+    presetVacancy: null,
+    defaultEventDate: null,
+    defaultRejectionReasons: null,
+    fromReport: false,
+  });
 
   const [user, setUser] = useState(() => tokenStorage.getUser() || {});
   const isRecruiter = user?.role === 'recruiter';
@@ -450,6 +459,21 @@ const DashboardPage = () => {
     setTableKey(k => k + 1);
   }, []);
 
+  const loadReportCandidates = useCallback(async (vacancyId, week, year) => {
+    if (!vacancyId || !week || !year) {
+      setReportCandidateEvents([]);
+      return;
+    }
+    try {
+      const res = await api.get(
+        `/events/candidates?vacancy_id=${vacancyId}&week_number=${week}&year=${year}&limit=50`
+      );
+      setReportCandidateEvents(res.data?.items || []);
+    } catch {
+      setReportCandidateEvents([]);
+    }
+  }, []);
+
   const handleReportClick = async (vacancy) => {
     setReportVacancy(vacancy);
     setEditingReportId(null);
@@ -457,6 +481,7 @@ const DashboardPage = () => {
     const currentYear = dayjs().year();
     const weekPeriod = `${currentYear}-${currentWeek}`;
     setIsReportWeekEditable(checkWeekEditable(weekPeriod));
+    loadReportCandidates(vacancy.id, currentWeek, currentYear);
 
     reportForm.resetFields();
     reportForm.setFieldsValue({
@@ -508,6 +533,7 @@ const DashboardPage = () => {
     };
     try {
       const [year, week] = value.split('-').map(Number);
+      loadReportCandidates(reportVacancy.id, week, year);
       const res = await api.get(`/reports/vacancy/${reportVacancy.id}`);
       const reports = res.data.items || [];
       const existing = reports.find(r => r.week_number === week && r.year === year && (!isRecruiter || !r.user_id || r.user_id === user?.id));
@@ -704,6 +730,63 @@ const DashboardPage = () => {
                   }
                 />
               </Form.Item>
+
+              <div
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: 6,
+                  border: `1px solid ${token.colorBorderSecondary}`,
+                  background: token.colorFillAlter,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: reportCandidateEvents.length ? 6 : 0 }}>
+                  <Typography.Text style={{ fontSize: 12, fontWeight: 500 }}>
+                    Финалисты за неделю ({reportCandidateEvents.length})
+                  </Typography.Text>
+                  {isReportWeekEditable && (
+                    <Button
+                      type="link"
+                      size="small"
+                      icon={<PlusOutlined />}
+                      style={{ padding: 0, height: 'auto' }}
+                      onClick={() => {
+                        const periodVal = reportForm.getFieldValue('week_period') || '';
+                        const [yr, wk] = periodVal.split('-').map(Number);
+                        const curYr = dayjs().year();
+                        const curWk = dayjs().isoWeek();
+                        const defDate =
+                          yr === curYr && wk === curWk
+                            ? dayjs()
+                            : yr && wk
+                              ? dayjs().year(yr).isoWeek(wk).startOf('isoWeek').add(4, 'day')
+                              : dayjs();
+                        setCandModalState({
+                          open: true,
+                          presetVacancy: reportVacancy,
+                          defaultEventDate: defDate,
+                          defaultRejectionReasons: reportForm.getFieldValue('offer_rejection_reason'),
+                          fromReport: true,
+                        });
+                      }}
+                    >
+                      Добавить кандидата
+                    </Button>
+                  )}
+                </div>
+                {reportCandidateEvents.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    {reportCandidateEvents.map((ev) => (
+                      <Tag
+                        key={ev.id}
+                        color={getStageTagColor(ev.stage)}
+                        style={{ margin: 0, fontSize: 11 }}
+                      >
+                        {ev.candidate_name} · {ev.stage}
+                      </Tag>
+                    ))}
+                  </div>
+                )}
+              </div>
             </Form>
           </>
         )}
@@ -717,6 +800,22 @@ const DashboardPage = () => {
         width={isMobile ? '100%' : 980}
         extra={
           <Space>
+            {editingVacancy && (
+              <Button
+                icon={<UserAddOutlined />}
+                onClick={() =>
+                  setCandModalState({
+                    open: true,
+                    presetVacancy: editingVacancy,
+                    defaultEventDate: null,
+                    defaultRejectionReasons: editingVacancy.offer_rejection_reason || null,
+                    fromReport: false,
+                  })
+                }
+              >
+                Финалист / оффер
+              </Button>
+            )}
             <Button onClick={() => setDrawerVisible(false)}>Отмена</Button>
             <Button type="primary" onClick={handleSave} loading={loading} data-testid="save-vacancy-button">
               Сохранить
@@ -980,6 +1079,44 @@ const DashboardPage = () => {
           </div>
         </Form>
       </Drawer>
+
+      <CandidateEventModal
+        open={candModalState.open}
+        onCancel={() =>
+          setCandModalState({
+            open: false,
+            presetVacancy: null,
+            defaultEventDate: null,
+            defaultRejectionReasons: null,
+            fromReport: false,
+          })
+        }
+        onSaved={(saved) => {
+          if (candModalState.fromReport && reportVacancy) {
+            const periodVal = reportForm.getFieldValue('week_period') || '';
+            const [yr, wk] = periodVal.split('-').map(Number);
+            loadReportCandidates(reportVacancy.id, wk, yr);
+            if (saved?.is_offer) {
+              const curMade = reportForm.getFieldValue('offer_made') || 0;
+              if (curMade < reportCandidateEvents.filter((x) => x.is_offer).length + 1) {
+                reportForm.setFieldValue('offer_made', curMade + 1);
+              }
+            }
+            if (['Оффер принят', 'Подготовка документов', 'Выход'].includes(saved?.stage)) {
+              const curAcc = reportForm.getFieldValue('offer_accepted') || 0;
+              reportForm.setFieldValue('offer_accepted', curAcc + 1);
+            }
+          }
+          actionRef.current?.reload();
+        }}
+        presetVacancy={candModalState.presetVacancy}
+        recruitersOptions={users}
+        sourcesOptions={(dictionaries.source || []).map((d) => ({ id: d.id, value: d.value }))}
+        rejectionReasonsOptions={rejectionReasonOptions}
+        currentUser={user}
+        defaultEventDate={candModalState.defaultEventDate}
+        defaultRejectionReasons={candModalState.defaultRejectionReasons}
+      />
     </div>
   );
 };

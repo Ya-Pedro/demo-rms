@@ -1906,6 +1906,7 @@ const VacancyTable = ({
         open={historyDrawer.open}
         vacancy={historyDrawer.vacancy}
         onClose={closeHistoryDrawer}
+        onCandidateChanged={() => { if (actionRef?.current?.reload) actionRef.current.reload(); }}
       />
       <RecruiterTour ref={tourRef} user={user} onComplete={onTourComplete} />
     </>

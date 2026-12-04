@@ -515,3 +515,108 @@ class NoteResponse(BaseModel):
 
 class NoteUpdateRequest(BaseModel):
     sheets: list
+
+
+def _normalize_reason_field(v):
+    if isinstance(v, list):
+        return ", ".join(str(item).strip() for item in v if str(item).strip()) or None
+    if isinstance(v, str):
+        s = v.strip()
+        return s if s else None
+    return v
+
+
+CANDIDATE_FINAL_STAGES = [
+    "Согласование фин условий",
+    "Проверка СБ",
+    "Оффер",
+    "Оффер принят",
+    "Отказ от оффера",
+    "Подготовка документов",
+    "Выход",
+    "Отказ / снят",
+]
+
+OFFER_STAGES = {
+    "Оффер",
+    "Оффер принят",
+    "Отказ от оффера",
+    "Подготовка документов",
+    "Выход",
+}
+
+
+class CandidateEventCreate(BaseModel):
+    vacancy_id: int
+    candidate_name: str
+    candidate_company: Optional[str] = None
+    source_id: Optional[int] = None
+    salary_gross: Optional[int] = None
+    owner_recruiter_id: Optional[int] = None
+    co_recruiter_id: Optional[int] = None
+    stage: str
+    is_offer: Optional[bool] = None
+    offer_rejection_reason: Optional[Union[str, List[str]]] = None
+    event_date: Optional[date] = None
+    comment: Optional[str] = None
+    sync_vacancy_card: bool = True
+
+    @field_validator("offer_rejection_reason", mode="before")
+    @classmethod
+    def _clean_reason(cls, v):
+        return _normalize_reason_field(v)
+
+
+class CandidateEventUpdate(BaseModel):
+    candidate_name: Optional[str] = None
+    candidate_company: Optional[str] = None
+    source_id: Optional[int] = None
+    salary_gross: Optional[int] = None
+    owner_recruiter_id: Optional[int] = None
+    co_recruiter_id: Optional[int] = None
+    stage: Optional[str] = None
+    is_offer: Optional[bool] = None
+    offer_rejection_reason: Optional[Union[str, List[str]]] = None
+    event_date: Optional[date] = None
+    comment: Optional[str] = None
+    sync_vacancy_card: bool = False
+
+    @field_validator("offer_rejection_reason", mode="before")
+    @classmethod
+    def _clean_reason(cls, v):
+        return _normalize_reason_field(v)
+
+
+class CandidateEventResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    vacancy_id: Optional[int] = None
+    vacancy_code: Optional[str] = None
+    position_name: str
+    project_id: Optional[int] = None
+    project_name: Optional[str] = None
+    block_id: Optional[int] = None
+    block_name: Optional[str] = None
+    admin_manager_name: Optional[str] = None
+    candidate_name: str
+    candidate_company: Optional[str] = None
+    source_id: Optional[int] = None
+    source_name: Optional[str] = None
+    salary_gross: Optional[int] = None
+    owner_recruiter_id: Optional[int] = None
+    owner_recruiter_name: Optional[str] = None
+    co_recruiter_id: Optional[int] = None
+    co_recruiter_name: Optional[str] = None
+    stage: str
+    is_offer: bool = False
+    offer_rejection_reason: Optional[str] = None
+    event_date: date
+    week_number: int
+    year: int
+    comment: Optional[str] = None
+    created_by_id: Optional[int] = None
+    created_by_name: Optional[str] = None
+    is_migrated: bool = False
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None

@@ -312,16 +312,78 @@ class VacancyHistory(Base):
                                      
     __tablename__ = "vacancy_history"
 
-    id               = Column(Integer, primary_key=True, index=True)
-    vacancy_id       = Column(Integer, ForeignKey("vacancies.id", ondelete="SET NULL"), nullable=True, index=True)
-    user_id          = Column(Integer, ForeignKey("users.id",     ondelete="SET NULL"), nullable=True, index=True)
-    action_type      = Column(String(20), nullable=False, index=True)
-    changes          = Column(Text, nullable=True)
-    vacancy_snapshot = Column(String(500), nullable=True)
-    created_at       = Column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
+    id                      = Column(Integer, primary_key=True, index=True)
+    vacancy_id              = Column(Integer, ForeignKey("vacancies.id", ondelete="SET NULL"), nullable=True, index=True)
+    user_id                 = Column(Integer, ForeignKey("users.id",     ondelete="SET NULL"), nullable=True, index=True)
+    action_type             = Column(String(20), nullable=False, index=True)
+    changes                 = Column(Text, nullable=True)
+    vacancy_snapshot        = Column(String(500), nullable=True)
+    context_snapshot        = Column(Text, nullable=True)
+    candidate_name_snapshot = Column(String(255), nullable=True, index=True)
+    recruiter_id_snapshot   = Column(Integer, nullable=True, index=True)
+    status_name_snapshot    = Column(String(128), nullable=True, index=True)
+    project_id_snapshot     = Column(Integer, nullable=True, index=True)
+    created_at              = Column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
 
     vacancy = relationship("Vacancy", foreign_keys=[vacancy_id])
     user    = relationship("User",    foreign_keys=[user_id])
+
+
+class VacancyCandidateEvent(Base):
+    """
+    Персональный учёт кандидатов на финальных этапах (без перезаписи при смене кандидата).
+    Хранит снимок контекста (вакансия, проект, рекрутер-владелец, источник, причина отказа).
+    """
+    __tablename__ = "vacancy_candidate_events"
+
+    id                     = Column(Integer, primary_key=True, index=True)
+    vacancy_id             = Column(Integer, ForeignKey("vacancies.id", ondelete="SET NULL"), nullable=True, index=True)
+
+    # Снимок вакансии на момент события
+    vacancy_code           = Column(String(50), nullable=True, index=True)
+    position_name          = Column(String(255), nullable=False)
+    project_id             = Column(Integer, nullable=True, index=True)
+    project_name           = Column(String(255), nullable=True)
+    block_id               = Column(Integer, nullable=True, index=True)
+    block_name             = Column(String(255), nullable=True)
+    admin_manager_name     = Column(String(255), nullable=True)
+
+    # Снимок кандидата
+    candidate_name         = Column(String(255), nullable=False, index=True)
+    candidate_company      = Column(String(255), nullable=True)
+    source_id              = Column(Integer, nullable=True)
+    source_name            = Column(String(255), nullable=True)
+    salary_gross           = Column(Integer, nullable=True)
+
+    # Атрибуция владельца кандидата ("чей кандидат")
+    owner_recruiter_id     = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    owner_recruiter_name   = Column(String(255), nullable=True)
+    co_recruiter_id        = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    co_recruiter_name      = Column(String(255), nullable=True)
+
+    # Финальный этап, флаг оффера и персональная причина отказа
+    stage                  = Column(String(64), nullable=False, index=True)
+    is_offer               = Column(Boolean, default=False, nullable=False, index=True)
+    offer_rejection_reason = Column(Text, nullable=True)
+
+    # Даты и отчётная неделя
+    event_date             = Column(Date, nullable=False, index=True)
+    week_number            = Column(Integer, nullable=False, index=True)
+    year                   = Column(Integer, nullable=False, index=True)
+
+    # Аудит и перенос из истории
+    comment                = Column(Text, nullable=True)
+    created_by_id          = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    created_by_name        = Column(String(255), nullable=True)
+    is_migrated            = Column(Boolean, default=False, nullable=False)
+    legacy_history_id      = Column(Integer, nullable=True, unique=True)
+    created_at             = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at             = Column(DateTime(timezone=True), onupdate=func.now())
+
+    vacancy                = relationship("Vacancy", foreign_keys=[vacancy_id])
+    owner_recruiter        = relationship("User", foreign_keys=[owner_recruiter_id])
+    co_recruiter           = relationship("User", foreign_keys=[co_recruiter_id])
+    created_by             = relationship("User", foreign_keys=[created_by_id])
 
 class Note(Base):
     """

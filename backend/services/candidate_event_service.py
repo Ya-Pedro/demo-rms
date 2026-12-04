@@ -1,0 +1,1564 @@
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Optional, Iterable
+
+from fastapi import HTTPException, status
+from sqlalchemy import func, inspect, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from models import (
+    Dictionary,
+    DictionaryType,
+    User,
+    UserRole,
+    Vacancy,
+    VacancyCandidateEvent,
+    VacancyHistory,
+)
+from schemas import (
+    CANDIDATE_FINAL_STAGES,
+    OFFER_STAGES,
+    CandidateEventCreate,
+    CandidateEventUpdate,
+)
+from services.delegation_service import DelegationService
+from services.vacancy_snapshot_service import (
+    _baseline_vacancy_dict,
+    _resolve_history_event_date,
+    load_reference_maps,
+    local_today,
+    to_local_date,
+)
+
+logger = logging.getLogger(__name__)
+
+EMPTY_DISPLAY_VALUES = {"", "-", "—", "none", "null", "undefined"}
+VACANCY_AUTO_SYNC_STAGES = {
+    "Согласование фин условий",
+    "Проверка СБ",
+    "Оффер",
+    "Подготовка документов",
+    "Выход",
+}
+ACCEPTED_STAGES = {"Оффер принят", "Подготовка документов", "Выход"}
+REJECTED_STAGES = {"Отказ от оффера", "Отказ / снят"}
+IN_PROGRESS_STAGES = {"Согласование фин условий", "Проверка СБ", "Оффер"}
+VALID_CANDIDATE_STAGES = set(CANDIDATE_FINAL_STAGES)
+
+_WEEK_LABEL_RE = re.compile(r"Неделя\s+(\d+)\s*,\s*(\d{4})")
+
+
+def normalize_candidate_name(name: Optional[str]) -> Optional[str]:
+    if not name:
+        return None
+    cleaned = " ".join(str(name).strip().split())
+    if cleaned.lower() in EMPTY_DISPLAY_VALUES:
+        return None
+    return cleaned
+
+
+def _parse_snap_str(val: Any) -> Optional[str]:
+    if val is None:
+        return None
+    s = str(val).strip()
+    if s.lower() in EMPTY_DISPLAY_VALUES:
+        return None
+    return s
+
+
+def _parse_snap_int(val: Any) -> int:
+    s = _parse_snap_str(val)
+    if s is None:
+        return 0
+    try:
+        return int(float(s.replace(",", ".")))
+    except (ValueError, TypeError):
+        return 0
+
+
+def infer_is_offer(stage: str, explicit: Optional[bool] = None) -> bool:
+    if explicit is not None:
+        return bool(explicit)
+    return stage in OFFER_STAGES
+
+
+def resolve_event_week(event_date: Optional[date] = None) -> tuple[date, int, int]:
+    d = event_date or local_today()
+    iso = d.isocalendar()
+    return d, int(iso[1]), int(iso[0])
+
+
+def _safe_rel_attr(obj: Any, rel_name: str, attr_name: str = "value") -> Any:
+    if obj is None:
+        return None
+    try:
+        state = inspect(obj)
+        if rel_name in state.unloaded:
+            return None
+    except Exception:
+        pass
+    rel_obj = getattr(obj, rel_name, None)
+    if rel_obj is None:
+        return None
+    return getattr(rel_obj, attr_name, None)
+
+
+def build_vacancy_context_snapshot(
+    vacancy: Optional[Vacancy],
+    extra: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    ctx: dict[str, Any] = {}
+    if vacancy is not None:
+        ctx = {
+            "vacancy_id": vacancy.id,
+            "vacancy_code": vacancy.vacancy_id,
+            "position_name": vacancy.position_name,
+            "project_id": vacancy.project_id,
+            "project_name": _safe_rel_attr(vacancy, "project", "value"),
+            "block_id": vacancy.block_id,
+            "block_name": _safe_rel_attr(vacancy, "block", "value"),
+            "status_id": vacancy.status_id,
+            "status_name": _safe_rel_attr(vacancy, "status", "value"),
+            "recruiter_id": vacancy.recruiter_id,
+            "recruiter_name": _safe_rel_attr(vacancy, "recruiter", "full_name"),
+            "co_recruiter_id": vacancy.co_recruiter_id,
+            "co_recruiter_name": _safe_rel_attr(vacancy, "co_recruiter", "full_name"),
+            "admin_manager_name": _safe_rel_attr(vacancy, "admin_manager", "value"),
+            "candidate_name": normalize_candidate_name(vacancy.candidate_name),
+            "candidate_company": _parse_snap_str(vacancy.candidate_company),
+            "source_id": vacancy.source_id,
+            "source_name": _safe_rel_attr(vacancy, "source", "value"),
+            "salary_gross": vacancy.salary_gross,
+            "offer_rejection_reason": _parse_snap_str(vacancy.offer_rejection_reason),
+        }
+    if extra:
+        for k, v in extra.items():
+            if v is not None:
+                ctx[k] = v
+    return ctx
+
+
+def serialize_context_snapshot(ctx: dict[str, Any]) -> str:
+    return json.dumps(ctx, ensure_ascii=False, default=str)
+
+
+def parse_context_snapshot(raw: Optional[str]) -> Optional[dict[str, Any]]:
+    if not raw:
+        return None
+    if isinstance(raw, dict):
+        return raw
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else None
+    except (ValueError, TypeError):
+        return None
+
+
+def extract_history_snapshot_columns(
+    vacancy: Optional[Vacancy],
+    extra: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    ctx = build_vacancy_context_snapshot(vacancy, extra=extra)
+    if not ctx:
+        return {
+            "context_snapshot": None,
+            "candidate_name_snapshot": None,
+            "recruiter_id_snapshot": None,
+            "status_name_snapshot": None,
+            "project_id_snapshot": None,
+        }
+    cand = normalize_candidate_name(ctx.get("candidate_name"))
+    rec_id = ctx.get("owner_recruiter_id") or ctx.get("recruiter_id")
+    status_name = _parse_snap_str(ctx.get("stage") or ctx.get("status_name"))
+    proj_id = ctx.get("project_id")
+    return {
+        "context_snapshot": serialize_context_snapshot(ctx),
+        "candidate_name_snapshot": cand,
+        "recruiter_id_snapshot": rec_id,
+        "status_name_snapshot": status_name,
+        "project_id_snapshot": proj_id,
+    }
+
+
+def _event_matches_search(ev: VacancyCandidateEvent, q_cf: str) -> bool:
+    haystack = [
+        ev.candidate_name,
+        ev.candidate_company,
+        ev.vacancy_code,
+        ev.position_name,
+        ev.project_name,
+        ev.block_name,
+        ev.admin_manager_name,
+        ev.owner_recruiter_name,
+        ev.co_recruiter_name,
+        ev.source_name,
+        ev.stage,
+        ev.offer_rejection_reason,
+        ev.comment,
+    ]
+    return any(q_cf in str(val).casefold() for val in haystack if val)
+
+
+def _history_matches_search(
+    h: VacancyHistory,
+    ctx: Optional[dict[str, Any]],
+    q_cf: str,
+) -> bool:
+    fields = [
+        h.vacancy_snapshot,
+        h.candidate_name_snapshot,
+        h.status_name_snapshot,
+        h.changes,
+        h.action_type,
+        h.user.full_name if h.user else None,
+    ]
+    if ctx:
+        fields.extend([
+            ctx.get("vacancy_code"),
+            ctx.get("project_name"),
+            ctx.get("block_name"),
+            ctx.get("recruiter_name"),
+            ctx.get("co_recruiter_name"),
+            ctx.get("candidate_name"),
+            ctx.get("offer_rejection_reason"),
+        ])
+    return any(q_cf in str(val).casefold() for val in fields if val)
+
+
+class CandidateEventService:
+    def __init__(self, db: AsyncSession):
+        self.db = db
+
+    @staticmethod
+    def is_admin(user: User) -> bool:
+        return user.role in (UserRole.ADMIN, UserRole.SUPERADMIN)
+
+    async def _is_postgres(self) -> bool:
+        try:
+            bind = self.db.get_bind()
+            return bind is not None and bind.dialect.name == "postgresql"
+        except Exception:
+            return False
+
+    async def load_vacancy_full(self, vacancy_id: int) -> Optional[Vacancy]:
+        result = await self.db.execute(
+            select(Vacancy)
+            .options(
+                selectinload(Vacancy.status),
+                selectinload(Vacancy.project),
+                selectinload(Vacancy.block),
+                selectinload(Vacancy.admin_manager),
+                selectinload(Vacancy.source),
+                selectinload(Vacancy.recruiter),
+                selectinload(Vacancy.co_recruiter),
+            )
+            .where(Vacancy.id == vacancy_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def get_accessible_vacancy_ids(self, user: User) -> Optional[set[int]]:
+        if self.is_admin(user):
+            return None
+        own_rows = (
+            await self.db.execute(
+                select(Vacancy.id).where(
+                    or_(
+                        Vacancy.recruiter_id == user.id,
+                        Vacancy.co_recruiter_id == user.id,
+                    )
+                )
+            )
+        ).scalars().all()
+        delegated_ids = await DelegationService(self.db).get_delegated_vacancy_ids(user.id)
+        return set(own_rows) | set(delegated_ids or [])
+
+    async def ensure_vacancy_write_access(self, vacancy: Vacancy, user: User) -> None:
+        if self.is_admin(user):
+            return
+        if vacancy.recruiter_id == user.id or vacancy.co_recruiter_id == user.id:
+            return
+        delegated = await DelegationService(self.db).has_delegated_access(vacancy.id, user.id)
+        if not delegated:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Нет прав на изменение событий по этой вакансии",
+            )
+
+    async def ensure_event_write_access(
+        self,
+        event: VacancyCandidateEvent,
+        user: User,
+    ) -> None:
+        if self.is_admin(user):
+            return
+        if (
+            event.owner_recruiter_id == user.id
+            or event.co_recruiter_id == user.id
+            or event.created_by_id == user.id
+        ):
+            return
+        if event.vacancy_id:
+            accessible_ids = await self.get_accessible_vacancy_ids(user)
+            if accessible_ids and event.vacancy_id in accessible_ids:
+                return
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Нет прав на редактирование или удаление этой записи",
+        )
+
+    def _apply_event_scope(
+        self,
+        stmt,
+        user: User,
+        accessible_ids: Optional[set[int]],
+    ):
+        if accessible_ids is None:
+            return stmt
+        conds = [
+            VacancyCandidateEvent.owner_recruiter_id == user.id,
+            VacancyCandidateEvent.co_recruiter_id == user.id,
+            VacancyCandidateEvent.created_by_id == user.id,
+        ]
+        if accessible_ids:
+            conds.append(VacancyCandidateEvent.vacancy_id.in_(list(accessible_ids)))
+        return stmt.where(or_(*conds))
+
+    def _apply_event_sql_filters(
+        self,
+        stmt,
+        *,
+        is_postgres: bool,
+        search: Optional[str] = None,
+        stages: Optional[list[str]] = None,
+        is_offer: Optional[bool] = None,
+        project_id: Optional[int] = None,
+        vacancy_id: Optional[int] = None,
+        owner_recruiter_id: Optional[int] = None,
+        rejection_reason: Optional[str] = None,
+        date_from: Optional[date] = None,
+        date_to: Optional[date] = None,
+        week_number: Optional[int] = None,
+        year: Optional[int] = None,
+        only_with_rejection: bool = False,
+    ):
+        if stages:
+            stmt = stmt.where(VacancyCandidateEvent.stage.in_(stages))
+        if is_offer is not None:
+            stmt = stmt.where(VacancyCandidateEvent.is_offer == is_offer)
+        if project_id is not None:
+            stmt = stmt.where(VacancyCandidateEvent.project_id == project_id)
+        if vacancy_id is not None:
+            stmt = stmt.where(VacancyCandidateEvent.vacancy_id == vacancy_id)
+        if owner_recruiter_id is not None:
+            stmt = stmt.where(
+                or_(
+                    VacancyCandidateEvent.owner_recruiter_id == owner_recruiter_id,
+                    VacancyCandidateEvent.co_recruiter_id == owner_recruiter_id,
+                )
+            )
+        if date_from is not None:
+            stmt = stmt.where(VacancyCandidateEvent.event_date >= date_from)
+        if date_to is not None:
+            stmt = stmt.where(VacancyCandidateEvent.event_date <= date_to)
+        if week_number is not None:
+            stmt = stmt.where(VacancyCandidateEvent.week_number == week_number)
+        if year is not None:
+            stmt = stmt.where(VacancyCandidateEvent.year == year)
+        if only_with_rejection:
+            stmt = stmt.where(
+                VacancyCandidateEvent.offer_rejection_reason.isnot(None),
+                VacancyCandidateEvent.offer_rejection_reason != "",
+            )
+
+        if is_postgres:
+            if rejection_reason:
+                pattern = f"%{rejection_reason.strip()}%"
+                stmt = stmt.where(VacancyCandidateEvent.offer_rejection_reason.ilike(pattern))
+            if search:
+                pattern = f"%{search.strip()}%"
+                stmt = stmt.where(
+                    or_(
+                        VacancyCandidateEvent.candidate_name.ilike(pattern),
+                        VacancyCandidateEvent.candidate_company.ilike(pattern),
+                        VacancyCandidateEvent.vacancy_code.ilike(pattern),
+                        VacancyCandidateEvent.position_name.ilike(pattern),
+                        VacancyCandidateEvent.project_name.ilike(pattern),
+                        VacancyCandidateEvent.block_name.ilike(pattern),
+                        VacancyCandidateEvent.owner_recruiter_name.ilike(pattern),
+                        VacancyCandidateEvent.offer_rejection_reason.ilike(pattern),
+                        VacancyCandidateEvent.comment.ilike(pattern),
+                    )
+                )
+        return stmt
+
+    @staticmethod
+    def _compute_summary(rows: Iterable[VacancyCandidateEvent]) -> dict[str, int]:
+        total = offers = accepted = rejected = in_progress = 0
+        for ev in rows:
+            total += 1
+            if ev.is_offer:
+                offers += 1
+            if ev.stage in ACCEPTED_STAGES:
+                accepted += 1
+            elif ev.stage in REJECTED_STAGES:
+                rejected += 1
+            elif ev.stage in IN_PROGRESS_STAGES:
+                in_progress += 1
+        return {
+            "total": total,
+            "offers": offers,
+            "accepted": accepted,
+            "rejected": rejected,
+            "in_progress": in_progress,
+        }
+
+    async def list_events(
+        self,
+        user: User,
+        *,
+        search: Optional[str] = None,
+        stages: Optional[list[str]] = None,
+        is_offer: Optional[bool] = None,
+        project_id: Optional[int] = None,
+        vacancy_id: Optional[int] = None,
+        owner_recruiter_id: Optional[int] = None,
+        rejection_reason: Optional[str] = None,
+        date_from: Optional[date] = None,
+        date_to: Optional[date] = None,
+        week_number: Optional[int] = None,
+        year: Optional[int] = None,
+        only_with_rejection: bool = False,
+        skip: int = 0,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        accessible_ids = await self.get_accessible_vacancy_ids(user)
+        is_pg = await self._is_postgres()
+
+        stmt = select(VacancyCandidateEvent)
+        stmt = self._apply_event_scope(stmt, user, accessible_ids)
+        stmt = self._apply_event_sql_filters(
+            stmt,
+            is_postgres=is_pg,
+            search=search,
+            stages=stages,
+            is_offer=is_offer,
+            project_id=project_id,
+            vacancy_id=vacancy_id,
+            owner_recruiter_id=owner_recruiter_id,
+            rejection_reason=rejection_reason,
+            date_from=date_from,
+            date_to=date_to,
+            week_number=week_number,
+            year=year,
+            only_with_rejection=only_with_rejection,
+        )
+        stmt = stmt.order_by(
+            VacancyCandidateEvent.event_date.desc(),
+            VacancyCandidateEvent.id.desc(),
+        )
+        rows = list((await self.db.execute(stmt)).scalars().all())
+
+        if not is_pg:
+            if rejection_reason:
+                rcf = rejection_reason.strip().casefold()
+                rows = [
+                    r for r in rows
+                    if r.offer_rejection_reason and rcf in r.offer_rejection_reason.casefold()
+                ]
+            if search and search.strip():
+                q_cf = search.strip().casefold()
+                rows = [r for r in rows if _event_matches_search(r, q_cf)]
+
+        summary = self._compute_summary(rows)
+        total = len(rows)
+        paged = rows[skip: skip + limit] if limit > 0 else rows[skip:]
+        return {"items": paged, "total": total, "summary": summary}
+
+    async def _resolve_user_name(self, user_id: Optional[int]) -> Optional[str]:
+        if not user_id:
+            return None
+        row = (
+            await self.db.execute(select(User.full_name).where(User.id == user_id))
+        ).scalar_one_or_none()
+        return row
+
+    async def _resolve_dict_value(self, dict_id: Optional[int]) -> Optional[str]:
+        if not dict_id:
+            return None
+        return (
+            await self.db.execute(select(Dictionary.value).where(Dictionary.id == dict_id))
+        ).scalar_one_or_none()
+
+    async def _resolve_status_dict_id(self, stage: str) -> Optional[int]:
+        if stage not in VACANCY_AUTO_SYNC_STAGES:
+            return None
+        return (
+            await self.db.execute(
+                select(Dictionary.id).where(
+                    Dictionary.type == DictionaryType.VACANCY_STATUS,
+                    Dictionary.value == stage,
+                )
+            )
+        ).scalar_one_or_none()
+
+    async def _sync_vacancy_from_event_payload(
+        self,
+        vacancy: Vacancy,
+        *,
+        candidate_name: str,
+        candidate_company: Optional[str],
+        source_id: Optional[int],
+        salary_gross: Optional[int],
+        stage: str,
+        offer_rejection_reason: Optional[str],
+        event_date: date,
+    ) -> None:
+        vacancy.candidate_name = candidate_name
+        if candidate_company is not None:
+            vacancy.candidate_company = candidate_company
+        if source_id is not None:
+            vacancy.source_id = source_id
+        if salary_gross is not None:
+            vacancy.salary_gross = salary_gross
+
+        if stage in REJECTED_STAGES:
+            if offer_rejection_reason:
+                vacancy.offer_rejection_reason = offer_rejection_reason
+        elif stage in ("Оффер", "Оффер принят", "Подготовка документов", "Выход"):
+            vacancy.offer_rejection_reason = None
+
+        status_dict_id = await self._resolve_status_dict_id(stage)
+        if status_dict_id and vacancy.status_id != status_dict_id:
+            vacancy.status_id = status_dict_id
+            vacancy.status_changed_at = event_date
+
+    async def create_event(
+        self,
+        payload: CandidateEventCreate,
+        current_user: User,
+    ) -> VacancyCandidateEvent:
+        stage = (payload.stage or "").strip()
+        if stage not in VALID_CANDIDATE_STAGES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Недопустимый этап кандидата: {stage}",
+            )
+        cand_name = normalize_candidate_name(payload.candidate_name)
+        if not cand_name:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Укажите ФИО кандидата",
+            )
+
+        vacancy = await self.load_vacancy_full(payload.vacancy_id)
+        if not vacancy:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Вакансия не найдена",
+            )
+        await self.ensure_vacancy_write_access(vacancy, current_user)
+
+        owner_rec_id = payload.owner_recruiter_id
+        if owner_rec_id is None:
+            owner_rec_id = (
+                current_user.id
+                if current_user.role == UserRole.RECRUITER
+                else vacancy.recruiter_id
+            )
+        owner_rec_name = await self._resolve_user_name(owner_rec_id)
+        if owner_rec_id is not None and owner_rec_name is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Ответственный рекрутер не найден",
+            )
+
+        co_rec_id = payload.co_recruiter_id if payload.co_recruiter_id is not None else vacancy.co_recruiter_id
+        co_rec_name = (
+            await self._resolve_user_name(co_rec_id)
+            if co_rec_id != vacancy.co_recruiter_id
+            else (vacancy.co_recruiter.full_name if vacancy.co_recruiter else None)
+        )
+
+        src_id = payload.source_id if payload.source_id is not None else vacancy.source_id
+        src_name = (
+            await self._resolve_dict_value(src_id)
+            if src_id != vacancy.source_id
+            else (vacancy.source.value if vacancy.source else None)
+        )
+
+        ev_date, week_num, yr = resolve_event_week(payload.event_date)
+        is_offer_val = infer_is_offer(stage, payload.is_offer)
+
+        event = VacancyCandidateEvent(
+            vacancy_id=vacancy.id,
+            vacancy_code=vacancy.vacancy_id,
+            position_name=vacancy.position_name,
+            project_id=vacancy.project_id,
+            project_name=vacancy.project.value if vacancy.project else None,
+            block_id=vacancy.block_id,
+            block_name=vacancy.block.value if vacancy.block else None,
+            admin_manager_name=vacancy.admin_manager.value if vacancy.admin_manager else None,
+            candidate_name=cand_name,
+            candidate_company=_parse_snap_str(payload.candidate_company),
+            source_id=src_id,
+            source_name=src_name,
+            salary_gross=payload.salary_gross if payload.salary_gross is not None else vacancy.salary_gross,
+            owner_recruiter_id=owner_rec_id,
+            owner_recruiter_name=owner_rec_name,
+            co_recruiter_id=co_rec_id,
+            co_recruiter_name=co_rec_name,
+            stage=stage,
+            is_offer=is_offer_val,
+            offer_rejection_reason=payload.offer_rejection_reason,
+            event_date=ev_date,
+            week_number=week_num,
+            year=yr,
+            comment=_parse_snap_str(payload.comment),
+            created_by_id=current_user.id,
+            created_by_name=current_user.full_name,
+            is_migrated=False,
+        )
+        self.db.add(event)
+
+        if payload.sync_vacancy_card:
+            await self._sync_vacancy_from_event_payload(
+                vacancy,
+                candidate_name=cand_name,
+                candidate_company=event.candidate_company,
+                source_id=src_id,
+                salary_gross=event.salary_gross,
+                stage=stage,
+                offer_rejection_reason=event.offer_rejection_reason,
+                event_date=ev_date,
+            )
+
+        await self.db.flush()
+
+        from services.vacancy_history_service import VacancyHistoryService
+        hist = VacancyHistoryService(self.db)
+        vacancy_reloaded = await self.load_vacancy_full(vacancy.id)
+        await hist.record_candidate_event(
+            vacancy=vacancy_reloaded or vacancy,
+            event=event,
+            user=current_user,
+            is_update=False,
+        )
+
+        await self.db.commit()
+        await self.db.refresh(event)
+        return event
+
+    async def update_event(
+        self,
+        event_id: int,
+        payload: CandidateEventUpdate,
+        current_user: User,
+    ) -> VacancyCandidateEvent:
+        event = (
+            await self.db.execute(
+                select(VacancyCandidateEvent).where(VacancyCandidateEvent.id == event_id)
+            )
+        ).scalar_one_or_none()
+        if not event:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Событие кандидата не найдено",
+            )
+        await self.ensure_event_write_access(event, current_user)
+
+        old_stage = event.stage
+        old_reason = event.offer_rejection_reason
+        old_cand = event.candidate_name
+
+        update_data = payload.model_dump(exclude_unset=True)
+        sync_card = bool(update_data.pop("sync_vacancy_card", False))
+
+        if "candidate_name" in update_data:
+            cand_name = normalize_candidate_name(update_data["candidate_name"])
+            if not cand_name:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="ФИО кандидата не может быть пустым",
+                )
+            event.candidate_name = cand_name
+
+        if "candidate_company" in update_data:
+            event.candidate_company = _parse_snap_str(update_data["candidate_company"])
+        if "salary_gross" in update_data:
+            event.salary_gross = update_data["salary_gross"]
+        if "comment" in update_data:
+            event.comment = _parse_snap_str(update_data["comment"])
+        if "offer_rejection_reason" in update_data:
+            event.offer_rejection_reason = update_data["offer_rejection_reason"]
+
+        if "source_id" in update_data:
+            event.source_id = update_data["source_id"]
+            event.source_name = await self._resolve_dict_value(event.source_id)
+
+        if "owner_recruiter_id" in update_data:
+            rec_id = update_data["owner_recruiter_id"]
+            rec_name = await self._resolve_user_name(rec_id)
+            if rec_id is not None and rec_name is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Рекрутер не найден")
+            event.owner_recruiter_id = rec_id
+            event.owner_recruiter_name = rec_name
+
+        if "co_recruiter_id" in update_data:
+            co_id = update_data["co_recruiter_id"]
+            event.co_recruiter_id = co_id
+            event.co_recruiter_name = await self._resolve_user_name(co_id)
+
+        if "stage" in update_data and update_data["stage"] is not None:
+            new_stage = str(update_data["stage"]).strip()
+            if new_stage not in VALID_CANDIDATE_STAGES:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Недопустимый этап кандидата: {new_stage}",
+                )
+            event.stage = new_stage
+            if "is_offer" not in update_data:
+                event.is_offer = new_stage in OFFER_STAGES
+
+        if "is_offer" in update_data and update_data["is_offer"] is not None:
+            event.is_offer = bool(update_data["is_offer"])
+
+        if "event_date" in update_data and update_data["event_date"] is not None:
+            ev_date, week_num, yr = resolve_event_week(update_data["event_date"])
+            event.event_date = ev_date
+            event.week_number = week_num
+            event.year = yr
+
+        vacancy = await self.load_vacancy_full(event.vacancy_id) if event.vacancy_id else None
+        if sync_card and vacancy is not None:
+            await self._sync_vacancy_from_event_payload(
+                vacancy,
+                candidate_name=event.candidate_name,
+                candidate_company=event.candidate_company,
+                source_id=event.source_id,
+                salary_gross=event.salary_gross,
+                stage=event.stage,
+                offer_rejection_reason=event.offer_rejection_reason,
+                event_date=event.event_date,
+            )
+
+        await self.db.flush()
+
+        from services.vacancy_history_service import VacancyHistoryService
+        hist = VacancyHistoryService(self.db)
+        await hist.record_candidate_event(
+            vacancy=vacancy,
+            event=event,
+            user=current_user,
+            is_update=True,
+            old_stage=old_stage,
+            old_reason=old_reason,
+            old_candidate_name=old_cand,
+        )
+
+        await self.db.commit()
+        await self.db.refresh(event)
+        return event
+
+    async def delete_event(self, event_id: int, current_user: User) -> None:
+        event = (
+            await self.db.execute(
+                select(VacancyCandidateEvent).where(VacancyCandidateEvent.id == event_id)
+            )
+        ).scalar_one_or_none()
+        if not event:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Событие кандидата не найдено",
+            )
+        await self.ensure_event_write_access(event, current_user)
+        await self.db.delete(event)
+        await self.db.commit()
+
+    async def _find_recent_candidate_event(
+        self,
+        vacancy_id: int,
+        candidate_name: str,
+        target_date: date,
+    ) -> Optional[VacancyCandidateEvent]:
+        rows = (
+            await self.db.execute(
+                select(VacancyCandidateEvent)
+                .where(VacancyCandidateEvent.vacancy_id == vacancy_id)
+                .order_by(VacancyCandidateEvent.event_date.desc(), VacancyCandidateEvent.id.desc())
+            )
+        ).scalars().all()
+        target_cf = candidate_name.casefold()
+        _, wk, yr = resolve_event_week(target_date)
+        for ev in rows:
+            ev_name = normalize_candidate_name(ev.candidate_name)
+            if not ev_name or ev_name.casefold() != target_cf:
+                continue
+            if (ev.week_number == wk and ev.year == yr) or abs((target_date - ev.event_date).days) <= 45:
+                return ev
+        return None
+
+    async def sync_from_vacancy_save(
+        self,
+        vacancy_id: int,
+        before_snap: dict[str, Any],
+        current_user: User,
+        is_create: bool = False,
+    ) -> Optional[VacancyCandidateEvent]:
+        vacancy = await self.load_vacancy_full(vacancy_id)
+        if not vacancy:
+            return None
+
+        cand_name = normalize_candidate_name(vacancy.candidate_name)
+        old_cand_name = normalize_candidate_name(_parse_snap_str(before_snap.get("candidate_name")))
+        status_val = vacancy.status.value if vacancy.status else None
+        reason_now = _parse_snap_str(vacancy.offer_rejection_reason)
+        reason_before = _parse_snap_str(before_snap.get("offer_rejection_reason"))
+        reason_changed = bool(reason_now and reason_now != reason_before)
+
+        offer_made_delta = (vacancy.offer_made or 0) - _parse_snap_int(before_snap.get("offer_made"))
+        offer_acc_delta = (vacancy.offer_accepted_cnt or 0) - _parse_snap_int(before_snap.get("offer_accepted_cnt"))
+
+        in_final_status = status_val in VACANCY_AUTO_SYNC_STAGES
+        should_sync = bool(
+            cand_name
+            and (in_final_status or reason_changed or offer_made_delta > 0 or offer_acc_delta > 0)
+        )
+
+        # Edge case: rejection entered when user simultaneously cleared candidate_name -> attribute to old candidate
+        effective_cand = cand_name
+        if not effective_cand and reason_changed and old_cand_name:
+            effective_cand = old_cand_name
+            should_sync = True
+
+        if not should_sync or not effective_cand:
+            return None
+
+        if reason_changed:
+            stage = "Отказ от оффера"
+        elif offer_acc_delta > 0 and status_val not in ("Подготовка документов", "Выход"):
+            stage = "Оффер принят"
+        elif in_final_status:
+            stage = status_val
+        elif offer_made_delta > 0:
+            stage = "Оффер"
+        elif reason_now:
+            stage = "Отказ от оффера"
+        else:
+            return None
+
+        ev_date, week_num, yr = resolve_event_week(vacancy.status_changed_at or local_today())
+        existing = (
+            None
+            if is_create
+            else await self._find_recent_candidate_event(vacancy.id, effective_cand, ev_date)
+        )
+
+        if existing is not None:
+            existing.stage = stage
+            existing.is_offer = existing.is_offer or (stage in OFFER_STAGES)
+            if reason_now:
+                existing.offer_rejection_reason = reason_now
+            if vacancy.candidate_company:
+                existing.candidate_company = vacancy.candidate_company
+            if vacancy.source_id:
+                existing.source_id = vacancy.source_id
+                existing.source_name = vacancy.source.value if vacancy.source else existing.source_name
+            if vacancy.salary_gross is not None:
+                existing.salary_gross = vacancy.salary_gross
+            if vacancy.comment:
+                existing.comment = vacancy.comment
+            existing.project_id = vacancy.project_id
+            existing.project_name = vacancy.project.value if vacancy.project else existing.project_name
+            existing.block_id = vacancy.block_id
+            existing.block_name = vacancy.block.value if vacancy.block else existing.block_name
+            existing.admin_manager_name = (
+                vacancy.admin_manager.value if vacancy.admin_manager else existing.admin_manager_name
+            )
+            if not existing.owner_recruiter_id:
+                existing.owner_recruiter_id = (
+                    current_user.id if current_user.role == UserRole.RECRUITER else vacancy.recruiter_id
+                )
+                existing.owner_recruiter_name = (
+                    current_user.full_name
+                    if current_user.role == UserRole.RECRUITER
+                    else (vacancy.recruiter.full_name if vacancy.recruiter else None)
+                )
+            existing.co_recruiter_id = vacancy.co_recruiter_id
+            existing.co_recruiter_name = (
+                vacancy.co_recruiter.full_name if vacancy.co_recruiter else existing.co_recruiter_name
+            )
+            return existing
+
+        owner_rec_id = (
+            current_user.id if current_user.role == UserRole.RECRUITER else vacancy.recruiter_id
+        )
+        owner_rec_name = (
+            current_user.full_name
+            if owner_rec_id == current_user.id
+            else (vacancy.recruiter.full_name if vacancy.recruiter else None)
+        )
+        event = VacancyCandidateEvent(
+            vacancy_id=vacancy.id,
+            vacancy_code=vacancy.vacancy_id,
+            position_name=vacancy.position_name,
+            project_id=vacancy.project_id,
+            project_name=vacancy.project.value if vacancy.project else None,
+            block_id=vacancy.block_id,
+            block_name=vacancy.block.value if vacancy.block else None,
+            admin_manager_name=vacancy.admin_manager.value if vacancy.admin_manager else None,
+            candidate_name=effective_cand,
+            candidate_company=_parse_snap_str(vacancy.candidate_company),
+            source_id=vacancy.source_id,
+            source_name=vacancy.source.value if vacancy.source else None,
+            salary_gross=vacancy.salary_gross,
+            owner_recruiter_id=owner_rec_id,
+            owner_recruiter_name=owner_rec_name,
+            co_recruiter_id=vacancy.co_recruiter_id,
+            co_recruiter_name=vacancy.co_recruiter.full_name if vacancy.co_recruiter else None,
+            stage=stage,
+            is_offer=stage in OFFER_STAGES,
+            offer_rejection_reason=reason_now,
+            event_date=ev_date,
+            week_number=week_num,
+            year=yr,
+            comment=_parse_snap_str(vacancy.comment),
+            created_by_id=current_user.id,
+            created_by_name=current_user.full_name,
+            is_migrated=False,
+        )
+        self.db.add(event)
+        return event
+
+    async def sync_from_report_save(
+        self,
+        vacancy_id: int,
+        week_number: int,
+        year: int,
+        offer_rejection_reason: Optional[str],
+        old_offer_rejection_reason: Optional[str],
+        offer_made_delta: int,
+        offer_accepted_delta: int,
+        comment: Optional[str],
+        current_user: User,
+    ) -> Optional[VacancyCandidateEvent]:
+        vacancy = await self.load_vacancy_full(vacancy_id)
+        if not vacancy:
+            return None
+        cand_name = normalize_candidate_name(vacancy.candidate_name)
+        if not cand_name:
+            return None
+
+        norm_new_reason = _parse_snap_str(offer_rejection_reason)
+        norm_old_reason = _parse_snap_str(old_offer_rejection_reason)
+        reason_changed = bool(norm_new_reason and norm_new_reason != norm_old_reason)
+
+        if not reason_changed and offer_made_delta <= 0 and offer_accepted_delta <= 0:
+            return None
+
+        if reason_changed:
+            stage = "Отказ от оффера"
+        elif offer_accepted_delta > 0:
+            stage = "Оффер принят"
+        else:
+            stage = "Оффер"
+
+        today = local_today()
+        cur_iso = today.isocalendar()
+        if int(cur_iso[0]) == year and int(cur_iso[1]) == week_number:
+            ev_date = today
+        else:
+            jan4 = date(year, 1, 4)
+            week_start = jan4 - timedelta(days=jan4.weekday()) + timedelta(weeks=week_number - 1)
+            ev_date = week_start + timedelta(days=4)
+
+        existing = await self._find_recent_candidate_event(vacancy.id, cand_name, ev_date)
+        if existing is not None:
+            existing.stage = stage
+            existing.is_offer = True
+            existing.week_number = week_number
+            existing.year = year
+            existing.event_date = ev_date
+            if norm_new_reason:
+                existing.offer_rejection_reason = norm_new_reason
+            if _parse_snap_str(comment):
+                existing.comment = _parse_snap_str(comment)
+            return existing
+
+        owner_rec_id = (
+            current_user.id if current_user.role == UserRole.RECRUITER else vacancy.recruiter_id
+        )
+        owner_rec_name = (
+            current_user.full_name
+            if owner_rec_id == current_user.id
+            else (vacancy.recruiter.full_name if vacancy.recruiter else None)
+        )
+        event = VacancyCandidateEvent(
+            vacancy_id=vacancy.id,
+            vacancy_code=vacancy.vacancy_id,
+            position_name=vacancy.position_name,
+            project_id=vacancy.project_id,
+            project_name=vacancy.project.value if vacancy.project else None,
+            block_id=vacancy.block_id,
+            block_name=vacancy.block.value if vacancy.block else None,
+            admin_manager_name=vacancy.admin_manager.value if vacancy.admin_manager else None,
+            candidate_name=cand_name,
+            candidate_company=_parse_snap_str(vacancy.candidate_company),
+            source_id=vacancy.source_id,
+            source_name=vacancy.source.value if vacancy.source else None,
+            salary_gross=vacancy.salary_gross,
+            owner_recruiter_id=owner_rec_id,
+            owner_recruiter_name=owner_rec_name,
+            co_recruiter_id=vacancy.co_recruiter_id,
+            co_recruiter_name=vacancy.co_recruiter.full_name if vacancy.co_recruiter else None,
+            stage=stage,
+            is_offer=True,
+            offer_rejection_reason=norm_new_reason,
+            event_date=ev_date,
+            week_number=week_number,
+            year=year,
+            comment=_parse_snap_str(comment),
+            created_by_id=current_user.id,
+            created_by_name=current_user.full_name,
+            is_migrated=False,
+        )
+        self.db.add(event)
+        return event
+
+    async def search_global_history(
+        self,
+        user: User,
+        *,
+        search: Optional[str] = None,
+        action_types: Optional[list[str]] = None,
+        status_name: Optional[str] = None,
+        project_id: Optional[int] = None,
+        vacancy_id: Optional[int] = None,
+        user_id: Optional[int] = None,
+        recruiter_id: Optional[int] = None,
+        candidate_name: Optional[str] = None,
+        date_from: Optional[date] = None,
+        date_to: Optional[date] = None,
+        week_number: Optional[int] = None,
+        year: Optional[int] = None,
+        skip: int = 0,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        accessible_ids = await self.get_accessible_vacancy_ids(user)
+        is_pg = await self._is_postgres()
+
+        q = select(VacancyHistory).options(selectinload(VacancyHistory.user))
+
+        if accessible_ids is not None:
+            scope_conds = [
+                VacancyHistory.user_id == user.id,
+                VacancyHistory.recruiter_id_snapshot == user.id,
+            ]
+            if accessible_ids:
+                scope_conds.append(VacancyHistory.vacancy_id.in_(list(accessible_ids)))
+            q = q.where(or_(*scope_conds))
+
+        if action_types:
+            q = q.where(VacancyHistory.action_type.in_(action_types))
+        if project_id is not None:
+            q = q.where(VacancyHistory.project_id_snapshot == project_id)
+        if vacancy_id is not None:
+            q = q.where(VacancyHistory.vacancy_id == vacancy_id)
+        if user_id is not None:
+            q = q.where(VacancyHistory.user_id == user_id)
+        if recruiter_id is not None:
+            q = q.where(VacancyHistory.recruiter_id_snapshot == recruiter_id)
+
+        eff_from = date_from
+        eff_to = date_to
+        if week_number is not None:
+            yr = year or local_today().year
+            jan4 = date(yr, 1, 4)
+            w_start = jan4 - timedelta(days=jan4.weekday()) + timedelta(weeks=week_number - 1)
+            w_end = w_start + timedelta(days=6)
+            eff_from = max(eff_from, w_start) if eff_from else w_start
+            eff_to = min(eff_to, w_end) if eff_to else w_end
+        elif year is not None and not date_from and not date_to:
+            eff_from = date(year, 1, 1)
+            eff_to = date(year, 12, 31)
+
+        if eff_from is not None:
+            q = q.where(
+                VacancyHistory.created_at
+                >= datetime(eff_from.year, eff_from.month, eff_from.day, 0, 0, 0, tzinfo=timezone.utc)
+            )
+        if eff_to is not None:
+            q = q.where(
+                VacancyHistory.created_at
+                <= datetime(eff_to.year, eff_to.month, eff_to.day, 23, 59, 59, tzinfo=timezone.utc)
+            )
+
+        if is_pg:
+            if status_name:
+                q = q.where(VacancyHistory.status_name_snapshot.ilike(f"%{status_name.strip()}%"))
+            if candidate_name:
+                q = q.where(VacancyHistory.candidate_name_snapshot.ilike(f"%{candidate_name.strip()}%"))
+            if search and search.strip():
+                pat = f"%{search.strip()}%"
+                q = q.where(
+                    or_(
+                        VacancyHistory.vacancy_snapshot.ilike(pat),
+                        VacancyHistory.candidate_name_snapshot.ilike(pat),
+                        VacancyHistory.status_name_snapshot.ilike(pat),
+                        VacancyHistory.changes.ilike(pat),
+                        VacancyHistory.context_snapshot.ilike(pat),
+                    )
+                )
+
+        q = q.order_by(VacancyHistory.created_at.desc(), VacancyHistory.id.desc())
+        rows = list((await self.db.execute(q)).scalars().all())
+
+        # Resolve any user names needed for context display
+        user_names = dict(
+            (await self.db.execute(select(User.id, User.full_name))).all()
+        )
+
+        filtered: list[dict[str, Any]] = []
+        status_cf = status_name.strip().casefold() if status_name and not is_pg else None
+        cand_cf = candidate_name.strip().casefold() if candidate_name and not is_pg else None
+        search_cf = search.strip().casefold() if search and search.strip() and not is_pg else None
+
+        for h in rows:
+            ctx = parse_context_snapshot(h.context_snapshot)
+            if status_cf and not (
+                h.status_name_snapshot and status_cf in h.status_name_snapshot.casefold()
+            ):
+                continue
+            if cand_cf and not (
+                h.candidate_name_snapshot and cand_cf in h.candidate_name_snapshot.casefold()
+            ):
+                continue
+            if search_cf and not _history_matches_search(h, ctx, search_cf):
+                continue
+
+            changes_parsed = {}
+            if h.changes:
+                try:
+                    loaded = json.loads(h.changes)
+                    if isinstance(loaded, dict):
+                        changes_parsed = loaded
+                except (ValueError, TypeError):
+                    pass
+
+            rec_name = (
+                ctx.get("recruiter_name")
+                if ctx
+                else (user_names.get(h.recruiter_id_snapshot) if h.recruiter_id_snapshot else None)
+            )
+            filtered.append({
+                "id": h.id,
+                "vacancy_id": h.vacancy_id,
+                "vacancy_code": ctx.get("vacancy_code") if ctx else None,
+                "vacancy_snapshot": h.vacancy_snapshot,
+                "project_id": h.project_id_snapshot,
+                "project_name": ctx.get("project_name") if ctx else None,
+                "action_type": h.action_type,
+                "changes": h.changes,
+                "changes_parsed": changes_parsed,
+                "context_snapshot": ctx,
+                "candidate_name_snapshot": h.candidate_name_snapshot,
+                "recruiter_id_snapshot": h.recruiter_id_snapshot,
+                "recruiter_name_snapshot": rec_name,
+                "status_name_snapshot": h.status_name_snapshot,
+                "created_at": h.created_at,
+                "user": (
+                    {
+                        "id": h.user.id,
+                        "full_name": h.user.full_name,
+                        "role": h.user.role.value if hasattr(h.user.role, "value") else str(h.user.role),
+                    }
+                    if h.user
+                    else None
+                ),
+            })
+
+        total = len(filtered)
+        paged = filtered[skip: skip + limit] if limit > 0 else filtered[skip:]
+        return {"items": paged, "total": total}
+
+
+class HistoryBackfillService:
+    """
+    Идемпотентное восстановление исторических снимков VacancyHistory и событий
+    финальных этапов / офферов (VacancyCandidateEvent) из накопленной истории.
+    """
+
+    def __init__(self, db: AsyncSession):
+        self.db = db
+
+    @staticmethod
+    def _rewind_state_from_changes(
+        state: dict[str, Any],
+        changes: dict[str, Any],
+        refs: dict[str, Any],
+    ) -> None:
+        """Откатывает state на шаг назад по полям old из VacancyHistory.changes."""
+        label_map = {
+            "Должность": ("str", "vacancy_name"),
+            "ID вакансии": ("str", "vacancy_ext_id"),
+            "Статус вакансии": ("dict", DictionaryType.VACANCY_STATUS.value, "status_id", "status_name"),
+            "Проект": ("dict", DictionaryType.PROJECT.value, "project_id", "project_name"),
+            "Блок": ("dict", DictionaryType.BLOCK.value, "block_id", "block_name"),
+            "Административный руководитель": ("dict", DictionaryType.ADMIN_MANAGER.value, "admin_manager_id", "admin_manager_name"),
+            "Источник найма": ("dict", DictionaryType.SOURCE.value, "source_id", "source_name"),
+            "Рекрутер": ("user", "recruiter_id", "recruiter_name"),
+            "Дополнительный рекрутер": ("user", "co_recruiter_id", "co_recruiter_name"),
+            "ФИО кандидата": ("str", "candidate_name"),
+            "Компания кандидата": ("str", "candidate_company"),
+            "Зарплата (Gross)": ("int", "salary_gross"),
+            "Причина отказа от оффера": ("str", "offer_rejection_reason"),
+        }
+        for label, entry in changes.items():
+            if not isinstance(entry, dict) or label not in label_map:
+                continue
+            spec = label_map[label]
+            old_raw = _parse_snap_str(entry.get("old"))
+            kind = spec[0]
+            if kind == "str":
+                state[spec[1]] = old_raw
+            elif kind == "int":
+                state[spec[1]] = _parse_snap_int(old_raw) if old_raw else None
+            elif kind == "dict":
+                dtype, id_key, name_key = spec[1], spec[2], spec[3]
+                state[name_key] = old_raw
+                state[id_key] = (
+                    refs["dict_exact_lookup"].get((dtype, old_raw))
+                    or refs["dict_lower_lookup"].get((dtype, old_raw.lower()))
+                    if old_raw
+                    else None
+                )
+            elif kind == "user":
+                id_key, name_key = spec[1], spec[2]
+                state[name_key] = old_raw
+                state[id_key] = (
+                    refs["user_exact_lookup"].get(old_raw)
+                    or refs["user_lower_lookup"].get(old_raw.lower())
+                    if old_raw
+                    else None
+                )
+
+    @staticmethod
+    def _state_to_context(state: dict[str, Any], vacancy_id: Optional[int]) -> dict[str, Any]:
+        return {
+            "vacancy_id": vacancy_id,
+            "vacancy_code": state.get("vacancy_ext_id"),
+            "position_name": state.get("vacancy_name"),
+            "project_id": state.get("project_id"),
+            "project_name": state.get("project_name"),
+            "block_id": state.get("block_id"),
+            "block_name": state.get("block_name"),
+            "status_id": state.get("status_id"),
+            "status_name": state.get("status_name"),
+            "recruiter_id": state.get("recruiter_id"),
+            "recruiter_name": state.get("recruiter_name"),
+            "co_recruiter_id": state.get("co_recruiter_id"),
+            "co_recruiter_name": state.get("co_recruiter_name"),
+            "admin_manager_name": state.get("admin_manager_name"),
+            "candidate_name": normalize_candidate_name(state.get("candidate_name")),
+            "candidate_company": state.get("candidate_company"),
+            "source_id": state.get("source_id"),
+            "source_name": state.get("source_name"),
+            "salary_gross": state.get("salary_gross"),
+            "offer_rejection_reason": _parse_snap_str(state.get("offer_rejection_reason")),
+        }
+
+    def _detect_historical_candidate_trigger(
+        self,
+        h: VacancyHistory,
+        changes: dict[str, Any],
+        state_after: dict[str, Any],
+    ) -> Optional[dict[str, Any]]:
+        status_chg = changes.get("Статус вакансии") if isinstance(changes.get("Статус вакансии"), dict) else None
+        cand_chg = changes.get("ФИО кандидата") if isinstance(changes.get("ФИО кандидата"), dict) else None
+        reason_chg = changes.get("Причина отказа от оффера") if isinstance(changes.get("Причина отказа от оффера"), dict) else None
+        offer_made_chg = changes.get("Оффер сделан") if isinstance(changes.get("Оффер сделан"), dict) else None
+        offer_acc_chg = changes.get("Оффер принят") if isinstance(changes.get("Оффер принят"), dict) else None
+
+        cand_now = normalize_candidate_name(state_after.get("candidate_name"))
+        if not cand_now and cand_chg:
+            cand_now = normalize_candidate_name(cand_chg.get("new")) or normalize_candidate_name(cand_chg.get("old"))
+        if not cand_now:
+            return None
+
+        new_status = _parse_snap_str(status_chg.get("new")) if status_chg else None
+        new_reason = _parse_snap_str(reason_chg.get("new")) if reason_chg else None
+        made_delta = (
+            _parse_snap_int(offer_made_chg.get("new")) - _parse_snap_int(offer_made_chg.get("old"))
+            if offer_made_chg
+            else 0
+        )
+        acc_delta = (
+            _parse_snap_int(offer_acc_chg.get("new")) - _parse_snap_int(offer_acc_chg.get("old"))
+            if offer_acc_chg
+            else 0
+        )
+
+        stage: Optional[str] = None
+        if h.action_type == "OFFER_REJECTION" or new_reason:
+            stage = "Отказ от оффера"
+        elif h.action_type in ("CREATE", "UPDATE"):
+            if acc_delta > 0 and state_after.get("status_name") not in ("Подготовка документов", "Выход"):
+                stage = "Оффер принят"
+            elif new_status in VACANCY_AUTO_SYNC_STAGES:
+                stage = new_status
+            elif made_delta > 0:
+                stage = "Оффер"
+            elif cand_chg and _parse_snap_str(cand_chg.get("new")) and state_after.get("status_name") in VACANCY_AUTO_SYNC_STAGES:
+                stage = state_after.get("status_name")
+        elif h.action_type == "REPORT":
+            if acc_delta > 0:
+                stage = "Оффер принят"
+            elif made_delta > 0:
+                stage = "Оффер"
+
+        if not stage:
+            return None
+
+        ev_date = _resolve_history_event_date(h.action_type, changes, h.created_at) or local_today()
+        _, wk, yr = resolve_event_week(ev_date)
+        return {
+            "legacy_history_id": h.id,
+            "vacancy_id": h.vacancy_id,
+            "state": dict(state_after),
+            "candidate_name": cand_now,
+            "stage": stage,
+            "is_offer": stage in OFFER_STAGES,
+            "offer_rejection_reason": new_reason or _parse_snap_str(state_after.get("offer_rejection_reason")),
+            "event_date": ev_date,
+            "week_number": wk,
+            "year": yr,
+            "created_by_id": h.user_id,
+            "created_by_name": h.user.full_name if h.user else None,
+        }
+
+    async def run_backfill(self, dry_run: bool = True) -> dict[str, Any]:
+        refs = await load_reference_maps(self.db)
+
+        vacs = (
+            await self.db.execute(
+                select(Vacancy).options(
+                    selectinload(Vacancy.status),
+                    selectinload(Vacancy.project),
+                    selectinload(Vacancy.block),
+                    selectinload(Vacancy.admin_manager),
+                    selectinload(Vacancy.source),
+                    selectinload(Vacancy.recruiter),
+                    selectinload(Vacancy.co_recruiter),
+                    selectinload(Vacancy.level),
+                    selectinload(Vacancy.it_role),
+                    selectinload(Vacancy.team_lead),
+                    selectinload(Vacancy.city),
+                    selectinload(Vacancy.internal_transfer),
+                    selectinload(Vacancy.replacement_type),
+                    selectinload(Vacancy.employment_type),
+                    selectinload(Vacancy.feasibility),
+                )
+            )
+        ).scalars().all()
+        vac_map: dict[int, Vacancy] = {v.id: v for v in vacs}
+
+        hist_rows = (
+            await self.db.execute(
+                select(VacancyHistory)
+                .options(selectinload(VacancyHistory.user))
+                .order_by(VacancyHistory.created_at.asc(), VacancyHistory.id.asc())
+            )
+        ).scalars().all()
+
+        existing_events = (
+            await self.db.execute(select(VacancyCandidateEvent))
+        ).scalars().all()
+        existing_legacy_ids: set[int] = {
+            e.legacy_history_id for e in existing_events if e.legacy_history_id is not None
+        }
+        existing_dedup_keys: set[tuple[Optional[int], str, int, int]] = set()
+        existing_vac_cand_pairs: set[tuple[Optional[int], str]] = set()
+        for e in existing_events:
+            c_norm = normalize_candidate_name(e.candidate_name)
+            if c_norm:
+                existing_dedup_keys.add((e.vacancy_id, c_norm.casefold(), e.week_number, e.year))
+                existing_vac_cand_pairs.add((e.vacancy_id, c_norm.casefold()))
+
+        hist_by_vac: dict[Optional[int], list[VacancyHistory]] = defaultdict(list)
+        for h in hist_rows:
+            hist_by_vac[h.vacancy_id].append(h)
+
+        snapshots_to_fill = 0
+        snapshots_filled = 0
+        candidate_proposals: list[dict[str, Any]] = []
+        skipped_existing = 0
+
+        for vid, entries in hist_by_vac.items():
+            if vid is not None and vid in vac_map:
+                state = _baseline_vacancy_dict(vac_map[vid])
+            else:
+                state = {"vacancy_name": entries[-1].vacancy_snapshot if entries else None}
+
+            # Rewind newest -> oldest so each row sees exact post-change state
+            for h in reversed(entries):
+                changes: dict[str, Any] = {}
+                if h.changes:
+                    try:
+                        parsed = json.loads(h.changes)
+                        if isinstance(parsed, dict):
+                            changes = parsed
+                    except (ValueError, TypeError):
+                        pass
+
+                ctx = self._state_to_context(state, vid)
+                if not h.context_snapshot:
+                    snapshots_to_fill += 1
+                    if not dry_run:
+                        h.context_snapshot = serialize_context_snapshot(ctx)
+                        h.candidate_name_snapshot = ctx.get("candidate_name")
+                        h.recruiter_id_snapshot = ctx.get("recruiter_id")
+                        h.status_name_snapshot = ctx.get("status_name")
+                        h.project_id_snapshot = ctx.get("project_id")
+                        snapshots_filled += 1
+
+                if vid is not None:
+                    prop = self._detect_historical_candidate_trigger(h, changes, state)
+                    if prop is not None:
+                        candidate_proposals.append(prop)
+
+                if h.action_type in ("UPDATE", "CREATE", "OFFER_REJECTION") and changes:
+                    self._rewind_state_from_changes(state, changes, refs)
+
+        # Keep chronological order and collapse stage progressions for same (vacancy, candidate) within 45 days
+        candidate_proposals.sort(key=lambda p: (p["event_date"], p["legacy_history_id"] or 0))
+        clusters_by_cand: dict[tuple[Optional[int], str], list[dict[str, Any]]] = defaultdict(list)
+        for prop in candidate_proposals:
+            pair_key = (prop["vacancy_id"], prop["candidate_name"].casefold())
+            cand_clusters = clusters_by_cand[pair_key]
+            prop_ids = {prop["legacy_history_id"]} if prop["legacy_history_id"] is not None else set()
+            if cand_clusters and (prop["event_date"] - cand_clusters[-1]["event_date"]).days <= 45:
+                prev = cand_clusters[-1]
+                prev["legacy_history_ids"].update(prop_ids)
+                prev["legacy_history_id"] = prop["legacy_history_id"] or prev["legacy_history_id"]
+                prev["state"] = prop["state"]
+                prev["stage"] = prop["stage"]
+                prev["is_offer"] = prev["is_offer"] or prop["is_offer"]
+                prev["offer_rejection_reason"] = (
+                    prop["offer_rejection_reason"] or prev["offer_rejection_reason"]
+                )
+                prev["event_date"] = prop["event_date"]
+                prev["week_number"] = prop["week_number"]
+                prev["year"] = prop["year"]
+                prev["created_by_id"] = prop["created_by_id"] or prev["created_by_id"]
+                prev["created_by_name"] = prop["created_by_name"] or prev["created_by_name"]
+            else:
+                cand_clusters.append({**prop, "legacy_history_ids": set(prop_ids)})
+
+        final_to_create: list[dict[str, Any]] = []
+        for pair_key, cand_clusters in clusters_by_cand.items():
+            for prop in cand_clusters:
+                week_key = (prop["vacancy_id"], prop["candidate_name"].casefold(), prop["week_number"], prop["year"])
+                if (prop["legacy_history_ids"] & existing_legacy_ids) or (week_key in existing_dedup_keys):
+                    skipped_existing += 1
+                    continue
+                existing_vac_cand_pairs.add(pair_key)
+                final_to_create.append(prop)
+
+        # Fallback for vacancies with current candidate in final stage / rejection reason and zero prior events
+        for vac in vacs:
+            cand = normalize_candidate_name(vac.candidate_name)
+            if not cand:
+                continue
+            status_val = vac.status.value if vac.status else None
+            reason_val = _parse_snap_str(vac.offer_rejection_reason)
+            if status_val not in VACANCY_AUTO_SYNC_STAGES and not reason_val:
+                continue
+            if (vac.id, cand.casefold()) in existing_vac_cand_pairs:
+                continue
+            ev_date = vac.status_changed_at or vac.open_date or to_local_date(vac.created_at) or local_today()
+            _, wk, yr = resolve_event_week(ev_date)
+            stage = "Отказ от оффера" if reason_val else status_val
+            state_v = _baseline_vacancy_dict(vac)
+            final_to_create.append({
+                "legacy_history_id": None,
+                "vacancy_id": vac.id,
+                "state": state_v,
+                "candidate_name": cand,
+                "stage": stage,
+                "is_offer": stage in OFFER_STAGES,
+                "offer_rejection_reason": reason_val,
+                "event_date": ev_date,
+                "week_number": wk,
+                "year": yr,
+                "created_by_id": vac.recruiter_id,
+                "created_by_name": vac.recruiter.full_name if vac.recruiter else None,
+            })
+
+        created_count = 0
+        if not dry_run:
+            for prop in final_to_create:
+                st = prop["state"]
+                ev = VacancyCandidateEvent(
+                    vacancy_id=prop["vacancy_id"],
+                    vacancy_code=st.get("vacancy_ext_id"),
+                    position_name=st.get("vacancy_name") or f"Вакансия #{prop['vacancy_id']}",
+                    project_id=st.get("project_id"),
+                    project_name=st.get("project_name"),
+                    block_id=st.get("block_id"),
+                    block_name=st.get("block_name"),
+                    admin_manager_name=st.get("admin_manager_name"),
+                    candidate_name=prop["candidate_name"],
+                    candidate_company=st.get("candidate_company"),
+                    source_id=st.get("source_id"),
+                    source_name=st.get("source_name"),
+                    salary_gross=st.get("salary_gross"),
+                    owner_recruiter_id=st.get("recruiter_id"),
+                    owner_recruiter_name=st.get("recruiter_name"),
+                    co_recruiter_id=st.get("co_recruiter_id"),
+                    co_recruiter_name=st.get("co_recruiter_name"),
+                    stage=prop["stage"],
+                    is_offer=prop["is_offer"],
+                    offer_rejection_reason=prop["offer_rejection_reason"],
+                    event_date=prop["event_date"],
+                    week_number=prop["week_number"],
+                    year=prop["year"],
+                    comment=st.get("comment"),
+                    created_by_id=prop["created_by_id"],
+                    created_by_name=prop["created_by_name"],
+                    is_migrated=True,
+                    legacy_history_id=prop["legacy_history_id"],
+                )
+                self.db.add(ev)
+                created_count += 1
+            await self.db.commit()
+
+        preview = [
+            {
+                "vacancy_id": p["vacancy_id"],
+                "vacancy_code": p["state"].get("vacancy_ext_id"),
+                "position_name": p["state"].get("vacancy_name"),
+                "candidate_name": p["candidate_name"],
+                "stage": p["stage"],
+                "offer_rejection_reason": p["offer_rejection_reason"],
+                "owner_recruiter_name": p["state"].get("recruiter_name"),
+                "event_date": str(p["event_date"]),
+                "week_number": p["week_number"],
+                "year": p["year"],
+            }
+            for p in final_to_create[:25]
+        ]
+
+        return {
+            "dry_run": dry_run,
+            "history_snapshots_to_fill": snapshots_to_fill,
+            "history_snapshots_filled": snapshots_filled,
+            "candidate_events_to_create": len(final_to_create),
+            "candidate_events_created": created_count,
+            "candidate_events_skipped_existing": skipped_existing,
+            "preview_candidates": preview,
+        }

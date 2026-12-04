@@ -2,20 +2,22 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Drawer, Tag, Space, DatePicker, Spin,
-  Empty, Typography, Button, Tooltip, Collapse, theme, Tabs, Badge,
+  Drawer, Tag, Space, DatePicker, Spin, Input, Popconfirm,
+  Empty, Typography, Button, Tooltip, Collapse, theme, Tabs,
 } from 'antd';
 import {
   EditOutlined, PlusCircleOutlined, DeleteOutlined,
   UserOutlined, ClockCircleOutlined, ReloadOutlined,
   UserSwitchOutlined, FileTextOutlined, UserDeleteOutlined,
-  RightOutlined, CloseCircleOutlined,
+  RightOutlined, CloseCircleOutlined, TeamOutlined, PlusOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import 'dayjs/locale/ru';
 import { api } from '../App';
+import { tokenStorage } from '../tokenStorage';
 import useIsMobile from '../hooks/useIsMobile';
+import CandidateEventModal, { getStageTagColor } from './CandidateEventModal';
 
 dayjs.extend(isoWeek);
 dayjs.locale('ru');
@@ -32,6 +34,7 @@ const ACTION_CONFIG = {
   UNDELEGATE:      { color: '#722ed1', icon: <UserDeleteOutlined />,    label: 'Отзыв делегирования',       tagColor: 'purple'     },
   REPORT:          { color: '#13c2c2', icon: <FileTextOutlined />,      label: 'Отчёт',                     tagColor: 'cyan'       },
   OFFER_REJECTION: { color: '#fa541c', icon: <CloseCircleOutlined />,  label: 'Причина отказа от оффера',  tagColor: 'volcano'    },
+  CANDIDATE_EVENT: { color: '#4f46e5', icon: <TeamOutlined />,         label: 'Кандидат / оффер',          tagColor: 'blue'       },
 };
 const getCfg = (t) => ACTION_CONFIG[t] || ACTION_CONFIG.UPDATE;
 
@@ -100,6 +103,18 @@ const HistoryItem = ({ record }) => {
         <UserOutlined style={{ marginRight: 4, color: token.colorTextSecondary }} />
         {userName}<Text type="secondary" style={{ fontSize: 12 }}>{roleLabel}</Text>
       </Text>
+
+      {record.candidate_name_snapshot && (
+        <Tag style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}>
+          {record.candidate_name_snapshot}
+        </Tag>
+      )}
+
+      {record.status_name_snapshot && (
+        <Tag color={getStageTagColor(record.status_name_snapshot)} style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}>
+          {record.status_name_snapshot}
+        </Tag>
+      )}
 
       <div style={{ flex: 1 }} />
 
@@ -184,12 +199,23 @@ const HistoryItem = ({ record }) => {
   );
 };
 
-const VacancyHistoryDrawer = ({ vacancy, open, onClose }) => {
+const VacancyHistoryDrawer = ({ vacancy, open, onClose, onCandidateChanged }) => {
   const { token } = theme.useToken();
   const isMobile = useIsMobile();
+  const [user] = useState(() => tokenStorage.getUser() || {});
   const [records, setRecords] = useState([]);
+  const [candidates, setCandidates] = useState([]);
+  const [eventOptions, setEventOptions] = useState({
+    stages: [],
+    recruiters: [],
+    sources: [],
+    rejection_reasons: [],
+  });
   const [loading, setLoading] = useState(false);
   const [dateRange, setDateRange] = useState(null);
+  const [searchText, setSearchText] = useState('');
+  const [candModalOpen, setCandModalOpen] = useState(false);
+  const [editingCandidate, setEditingCandidate] = useState(null);
 
   const fetchHistory = useCallback(async (range) => {
     if (!vacancy?.id) return;
@@ -200,8 +226,14 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose }) => {
         sp.append('start_date', range[0].format('YYYY-MM-DD'));
         sp.append('end_date', range[1].format('YYYY-MM-DD'));
       }
-      const res = await api.get(`/vacancies/${vacancy.id}/history?${sp.toString()}`);
-      setRecords(res.data || []);
+      const [histRes, candRes, optRes] = await Promise.all([
+        api.get(`/vacancies/${vacancy.id}/history?${sp.toString()}`),
+        api.get(`/events/candidates?vacancy_id=${vacancy.id}&limit=100`).catch(() => ({ data: { items: [] } })),
+        api.get('/events/options').catch(() => ({ data: null })),
+      ]);
+      setRecords(histRes.data || []);
+      setCandidates(candRes.data?.items || []);
+      if (optRes?.data) setEventOptions(optRes.data);
     } catch (error) {
       console.error('Failed to load history', error);
       setRecords([]);
@@ -211,9 +243,14 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose }) => {
   }, [vacancy?.id]);
 
   useEffect(() => {
-    if (open && vacancy?.id) { setDateRange(null); fetchHistory(null); }
+    if (open && vacancy?.id) {
+      setDateRange(null);
+      setSearchText('');
+      fetchHistory(null);
+    }
     if (!open) {
       setRecords([]);
+      setCandidates([]);
       setActiveTab('ALL');
     }
   }, [open, vacancy?.id, fetchHistory]);
@@ -231,24 +268,62 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose }) => {
     return false;
   };
 
-  const getFilteredRecords = (tab) => {
-    if (tab === 'ALL') return records;
-    if (tab === 'OFFER_REJECTION') return records.filter(isOfferRejectionRecord);
-    if (tab === 'UPDATE') return records.filter(r => r.action_type === 'UPDATE');
-    if (tab === 'REPORT') return records.filter(r => r.action_type === 'REPORT');
-    if (tab === 'CREATE') return records.filter(r => r.action_type === 'CREATE');
-    return records.filter(r => r.action_type === tab);
+  const searchLower = searchText.trim().toLowerCase();
+
+  const matchesSearchHistory = (r) => {
+    if (!searchLower) return true;
+    const vals = [
+      r.candidate_name_snapshot,
+      r.status_name_snapshot,
+      r.user?.full_name,
+      r.changes ? JSON.stringify(r.changes) : '',
+    ];
+    return vals.some((v) => v && String(v).toLowerCase().includes(searchLower));
   };
+
+  const getFilteredRecords = (tab) => {
+    let base = records;
+    if (tab === 'OFFER_REJECTION') base = records.filter(isOfferRejectionRecord);
+    else if (tab === 'UPDATE') base = records.filter(r => r.action_type === 'UPDATE');
+    else if (tab === 'REPORT') base = records.filter(r => r.action_type === 'REPORT');
+    else if (tab === 'CREATE') base = records.filter(r => r.action_type === 'CREATE');
+    else if (tab !== 'ALL') base = records.filter(r => r.action_type === tab);
+    return searchLower ? base.filter(matchesSearchHistory) : base;
+  };
+
+  const filteredCandidates = searchLower
+    ? candidates.filter((c) =>
+        [c.candidate_name, c.stage, c.offer_rejection_reason, c.owner_recruiter_name, c.comment]
+          .some((v) => v && String(v).toLowerCase().includes(searchLower))
+      )
+    : candidates;
 
   const filteredRecords = getFilteredRecords(activeTab);
 
   const countAll = records.length;
+  const countCandidates = candidates.length;
   const countUpdate = records.filter(r => r.action_type === 'UPDATE').length;
   const countReport = records.filter(r => r.action_type === 'REPORT').length;
   const countCreate = records.filter(r => r.action_type === 'CREATE').length;
   const countRejection = records.filter(isOfferRejectionRecord).length;
 
+  const handleDeleteCand = async (evId) => {
+    try {
+      await api.delete(`/events/candidates/${evId}`);
+      fetchHistory(dateRange);
+      onCandidateChanged?.();
+    } catch {
+      // handled cleanly
+    }
+  };
+
   const tabItems = [
+    {
+      key: 'CANDIDATES',
+      label: (
+        <span><TeamOutlined /> Кандидаты {countCandidates > 0 && <Tag color="blue" style={{ marginLeft: 4, borderRadius: 10, fontSize: 11 }}>{countCandidates}</Tag>}</span>
+      ),
+    },
     {
       key: 'ALL',
       label: (
@@ -314,10 +389,25 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose }) => {
       width={isMobile ? '100%' : 900}
       destroyOnClose
       extra={
-        <Tooltip title="Обновить">
-          <Button icon={<ReloadOutlined />} size="small" loading={loading}
-            onClick={() => fetchHistory(dateRange)} />
-        </Tooltip>
+        <Space size={8}>
+          {vacancy?.id && (
+            <Button
+              size="small"
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => {
+                setEditingCandidate(null);
+                setCandModalOpen(true);
+              }}
+            >
+              Кандидат
+            </Button>
+          )}
+          <Tooltip title="Обновить">
+            <Button icon={<ReloadOutlined />} size="small" loading={loading}
+              onClick={() => fetchHistory(dateRange)} />
+          </Tooltip>
+        </Space>
       }
     >
       <div style={{
@@ -325,6 +415,14 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose }) => {
         background: token.colorFillAlter, borderRadius: 6, border: `1px solid ${token.colorBorderSecondary}`,
         display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
       }}>
+        <Input.Search
+          size="small"
+          allowClear
+          placeholder="Поиск..."
+          value={searchText}
+          onChange={(e) => setSearchText(e.target.value)}
+          style={{ width: isMobile ? '100%' : 200 }}
+        />
         <Text type="secondary" style={{ fontSize: 12 }}>Период:</Text>
         <RangePicker
           value={dateRange} onChange={handleRange}
@@ -332,7 +430,7 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose }) => {
           getPopupContainer={() => document.body} allowClear size="small"
         />
         {dateRange && <Button size="small" onClick={() => handleRange(null)}>Сбросить</Button>}
-        {!loading && filteredRecords.length > 0 && (
+        {!loading && activeTab !== 'CANDIDATES' && filteredRecords.length > 0 && (
           <Text type="secondary" style={{ fontSize: 12, marginLeft: 'auto' }}>
             {filteredRecords.length} {filteredRecords.length === 1 ? 'запись' : filteredRecords.length < 5 ? 'записи' : 'записей'}
           </Text>
@@ -348,7 +446,68 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose }) => {
       />
 
       <Spin spinning={loading}>
-        {!loading && filteredRecords.length === 0 ? (
+        {activeTab === 'CANDIDATES' ? (
+          filteredCandidates.length === 0 ? (
+            <Empty description="Нет зафиксированных финалистов" style={{ marginTop: 40 }} />
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {filteredCandidates.map((ev) => (
+                <div
+                  key={ev.id}
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    border: `1px solid ${token.colorBorderSecondary}`,
+                    background: token.colorFillAlter,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <Text strong style={{ fontSize: 13 }}>{ev.candidate_name}</Text>
+                    <Tag color={getStageTagColor(ev.stage)} style={{ margin: 0 }}>{ev.stage}</Tag>
+                    <Tag style={{ margin: 0 }}>Нед. {ev.week_number}, {ev.year}</Tag>
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      {ev.event_date ? dayjs(ev.event_date).format('DD.MM.YYYY') : ''}
+                    </Text>
+                    <div style={{ flex: 1 }} />
+                    <Space size={2}>
+                      <Button
+                        type="text"
+                        size="small"
+                        icon={<EditOutlined />}
+                        onClick={() => {
+                          setEditingCandidate(ev);
+                          setCandModalOpen(true);
+                        }}
+                      />
+                      <Popconfirm
+                        title="Удалить запись?"
+                        okText="Удалить"
+                        cancelText="Нет"
+                        onConfirm={() => handleDeleteCand(ev.id)}
+                      >
+                        <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+                      </Popconfirm>
+                    </Space>
+                  </div>
+                  <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12 }}>
+                    {ev.owner_recruiter_name && (
+                      <Text type="secondary">Рекрутер: {ev.owner_recruiter_name}</Text>
+                    )}
+                    {ev.offer_rejection_reason && (
+                      <Text style={{ color: token.colorErrorText }}>
+                        Причина отказа: {ev.offer_rejection_reason}
+                      </Text>
+                    )}
+                    {ev.comment && <Text type="secondary">{ev.comment}</Text>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )
+        ) : !loading && filteredRecords.length === 0 ? (
           <Empty
             description={getEmptyDesc()}
             style={{ marginTop: 40 }}
@@ -370,6 +529,25 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose }) => {
           </div>
         )}
       </Spin>
+
+      <CandidateEventModal
+        open={candModalOpen}
+        onCancel={() => {
+          setCandModalOpen(false);
+          setEditingCandidate(null);
+        }}
+        onSaved={() => {
+          fetchHistory(dateRange);
+          onCandidateChanged?.();
+        }}
+        initialEvent={editingCandidate}
+        presetVacancy={editingCandidate ? null : vacancy}
+        recruitersOptions={eventOptions.recruiters || []}
+        sourcesOptions={eventOptions.sources || []}
+        rejectionReasonsOptions={eventOptions.rejection_reasons || []}
+        stagesOptions={eventOptions.stages || []}
+        currentUser={user}
+      />
     </Drawer>
   );
 };

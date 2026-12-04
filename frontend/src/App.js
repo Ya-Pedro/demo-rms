@@ -18,6 +18,7 @@ import {
   EditOutlined,
   ApiOutlined,
   MailOutlined,
+  AuditOutlined,
 } from '@ant-design/icons';
 
 export const ThemeContext = createContext({
@@ -36,6 +37,7 @@ import DashboardPage from './pages/DashboardPage';
 import DictionaryPage from './pages/DictionaryPage';
 import UsersPage from './pages/UsersPage';
 import ReportsPage from './pages/ReportsPage';
+import EventsPage from './pages/EventsPage';
 import DashboardsPage from './pages/DashboardsPage';
 import NotesPage from './pages/NotesPage';
 import IntegrationsPage from './pages/IntegrationsPage';
@@ -386,6 +388,7 @@ const MainLayout = ({ children }) => {
     if (path === '/dictionary') return 'dictionary';
     if (path === '/users') return 'users';
     if (path === '/reports') return 'reports';
+    if (path === '/events') return 'events';
     if (path === '/notes') return 'notes';
     if (path === '/dashboards') return 'dashboards';
     if (path === '/integrations') return 'integrations';
@@ -444,6 +447,13 @@ const MainLayout = ({ children }) => {
     icon: <FileTextOutlined />,
     label: 'Отчеты',
     onClick: () => navigate('/reports'),
+  });
+
+  menuItems.push({
+    key: 'events',
+    icon: <AuditOutlined />,
+    label: 'История и офферы',
+    onClick: () => navigate('/events'),
   });
 
   menuItems.push({
@@ -777,6 +787,14 @@ function App() {
                 element={
                   <ProtectedRoute>
                     <ReportsPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/events"
+                element={
+                  <ProtectedRoute>
+                    <EventsPage />
                   </ProtectedRoute>
                 }
               />
