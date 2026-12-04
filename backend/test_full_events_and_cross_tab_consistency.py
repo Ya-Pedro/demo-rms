@@ -678,19 +678,16 @@ async def test_rbac_delete_preferences_and_negative_cases(cross_ctx):
     assert (await client.patch(f"/api/events/candidates/{ev['id']}", headers=_hdr(6), json={"stage": "Выход"})).status_code == 403
     assert (await client.delete(f"/api/events/candidates/{ev['id']}", headers=_hdr(6))).status_code == 403
 
-    # History delete strictly SUPERADMIN only (recruiter=403, admin=403, superadmin=200)
+    # History deletion endpoints are completely removed even for SUPERADMIN; backfill RBAC stays enforced
     hist_items = (await client.get("/api/events/history", headers=_hdr(1))).json()["items"]
     assert len(hist_items) >= 2
-    hid1, hid2 = hist_items[0]["id"], hist_items[1]["id"]
+    hid1 = hist_items[0]["id"]
 
-    assert (await client.delete(f"/api/events/history/{hid1}", headers=_hdr(3))).status_code == 403
-    assert (await client.delete(f"/api/events/history/{hid1}", headers=_hdr(2))).status_code == 403
-    assert (await client.post("/api/events/history/bulk-delete", headers=_hdr(2), json={"ids": [hid1]})).status_code == 403
+    for uid in (3, 2, 1):
+        assert (await client.delete(f"/api/events/history/{hid1}", headers=_hdr(uid))).status_code in (404, 405)
+        assert (await client.post("/api/events/history/bulk-delete", headers=_hdr(uid), json={"ids": [hid1]})).status_code in (404, 405)
     assert (await client.post("/api/events/backfill", headers=_hdr(3))).status_code == 403
     assert (await client.post("/api/events/backfill?dry_run=true", headers=_hdr(2))).status_code == 200
-
-    assert (await client.delete(f"/api/events/history/{hid1}", headers=_hdr(1))).status_code == 204
-    assert (await client.post("/api/events/history/bulk-delete", headers=_hdr(1), json={"ids": [hid2]})).json()["deleted"] == 1
 
     # Preferences per-account isolation (admin=2 vs superadmin=1) + recruiter 403
     assert (await client.put("/api/events/preferences", headers=_hdr(3), json={"candidates": {}})).status_code == 403
@@ -961,12 +958,12 @@ async def test_events_admin_manager_vacancy_code_filters_and_filtered_bulk_delet
     hdrs = [ws.cell(1, c).value for c in range(1, ws.max_column + 1)]
     assert "Адм. руководитель" in hdrs
 
-    # 4. Critical regression: bulk-delete with delete_all=True AND active filter MUST NOT wipe unfiltered rows!
+    # 4. History entries are immutable: history delete endpoints return 404/405 even for SUPERADMIN
     hist_before = (await client.get("/api/events/history", headers=_hdr(1))).json()
-    del_only_before = (
+    del_only = (
         await client.get("/api/events/history", headers=_hdr(1), params={"action_type": ["DELETE"]})
     ).json()
-    assert del_only_before["total"] == 1
+    assert del_only["total"] == 1
     assert hist_before["total"] > 1
 
     bulk_del = await client.post(
@@ -974,31 +971,6 @@ async def test_events_admin_manager_vacancy_code_filters_and_filtered_bulk_delet
         headers=_hdr(1),
         json={"delete_all": True, "action_type": ["DELETE"]},
     )
-    assert bulk_del.status_code == 200
-    assert bulk_del.json()["deleted"] == 1
-
-    hist_after_del = (await client.get("/api/events/history", headers=_hdr(1))).json()
-    assert hist_after_del["total"] == hist_before["total"] - 1
-    assert all(item["action_type"] != "DELETE" for item in hist_after_del["items"])
-
-    # Filtered bulk-delete by vacancy_code removes only matching vacancy's history
-    bulk_code = await client.post(
-        "/api/events/history/bulk-delete",
-        headers=_hdr(1),
-        json={"delete_all": True, "vacancy_code": v2_code},
-    )
-    assert bulk_code.status_code == 200
-    assert bulk_code.json()["deleted"] >= 2
-    hist_remaining = (await client.get("/api/events/history", headers=_hdr(1))).json()
-    assert {item["vacancy_code"] for item in hist_remaining["items"]} == {v1_code, v_del["vacancy_id"]}
-
-    bulk_del_vac = await client.post(
-        "/api/events/history/bulk-delete",
-        headers=_hdr(1),
-        json={"delete_all": True, "vacancy_code": v_del["vacancy_id"]},
-    )
-    assert bulk_del_vac.status_code == 200
-    assert bulk_del_vac.json()["deleted"] == 1
-    hist_only_v1 = (await client.get("/api/events/history", headers=_hdr(1))).json()
-    assert hist_only_v1["total"] == hist_code["total"]
-    assert all(item["vacancy_code"] == v1_code for item in hist_only_v1["items"])
+    assert bulk_del.status_code in (404, 405)
+    hist_after = (await client.get("/api/events/history", headers=_hdr(1))).json()
+    assert hist_after["total"] == hist_before["total"]

@@ -656,23 +656,11 @@ async def test_superadmin_history_delete_and_per_account_preferences(test_ctx):
     assert hist["total"] >= 3
     ids = [row["id"] for row in hist["items"]]
 
-    # Recruiter & Admin MUST get 403 on single or bulk history deletion
-    assert (await client.delete(f"/api/events/history/{ids[0]}", headers=h_rec)).status_code == 403
-    assert (await client.delete(f"/api/events/history/{ids[0]}", headers=h_admin)).status_code == 403
-    assert (
-        await client.post("/api/events/history/bulk-delete", headers=h_admin, json={"ids": ids[:2]})
-    ).status_code == 403
-
-    # Superadmin deletes single entry, then bulk-deletes remaining
-    assert (await client.delete(f"/api/events/history/{ids[0]}", headers=h_super)).status_code == 204
-    bulk_res = await client.post(
-        "/api/events/history/bulk-delete",
-        headers=h_super,
-        json={"ids": ids[1:3]},
-    )
-    assert bulk_res.status_code == 200
-    assert bulk_res.json()["deleted"] == 2
-    assert (await client.get("/api/events/history", headers=h_super)).json()["total"] == len(ids) - 3
+    # History deletion endpoints are completely disabled for every role including SUPERADMIN
+    for hdr in (h_rec, h_admin, h_super):
+        assert (await client.delete(f"/api/events/history/{ids[0]}", headers=hdr)).status_code in (404, 405)
+        assert (await client.post("/api/events/history/bulk-delete", headers=hdr, json={"ids": ids[:2]})).status_code in (404, 405)
+    assert (await client.get("/api/events/history", headers=h_super)).json()["total"] == len(ids)
 
     # Per-account preferences: recruiter blocked (403), admin & superadmin isolated
     assert (

@@ -139,7 +139,6 @@ const EventsPage = () => {
   const isMobile = useIsMobile();
   const [user] = useState(() => tokenStorage.getUser() || {});
   const isAdmin = user?.role === 'admin' || user?.role === 'superadmin';
-  const isSuperAdmin = user?.role === 'superadmin';
   const isRecruiter = user?.role === 'recruiter';
   const prefsStorageKey = `rms_events_prefs_u_${user?.id || 'anon'}`;
 
@@ -210,11 +209,6 @@ const EventsPage = () => {
   const [historyDrawerVacancy, setHistoryDrawerVacancy] = useState(null);
   const [expandedHistRows, setExpandedHistRows] = useState({});
   const [exporting, setExporting] = useState(false);
-
-  // Superadmin history bulk deletion
-  const [selectedHistKeys, setSelectedHistKeys] = useState([]);
-  const [selectAllHist, setSelectAllHist] = useState(false);
-  const [bulkDeleteHistLoading, setBulkDeleteHistLoading] = useState(false);
 
   // Per-account UI preferences (admin / superadmin)
   const [viewPrefs, setViewPrefs] = useState(() => {
@@ -319,11 +313,6 @@ const EventsPage = () => {
     }, 250);
     return () => clearTimeout(t);
   }, [histVacCodeInput]);
-
-  useEffect(() => {
-    setSelectedHistKeys([]);
-    setSelectAllHist(false);
-  }, [histFilters]);
 
   const buildCandParams = useCallback(
     (includePaging = true) => {
@@ -444,50 +433,6 @@ const EventsPage = () => {
     } catch (err) {
       message.error(err?.response?.data?.detail || 'Ошибка удаления');
     }
-  };
-
-  const handleDeleteHistoryRow = async (id) => {
-    try {
-      await api.delete(`/events/history/${id}`);
-      message.success('Запись журнала удалена');
-      fetchHistory();
-    } catch (err) {
-      message.error(err?.response?.data?.detail || 'Не удалось удалить запись журнала');
-    }
-  };
-
-  const handleBulkDeleteHistory = () => {
-    if (!isSuperAdmin || selectedHistKeys.length === 0) return;
-    Modal.confirm({
-      title: selectAllHist
-        ? (hasHistFilter
-            ? `Удалить все записи по текущему фильтру (${histTotal})?`
-            : `Удалить ВСЕ записи журнала (${histTotal})?`)
-        : `Удалить выбранные записи журнала (${selectedHistKeys.length})?`,
-      content: selectAllHist && hasHistFilter
-        ? 'Будут безвозвратно удалены только записи журнала, попадающие под установленные фильтры.'
-        : 'Это действие удалит выбранные записи из журнала истории безвозвратно.',
-      okText: 'Удалить',
-      okType: 'danger',
-      cancelText: 'Отмена',
-      onOk: async () => {
-        setBulkDeleteHistLoading(true);
-        try {
-          const payload = selectAllHist
-            ? { delete_all: true, ...buildHistParams(false) }
-            : { ids: selectedHistKeys };
-          const res = await api.post('/events/history/bulk-delete', payload);
-          message.success(`Удалено записей: ${res.data?.deleted ?? selectedHistKeys.length}`);
-          setSelectedHistKeys([]);
-          setSelectAllHist(false);
-          fetchHistory();
-        } catch (err) {
-          message.error(err?.response?.data?.detail || 'Ошибка массового удаления');
-        } finally {
-          setBulkDeleteHistLoading(false);
-        }
-      },
-    });
   };
 
   const openPrefsModal = () => {
@@ -1021,32 +966,10 @@ const EventsPage = () => {
         );
       },
     },
-    ...(isSuperAdmin
-      ? [
-          {
-            title: '',
-            key: 'actions',
-            width: 48,
-            align: 'right',
-            render: (_, r) => (
-              <Popconfirm
-                title="Удалить запись из журнала?"
-                okText="Удалить"
-                cancelText="Нет"
-                onConfirm={() => handleDeleteHistoryRow(r.id)}
-              >
-                <Tooltip title="Удалить запись">
-                  <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-                </Tooltip>
-              </Popconfirm>
-            ),
-          },
-        ]
-      : []),
   ];
 
   const historyColumns = historyColumnsAll.filter(
-    (col) => col.key === 'actions' || histPrefs.columns[col.key] !== false
+    (col) => histPrefs.columns[col.key] !== false
   );
 
   const cardSurface = {
@@ -1084,20 +1007,6 @@ const EventsPage = () => {
         </div>
 
         <Space wrap size={8}>
-          {isSuperAdmin && activeTab === 'history' && selectedHistKeys.length > 0 && (
-            <Button
-              danger
-              icon={<DeleteOutlined />}
-              loading={bulkDeleteHistLoading}
-              onClick={handleBulkDeleteHistory}
-            >
-              {selectAllHist
-                ? (hasHistFilter
-                    ? `Удалить по фильтру (${histTotal})`
-                    : `Удалить ВСЕ (${histTotal})`)
-                : `Удалить выбранные (${selectedHistKeys.length})`}
-            </Button>
-          )}
           {isAdmin && (
             <Tooltip title="Настройка столбцов и деталей">
               <Button icon={<SettingOutlined />} onClick={openPrefsModal}>
@@ -1472,35 +1381,6 @@ const EventsPage = () => {
               dataSource={histRows}
               columns={historyColumns}
               scroll={{ x: 1460 }}
-              rowSelection={
-                isSuperAdmin
-                  ? {
-                      selectedRowKeys: selectedHistKeys,
-                      onChange: (keys) => {
-                        setSelectedHistKeys(keys);
-                        if (keys.length === 0) setSelectAllHist(false);
-                      },
-                      onSelectAll: (selected) => {
-                        if (selected && histTotal > histRows.length) {
-                          Modal.confirm({
-                            title: 'Выбор записей журнала',
-                            content: hasHistFilter
-                              ? `Выбраны все записи на странице (${histRows.length}). Выбрать все записи по текущему фильтру (${histTotal}) для удаления?`
-                              : `Выбраны все записи на странице (${histRows.length}). Выбрать вообще все записи в журнале (${histTotal}) для удаления?`,
-                            okText: hasHistFilter
-                              ? `Выбрать по фильтру (${histTotal})`
-                              : `Выбрать все (${histTotal})`,
-                            cancelText: `Только на странице (${histRows.length})`,
-                            onOk: () => setSelectAllHist(true),
-                            onCancel: () => setSelectAllHist(false),
-                          });
-                        } else {
-                          setSelectAllHist(false);
-                        }
-                      },
-                    }
-                  : undefined
-              }
               pagination={{
                 current: histPage,
                 pageSize: histPageSize,

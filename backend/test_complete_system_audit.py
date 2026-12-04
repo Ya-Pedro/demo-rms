@@ -494,12 +494,11 @@ async def run_audit():
             "Регистрация в системе RMS" in reg_html and
             "Смирнов Алексей Викторович" in reg_html and
             "SecurePass2026!#" in reg_html and
-            "#0F2F64" in reg_html and  # Темно-синяя кнопка
-            "linear-gradient(135deg, #4f46e5 0%, #ec4899 100%)" in reg_html and  # Градиент логотипа
-            "text-align: left;" in reg_html and  # Выравнивание по левому краю
-            "email_hero_banner.png" in reg_html  # Баннер
+            "#7700FF" in reg_html and
+            "#3A4150" in reg_html and
+            "<img" not in reg_html.lower()
         )
-        record("Почта", "Рендеринг письма регистрации (Stripo-стиль, градиент, темная кнопка, без эмодзи)", reg_valid, f"Размер HTML: {len(reg_html)} симв.")
+        record("Почта", "Рендеринг письма регистрации (единый стиль RMS.html без картинок и эмодзи)", reg_valid, f"Размер HTML: {len(reg_html)} симв.")
 
         # 8.2 Генерация еженедельного напоминания рекрутерам
         rem_html = get_recruiter_weekly_reminder_html("http://rms-poc-sandbox.apps.stage.rt.ru")
@@ -519,8 +518,14 @@ async def run_audit():
             password="ResetPass9988!!",
             base_url="http://rms-poc-sandbox.apps.stage.rt.ru"
         )
-        reset_valid = "Сброс пароля в RMS" in reset_html and "ResetPass9988!!" in reset_html
-        record("Почта", "Рендеринг письма сброса пароля", reset_valid, f"Размер HTML: {len(reset_html)} симв.")
+        reset_valid = (
+            "Сброс пароля в RMS" in reset_html and
+            "ResetPass9988!!" in reset_html and
+            "#7700FF" in reset_html and
+            "#3A4150" in reset_html and
+            "<img" not in reset_html.lower()
+        )
+        record("Почта", "Рендеринг письма сброса пароля (единый стиль RMS.html)", reset_valid, f"Размер HTML: {len(reset_html)} симв.")
 
         # 8.4 Валидатор конфигурации SMTP
         mail_cfg = get_mail_config()

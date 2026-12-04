@@ -3,6 +3,7 @@ import os
 import asyncio
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,6 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_db
 from models import User, UserRole, SystemSetting
 from auth import get_current_active_admin, get_current_user
+from email_templates import (
+    get_password_reset_email_html,
+    get_recruiter_weekly_reminder_html,
+    get_registration_email_html,
+)
 from email_service import (
     is_smtp_configured,
     send_recruiter_weekly_reminder,
@@ -69,6 +75,46 @@ class SmtpTestConnectionRequest(BaseModel):
 
 class SmtpSelfTestRequest(BaseModel):
     template: Optional[str] = "reminder"  # "reminder", "registration", "all"
+
+
+@router.get("/preview/{template}", response_class=HTMLResponse)
+async def preview_email_template(template: str, request: Request):
+    """
+    HTML-предпросмотр почтовых шаблонов RMS в едином стиле RMS.html.
+    Доступные варианты template: reminder, weekly-reminder, registration, password-reset.
+    """
+    fwd_proto = request.headers.get("x-forwarded-proto")
+    host = request.headers.get("host")
+    if fwd_proto and host:
+        base_url = f"{fwd_proto.split(',')[0].strip()}://{host}".rstrip("/")
+    else:
+        base_url = str(request.base_url).rstrip("/")
+
+    key = template.strip().lower()
+    demo_args = {
+        "full_name": "Смирнов Алексей Викторович",
+        "email": "a.smirnov@rt.ru",
+        "base_url": base_url,
+    }
+    templates = {
+        "reminder": lambda: get_recruiter_weekly_reminder_html(base_url=base_url),
+        "weekly-reminder": lambda: get_recruiter_weekly_reminder_html(base_url=base_url),
+        "get_recruiter_weekly_reminder_html": lambda: get_recruiter_weekly_reminder_html(base_url=base_url),
+        "registration": lambda: get_registration_email_html(**demo_args, password="DemoPassword2026!"),
+        "welcome": lambda: get_registration_email_html(**demo_args, password="DemoPassword2026!"),
+        "get_registration_email_html": lambda: get_registration_email_html(**demo_args, password="DemoPassword2026!"),
+        "password-reset": lambda: get_password_reset_email_html(**demo_args, password="ResetPassword2026!"),
+        "password_reset": lambda: get_password_reset_email_html(**demo_args, password="ResetPassword2026!"),
+        "reset": lambda: get_password_reset_email_html(**demo_args, password="ResetPassword2026!"),
+        "get_password_reset_email_html": lambda: get_password_reset_email_html(**demo_args, password="ResetPassword2026!"),
+    }
+    renderer = templates.get(key)
+    if renderer is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Неизвестный шаблон письма. Доступно: reminder, registration, password-reset",
+        )
+    return HTMLResponse(content=renderer())
 
 
 @router.get("/status")

@@ -22,7 +22,6 @@ from schemas import (
     CandidateEventResponse,
     CandidateEventUpdate,
     EventsViewPreferencesRequest,
-    HistoryBulkDeleteRequest,
 )
 from services.candidate_event_service import (
     CandidateEventService,
@@ -675,47 +674,6 @@ async def backfill_history_and_candidates(
     res = await svc.run_backfill(dry_run=dry_run)
     if not dry_run:
         await _clear_dashboards_cache()
-    return res
-
-
-@router.delete("/history/{history_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_history_entry(
-    history_id: int,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    svc = CandidateEventService(db)
-    await svc.delete_history_entry(history_id, current_user)
-    await _clear_dashboards_cache()
-
-
-@router.post("/history/bulk-delete")
-async def bulk_delete_history_entries(
-    payload: HistoryBulkDeleteRequest,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    svc = CandidateEventService(db)
-    res = await svc.bulk_delete_history_entries(
-        ids=payload.ids,
-        delete_all=payload.delete_all,
-        current_user=current_user,
-        search=payload.search,
-        action_types=payload.action_type,
-        status_name=payload.status_name,
-        project_id=payload.project_id,
-        vacancy_id=payload.vacancy_id,
-        vacancy_code=payload.vacancy_code,
-        admin_manager=payload.admin_manager,
-        user_id=payload.user_id,
-        recruiter_id=payload.recruiter_id,
-        candidate_name=payload.candidate_name,
-        date_from=_parse_optional_date(payload.date_from),
-        date_to=_parse_optional_date(payload.date_to),
-        week_number=payload.week_number,
-        year=payload.year,
-    )
-    await _clear_dashboards_cache()
     return res
 
 

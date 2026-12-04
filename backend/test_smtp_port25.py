@@ -304,6 +304,54 @@ def test_plain_smtp_send_and_check_without_starttls(monkeypatch, starttls_settin
         assert "\\\\ks.rt.ru\\<wbr>RT" in rem_html
         assert "https://rms.ittori.online/" in rem_html
 
+        # Единый табличный стиль RMS.html без картинок для писем регистрации и сброса пароля
+        reg_html = email_service.get_registration_email_html(
+            full_name="Ирек",
+            email="irek.nasibullin@rt.ru",
+            password="TempPass1!",
+            base_url="https://rms.ittori.online",
+        )
+        assert "Регистрация в системе RMS" in reg_html
+        assert "#7700FF" in reg_html and "#3A4150" in reg_html
+        assert "<img" not in reg_html.lower()
+        assert "TempPass1!" in reg_html
+
+        reset_html = email_service.get_password_reset_email_html(
+            full_name="Ирек",
+            email="irek.nasibullin@rt.ru",
+            password="ResetPass1!",
+            base_url="https://rms.ittori.online",
+        )
+        assert "Сброс пароля в RMS" in reset_html
+        assert "#7700FF" in reset_html and "#3A4150" in reset_html
+        assert "<img" not in reset_html.lower()
+        assert "ResetPass1!" in reset_html
+
+        # Проверка preview-эндпоинта уведомлений
+        from fastapi import FastAPI
+        from httpx import ASGITransport, AsyncClient
+        from routers.notifications_router import router as notif_router
+
+        preview_app = FastAPI()
+        preview_app.include_router(notif_router, prefix="/api")
+
+        async def _check_previews():
+            async with AsyncClient(transport=ASGITransport(app=preview_app), base_url="https://rms.ittori.online") as ac:
+                for slug, expected in (
+                    ("reminder", "Сегодня до 14.00 по мск"),
+                    ("registration", "Регистрация в системе RMS"),
+                    ("password-reset", "Сброс пароля в RMS"),
+                ):
+                    resp = await ac.get(f"/api/notifications/preview/{slug}")
+                    assert resp.status_code == 200
+                    assert "text/html" in resp.headers.get("content-type", "")
+                    assert expected in resp.text
+                    assert "<img" not in resp.text.lower()
+                bad = await ac.get("/api/notifications/preview/unknown")
+                assert bad.status_code == 404
+
+        asyncio.run(_check_previews())
+
 
 def test_starttls_autodetect_and_explicit_false(monkeypatch):
     with FakeSmtpServer(advertise_starttls=True) as srv:

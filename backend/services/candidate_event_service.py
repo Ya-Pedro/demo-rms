@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional, Iterable
 
 from fastapi import HTTPException, status
-from sqlalchemy import delete as sa_delete, func, inspect, or_, select
+from sqlalchemy import func, inspect, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -1510,115 +1510,6 @@ class CandidateEventService:
         total = len(filtered)
         paged = filtered[skip: skip + limit] if limit > 0 else filtered[skip:]
         return {"items": paged, "total": total}
-
-    async def delete_history_entry(self, history_id: int, current_user: User) -> None:
-        if current_user.role != UserRole.SUPERADMIN:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Удалять записи журнала может только суперадминистратор",
-            )
-        row = (
-            await self.db.execute(
-                select(VacancyHistory).where(VacancyHistory.id == history_id)
-            )
-        ).scalar_one_or_none()
-        if not row:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Запись журнала не найдена",
-            )
-        await self.db.delete(row)
-        await self.db.commit()
-
-    async def bulk_delete_history_entries(
-        self,
-        ids: list[int],
-        delete_all: bool,
-        current_user: User,
-        *,
-        search: Optional[str] = None,
-        action_types: Optional[list[str]] = None,
-        status_name: Optional[str] = None,
-        project_id: Optional[int] = None,
-        vacancy_id: Optional[int] = None,
-        vacancy_code: Optional[str] = None,
-        admin_manager: Optional[str] = None,
-        user_id: Optional[int] = None,
-        recruiter_id: Optional[int] = None,
-        candidate_name: Optional[str] = None,
-        date_from: Optional[date] = None,
-        date_to: Optional[date] = None,
-        week_number: Optional[int] = None,
-        year: Optional[int] = None,
-    ) -> dict[str, int]:
-        if current_user.role != UserRole.SUPERADMIN:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Удалять записи журнала может только суперадминистратор",
-            )
-        if delete_all:
-            has_filter = any([
-                bool(search and search.strip()),
-                bool(action_types),
-                bool(status_name and status_name.strip()),
-                project_id is not None,
-                vacancy_id is not None,
-                bool(_normalize_vacancy_code_query(vacancy_code)),
-                bool(_parse_snap_str(admin_manager)),
-                user_id is not None,
-                recruiter_id is not None,
-                bool(candidate_name and candidate_name.strip()),
-                date_from is not None,
-                date_to is not None,
-                week_number is not None,
-                year is not None,
-            ])
-            if not has_filter:
-                res = await self.db.execute(sa_delete(VacancyHistory))
-                await self.db.commit()
-                return {"deleted": int(res.rowcount or 0)}
-
-            matching = await self._query_global_history_rows(
-                current_user,
-                search=search,
-                action_types=action_types,
-                status_name=status_name,
-                project_id=project_id,
-                vacancy_id=vacancy_id,
-                vacancy_code=vacancy_code,
-                admin_manager=admin_manager,
-                user_id=user_id,
-                recruiter_id=recruiter_id,
-                candidate_name=candidate_name,
-                date_from=date_from,
-                date_to=date_to,
-                week_number=week_number,
-                year=year,
-            )
-            matching_ids = [item["id"] for item in matching]
-            if not matching_ids:
-                return {"deleted": 0}
-            deleted_total = 0
-            for start in range(0, len(matching_ids), 5000):
-                chunk = matching_ids[start: start + 5000]
-                res = await self.db.execute(
-                    sa_delete(VacancyHistory).where(VacancyHistory.id.in_(chunk))
-                )
-                deleted_total += int(res.rowcount or 0)
-            await self.db.commit()
-            return {"deleted": deleted_total}
-        clean_ids = [int(x) for x in ids if x is not None]
-        if not clean_ids:
-            return {"deleted": 0}
-        deleted_total = 0
-        for start in range(0, len(clean_ids), 5000):
-            chunk = clean_ids[start: start + 5000]
-            res = await self.db.execute(
-                sa_delete(VacancyHistory).where(VacancyHistory.id.in_(chunk))
-            )
-            deleted_total += int(res.rowcount or 0)
-        await self.db.commit()
-        return {"deleted": deleted_total}
 
     async def get_events_preferences(self, current_user: User) -> dict[str, Any]:
         key = f"events_ui_prefs:{current_user.id}"
