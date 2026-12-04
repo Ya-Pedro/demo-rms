@@ -1234,11 +1234,6 @@ export default function NotesPage() {
               </span>
             )}
           </Space>
-          {!isAdminRole && (
-            <div style={{ marginTop: 4, color: isDarkMode ? '#8b949e' : '#64748b', fontSize: 13 }}>
-              Персональная электронная таблица для ведения оперативных заметок, списков кандидатов и задач. Данные сохраняются автоматически.
-            </div>
-          )}
         </div>
 
         {/* Second row: Toolbar with search & actions starting under the title, and reload button at the far right */}

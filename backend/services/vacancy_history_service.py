@@ -471,6 +471,22 @@ class VacancyHistoryService:
                 **rej_snap,
             ))
 
+    @staticmethod
+    def build_candidate_event_fields(event) -> dict[str, str]:
+        return {
+            "Кандидат": getattr(event, "candidate_name", None) or "—",
+            "Этап": getattr(event, "stage", None) or "—",
+            "Дата события": event.event_date.strftime("%d.%m.%Y") if getattr(event, "event_date", None) else "—",
+            "Неделя": f"Неделя {event.week_number}, {event.year}",
+            "Ответственный рекрутер": getattr(event, "owner_recruiter_name", None) or "—",
+            "Дополнительный рекрутер": getattr(event, "co_recruiter_name", None) or "—",
+            "Компания кандидата": getattr(event, "candidate_company", None) or "—",
+            "Источник найма": getattr(event, "source_name", None) or "—",
+            "Зарплата (Gross)": str(event.salary_gross) if getattr(event, "salary_gross", None) is not None else "—",
+            "Причина отказа от оффера": getattr(event, "offer_rejection_reason", None) or "—",
+            "Комментарий": getattr(event, "comment", None) or "—",
+        }
+
     async def record_candidate_event(
         self,
         vacancy: Optional[Vacancy],
@@ -478,33 +494,24 @@ class VacancyHistoryService:
         user: User,
         *,
         is_update: bool = False,
-        old_stage: Optional[str] = None,
-        old_reason: Optional[str] = None,
-        old_candidate_name: Optional[str] = None,
+        old_fields: Optional[dict[str, str]] = None,
     ) -> None:
-        changes: dict = {
-            "Кандидат": {
-                "old": old_candidate_name if is_update and old_candidate_name and old_candidate_name != event.candidate_name else "—",
-                "new": event.candidate_name,
-            },
-            "Этап": {
-                "old": old_stage if is_update and old_stage else "—",
-                "new": event.stage,
-            },
-            "Неделя": {
-                "old": "—",
-                "new": f"Неделя {event.week_number}, {event.year}",
-            },
-        }
-        if event.owner_recruiter_name:
-            changes["Ответственный рекрутер"] = {"old": "—", "new": event.owner_recruiter_name}
-        if event.offer_rejection_reason or (is_update and old_reason):
-            changes["Причина отказа от оффера"] = {
-                "old": old_reason or "—",
-                "new": event.offer_rejection_reason or "—",
+        after_fields = self.build_candidate_event_fields(event)
+        if is_update:
+            before = old_fields or {}
+            changes = {
+                label: {"old": before.get(label, "—"), "new": new_val}
+                for label, new_val in after_fields.items()
+                if before.get(label, "—") != new_val
             }
-        if event.comment:
-            changes["Комментарий"] = {"old": "—", "new": event.comment}
+            if not changes:
+                return
+        else:
+            changes = {
+                label: {"old": "—", "new": new_val}
+                for label, new_val in after_fields.items()
+                if new_val and new_val != "—"
+            }
 
         snap_kwargs = await self._snapshot_kwargs(
             event.vacancy_id,

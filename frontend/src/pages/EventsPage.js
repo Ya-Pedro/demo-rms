@@ -35,7 +35,7 @@ import dayjs from 'dayjs';
 import { api } from '../App';
 import { tokenStorage } from '../tokenStorage';
 import CandidateEventModal, { getStageTagColor } from '../components/CandidateEventModal';
-import VacancyHistoryDrawer from '../components/VacancyHistoryDrawer';
+import VacancyHistoryDrawer, { DiffRow } from '../components/VacancyHistoryDrawer';
 import useIsMobile from '../hooks/useIsMobile';
 
 const { Text } = Typography;
@@ -137,6 +137,7 @@ const EventsPage = () => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState(null);
   const [historyDrawerVacancy, setHistoryDrawerVacancy] = useState(null);
+  const [expandedHistRows, setExpandedHistRows] = useState({});
   const [exporting, setExporting] = useState(false);
 
   // Backfill modal (admin/superadmin only)
@@ -700,32 +701,53 @@ const EventsPage = () => {
       title: 'Изменения',
       dataIndex: 'changes_parsed',
       key: 'changes_parsed',
-      render: (parsed) => {
+      width: 440,
+      render: (parsed, row) => {
         const entries = Object.entries(parsed || {});
         if (entries.length === 0) return <Text type="secondary">—</Text>;
-        const visible = entries.slice(0, 3);
+        const isExpanded = Boolean(expandedHistRows[row.id]);
+        const visible = isExpanded ? entries : entries.slice(0, 4);
         const hidden = entries.length - visible.length;
         return (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            {visible.map(([field, diff]) => (
-              <div key={field} style={{ fontSize: 12, lineHeight: '17px' }}>
-                <Text type="secondary">{field}: </Text>
-                {typeof diff === 'object' && diff !== null ? (
-                  <>
-                    <Text delete type="secondary" style={{ marginRight: 4 }}>
-                      {diff.old || '—'}
-                    </Text>
-                    <Text style={{ color: token.colorSuccess }}>{diff.new || '—'}</Text>
-                  </>
-                ) : (
-                  <Text>{String(diff)}</Text>
-                )}
-              </div>
-            ))}
-            {hidden > 0 && (
-              <Text type="secondary" style={{ fontSize: 11 }}>
-                +{hidden} еще
-              </Text>
+          <div style={{ minWidth: 360 }}>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '135px minmax(72px, 1fr) 20px minmax(72px, 1fr)',
+                gap: 8,
+                paddingBottom: 3,
+                borderBottom: `1px solid ${token.colorBorderSecondary}`,
+                fontSize: 11,
+                fontWeight: 600,
+                color: token.colorTextSecondary,
+              }}
+            >
+              <span>Поле</span>
+              <span>Было</span>
+              <span style={{ textAlign: 'center' }}>→</span>
+              <span>Стало</span>
+            </div>
+            {visible.map(([field, diff]) => {
+              const changeObj =
+                typeof diff === 'object' && diff !== null
+                  ? diff
+                  : { old: '—', new: String(diff ?? '') };
+              return <DiffRow key={field} fieldName={field} change={changeObj} compact />;
+            })}
+            {entries.length > 4 && (
+              <Button
+                type="link"
+                size="small"
+                style={{ padding: '4px 0 0', height: 'auto', fontSize: 12 }}
+                onClick={() =>
+                  setExpandedHistRows((prev) => ({
+                    ...prev,
+                    [row.id]: !prev[row.id],
+                  }))
+                }
+              >
+                {isExpanded ? 'Свернуть' : `Показать все (+${hidden})`}
+              </Button>
             )}
           </div>
         );
@@ -1063,7 +1085,7 @@ const EventsPage = () => {
             loading={histLoading}
             dataSource={histRows}
             columns={historyColumns}
-            scroll={{ x: 1200 }}
+            scroll={{ x: 1460 }}
             pagination={{
               current: histPage,
               pageSize: histPageSize,

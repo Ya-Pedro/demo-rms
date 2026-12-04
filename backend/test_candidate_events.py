@@ -344,6 +344,27 @@ async def test_multiple_offers_same_vacancy_and_week_preserved(test_ctx):
     assert vac_get.json()["candidate_name"] == "Сидоров Сергей"
     assert vac_get.json()["status"]["value"] == "Выход"
 
+    # 6. Updating ONLY candidate_name on an event must log ONLY "Кандидат" diff (not unchanged Stage/Week/Owner)
+    upd_only_name = await client.patch(
+        f"/api/events/candidates/{ev3['id']}",
+        headers=h_rec_b,
+        json={"candidate_name": "Сидоров Сергей Обновлён"},
+    )
+    assert upd_only_name.status_code == 200, upd_only_name.text
+    hist_ev = (
+        await client.get(
+            "/api/events/history",
+            headers=h_rec_b,
+            params={"vacancy_id": vac_id, "action_type": "CANDIDATE_EVENT"},
+        )
+    ).json()["items"]
+    latest_cand_hist = hist_ev[0]
+    assert latest_cand_hist["changes_parsed"] == {
+        "Кандидат": {"old": "Сидоров Сергей", "new": "Сидоров Сергей Обновлён"},
+    }
+    assert latest_cand_hist["candidate_name_snapshot"] == "Сидоров Сергей Обновлён"
+    assert latest_cand_hist["status_name_snapshot"] == "Выход"
+
 
 @pytest.mark.asyncio
 async def test_rbac_recruiter_vs_admin_and_delegation(test_ctx):

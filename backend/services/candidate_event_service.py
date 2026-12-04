@@ -672,9 +672,8 @@ class CandidateEventService:
             )
         await self.ensure_event_write_access(event, current_user)
 
-        old_stage = event.stage
-        old_reason = event.offer_rejection_reason
-        old_cand = event.candidate_name
+        from services.vacancy_history_service import VacancyHistoryService
+        old_fields = VacancyHistoryService.build_candidate_event_fields(event)
 
         update_data = payload.model_dump(exclude_unset=True)
         sync_card = bool(update_data.pop("sync_vacancy_card", False))
@@ -756,9 +755,7 @@ class CandidateEventService:
             event=event,
             user=current_user,
             is_update=True,
-            old_stage=old_stage,
-            old_reason=old_reason,
-            old_candidate_name=old_cand,
+            old_fields=old_fields,
         )
 
         await self.db.commit()

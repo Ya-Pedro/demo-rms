@@ -38,36 +38,41 @@ const ACTION_CONFIG = {
 };
 const getCfg = (t) => ACTION_CONFIG[t] || ACTION_CONFIG.UPDATE;
 
-const DiffRow = ({ fieldName, change, isMobile }) => {
+export const DiffRow = ({ fieldName, change, isMobile, compact = false }) => {
   const { token } = theme.useToken();
   const empty = (v) => !v || v === '—';
-  const gridCols = isMobile ? '120px minmax(0, 1fr) 24px minmax(0, 1fr)' : '190px minmax(0, 1fr) 32px minmax(0, 1fr)';
+  const gridCols = compact
+    ? '135px minmax(72px, 1fr) 20px minmax(72px, 1fr)'
+    : isMobile
+      ? '120px minmax(0, 1fr) 24px minmax(0, 1fr)'
+      : '190px minmax(0, 1fr) 32px minmax(0, 1fr)';
+  const fontSize = compact ? 12 : 13;
   return (
     <div style={{
       display: 'grid',
       gridTemplateColumns: gridCols,
-      gap: 12,
+      gap: compact ? 8 : 12,
       alignItems: 'flex-start',
-      padding: '6px 0',
+      padding: compact ? '4px 0' : '6px 0',
       borderBottom: `1px solid ${token.colorBorderSecondary}`,
-      fontSize: 13,
+      fontSize,
     }}>
-      <Text type="secondary" style={{ fontSize: 13, paddingTop: 1, wordBreak: 'break-word', color: token.colorTextSecondary }}>
+      <Text type="secondary" style={{ fontSize, paddingTop: 1, wordBreak: 'break-word', color: token.colorTextSecondary }}>
         {fieldName}
       </Text>
-      <div style={{ minWidth: 0, wordBreak: 'break-word', fontSize: 13 }}>
+      <div style={{ minWidth: 0, wordBreak: 'break-word', fontSize }}>
         {empty(change.old)
-          ? <Text type="secondary" style={{ fontStyle: 'italic', fontSize: 13 }}>пусто</Text>
-          : <span style={{ background: token.colorErrorBg, color: token.colorError, padding: '2px 7px', borderRadius: 4, textDecoration: 'line-through', wordBreak: 'break-word', whiteSpace: 'pre-wrap', display: 'inline-block', fontSize: 13 }}>{change.old}</span>
+          ? <Text type="secondary" style={{ fontStyle: 'italic', fontSize }}>пусто</Text>
+          : <span style={{ background: token.colorErrorBg, color: token.colorError, padding: compact ? '1px 6px' : '2px 7px', borderRadius: 4, textDecoration: 'line-through', wordBreak: 'break-word', whiteSpace: 'pre-wrap', display: 'inline-block', fontSize }}>{change.old}</span>
         }
       </div>
-      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'flex-start', paddingTop: 1, color: token.colorTextSecondary, fontSize: 15, userSelect: 'none' }}>
+      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'flex-start', paddingTop: 1, color: token.colorTextSecondary, fontSize: compact ? 13 : 15, userSelect: 'none' }}>
         →
       </div>
-      <div style={{ minWidth: 0, wordBreak: 'break-word', fontSize: 13 }}>
+      <div style={{ minWidth: 0, wordBreak: 'break-word', fontSize }}>
         {empty(change.new)
-          ? <Text type="secondary" style={{ fontStyle: 'italic', fontSize: 13 }}>очищено</Text>
-          : <span style={{ background: token.colorSuccessBg, color: token.colorSuccess, padding: '2px 7px', borderRadius: 4, wordBreak: 'break-word', whiteSpace: 'pre-wrap', display: 'inline-block', fontSize: 13 }}>{change.new}</span>
+          ? <Text type="secondary" style={{ fontStyle: 'italic', fontSize }}>очищено</Text>
+          : <span style={{ background: token.colorSuccessBg, color: token.colorSuccess, padding: compact ? '1px 6px' : '2px 7px', borderRadius: 4, wordBreak: 'break-word', whiteSpace: 'pre-wrap', display: 'inline-block', fontSize }}>{change.new}</span>
         }
       </div>
     </div>
