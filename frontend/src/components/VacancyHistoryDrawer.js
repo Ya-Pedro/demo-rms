@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Drawer, Tag, Space, DatePicker, Spin, Input, Popconfirm,
+  Drawer, Tag, Space, DatePicker, Spin, Input,
   Empty, Typography, Button, Tooltip, Collapse, theme, Tabs,
 } from 'antd';
 import {
@@ -312,16 +312,6 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose, onCandidateChanged }) =>
   const countCreate = records.filter(r => r.action_type === 'CREATE').length;
   const countRejection = records.filter(isOfferRejectionRecord).length;
 
-  const handleDeleteCand = async (evId) => {
-    try {
-      await api.delete(`/events/candidates/${evId}`);
-      fetchHistory(dateRange);
-      onCandidateChanged?.();
-    } catch {
-      // handled cleanly
-    }
-  };
-
   const tabItems = [
     {
       key: 'CANDIDATES',
@@ -487,14 +477,6 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose, onCandidateChanged }) =>
                           setCandModalOpen(true);
                         }}
                       />
-                      <Popconfirm
-                        title="Удалить запись?"
-                        okText="Удалить"
-                        cancelText="Нет"
-                        onConfirm={() => handleDeleteCand(ev.id)}
-                      >
-                        <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-                      </Popconfirm>
                     </Space>
                   </div>
                   <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12 }}>

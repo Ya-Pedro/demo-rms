@@ -676,7 +676,8 @@ async def test_rbac_delete_preferences_and_negative_cases(cross_ctx):
         )
     ).json()
     assert (await client.patch(f"/api/events/candidates/{ev['id']}", headers=_hdr(6), json={"stage": "Выход"})).status_code == 403
-    assert (await client.delete(f"/api/events/candidates/{ev['id']}", headers=_hdr(6))).status_code == 403
+    for uid in (6, 3, 2, 1):
+        assert (await client.delete(f"/api/events/candidates/{ev['id']}", headers=_hdr(uid))).status_code in (404, 405)
 
     # History deletion endpoints are completely removed even for SUPERADMIN; backfill RBAC stays enforced
     hist_items = (await client.get("/api/events/history", headers=_hdr(1))).json()["items"]

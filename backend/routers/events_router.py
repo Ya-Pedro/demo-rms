@@ -420,17 +420,6 @@ async def update_candidate_event(
     return ev
 
 
-@router.delete("/candidates/{event_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_candidate_event(
-    event_id: int,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    svc = CandidateEventService(db)
-    await svc.delete_event(event_id, current_user)
-    await _clear_dashboards_cache()
-
-
 @router.get("/candidates/export")
 async def export_candidate_events(
     search: Optional[str] = Query(None),

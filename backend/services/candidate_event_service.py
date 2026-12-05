@@ -953,21 +953,6 @@ class CandidateEventService:
         await self.db.refresh(event)
         return event
 
-    async def delete_event(self, event_id: int, current_user: User) -> None:
-        event = (
-            await self.db.execute(
-                select(VacancyCandidateEvent).where(VacancyCandidateEvent.id == event_id)
-            )
-        ).scalar_one_or_none()
-        if not event:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Событие кандидата не найдено",
-            )
-        await self.ensure_event_write_access(event, current_user)
-        await self.db.delete(event)
-        await self.db.commit()
-
     async def _find_recent_candidate_event(
         self,
         vacancy_id: int,

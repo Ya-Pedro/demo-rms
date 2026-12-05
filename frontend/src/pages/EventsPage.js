@@ -6,7 +6,6 @@ import {
   Divider,
   Input,
   Modal,
-  Popconfirm,
   Select,
   Space,
   Table,
@@ -408,8 +407,6 @@ const EventsPage = () => {
       const res = await api.get(`/events/history${qs ? `?${qs}` : ''}`);
       setHistRows(res.data?.items || []);
       setHistTotal(res.data?.total || 0);
-      setSelectedHistKeys([]);
-      setSelectAllHist(false);
     } catch (err) {
       message.error(err?.response?.data?.detail || 'Не удалось загрузить журнал');
     } finally {
@@ -424,16 +421,6 @@ const EventsPage = () => {
       fetchHistory();
     }
   }, [activeTab, fetchCandidates, fetchHistory]);
-
-  const handleDeleteEvent = async (id) => {
-    try {
-      await api.delete(`/events/candidates/${id}`);
-      message.success('Запись удалена');
-      fetchCandidates();
-    } catch (err) {
-      message.error(err?.response?.data?.detail || 'Ошибка удаления');
-    }
-  };
 
   const openPrefsModal = () => {
     setDraftPrefs(mergeViewPrefs(viewPrefs));
@@ -763,7 +750,7 @@ const EventsPage = () => {
     {
       title: '',
       key: 'actions',
-      width: 108,
+      width: 72,
       align: 'right',
       render: (_, r) => (
         <Space size={2}>
@@ -788,14 +775,6 @@ const EventsPage = () => {
               }}
             />
           </Tooltip>
-          <Popconfirm
-            title="Удалить запись?"
-            okText="Удалить"
-            cancelText="Нет"
-            onConfirm={() => handleDeleteEvent(r.id)}
-          >
-            <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-          </Popconfirm>
         </Space>
       ),
     },
