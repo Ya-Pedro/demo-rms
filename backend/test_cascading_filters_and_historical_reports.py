@@ -290,7 +290,8 @@ async def test_cascading_filters_and_historical_reports():
             assert role_ids_all == {m["role_py"], m["role_java"], m["role_qa"]}
             assert m["role_unused"] not in role_ids_all
 
-            # 1.2 Выбираем рекрутера rec1 -> в колонке «ИТ роль» остаются только его роли (+ co_recruiter v3=QA),
+            # 1.2 Выбираем рекрутера rec1 -> в колонке «ИТ роль» остаются только его основные вакансии (Python, Java),
+            # а v3 (где rec1 только доп. рекрутер) НЕ попадает в фильтр основного рекрутера;
             # при этом в самом фильтре рекрутеров по-прежнему видны все рекрутеры (можно добавить ещё)
             r1 = await client.get(
                 "/api/vacancies/filter-options",
@@ -299,10 +300,30 @@ async def test_cascading_filters_and_historical_reports():
             )
             assert r1.status_code == 200
             d1 = r1.json()
-            assert {x["id"] for x in d1["it_role_id"]["items"]} == {m["role_py"], m["role_java"], m["role_qa"]}
+            assert {x["id"] for x in d1["it_role_id"]["items"]} == {m["role_py"], m["role_java"]}
             assert d1["it_role_id"]["has_empty"] is False
             assert {x["id"] for x in d1["status_id"]["items"]} == {m["st_open"], m["st_offer"]}
             assert {x["id"] for x in d1["recruiter_id"]["items"]} == {m["rec1_id"], m["rec2_id"]}
+
+            # 1.2b Регрессия #7948: выбор доп. рекрутера rec1 показывает в фильтре «Рекрутер» ТОЛЬКО rec2 (не rec1!),
+            # а одновременный выбор co_recruiter_id=rec1 и recruiter_id=rec1 возвращает 0 вакансий
+            r_co_opts = await client.get(
+                "/api/vacancies/filter-options",
+                params={"co_recruiter_id": [m["rec1_id"]]},
+                headers=hdr_sa,
+            )
+            assert r_co_opts.status_code == 200
+            d_co = r_co_opts.json()
+            assert [x["id"] for x in d_co["recruiter_id"]["items"]] == [m["rec2_id"]]
+            assert [x["id"] for x in d_co["it_role_id"]["items"]] == [m["role_qa"]]
+
+            r_co_and_rec = await client.get(
+                "/api/vacancies",
+                params={"co_recruiter_id": [m["rec1_id"]], "recruiter_id": [m["rec1_id"]]},
+                headers=hdr_sa,
+            )
+            assert r_co_and_rec.status_code == 200
+            assert r_co_and_rec.json()["total"] == 0
 
             # 1.3 Добавляем уровень Senior -> при rec1 + Senior в «ИТ роль» остаётся только Java!
             r2 = await client.get(
@@ -354,13 +375,29 @@ async def test_cascading_filters_and_historical_reports():
             assert [x["id"] for x in dr_act["it_role_name"]["items"]] == [m["role_py"]]
             assert [x["id"] for x in dr_act["recruiter_name"]["items"]] == [m["rec1_id"]]
 
-            # 2.2 Выбор рекрутера rec1 в Отчётах (без периода) сужает ИТ роли к его ролям
+            # 2.2 Выбор рекрутера rec1 в Отчётах (без периода) сужает ИТ роли строго к его основным вакансиям
             rr_r1 = await client.get(
                 "/api/reports/filter-options",
                 params={"recruiter_name": [m["rec1_id"]], "level_name": [m["lvl_mid"]]},
                 headers=hdr_sa,
             )
-            assert {x["id"] for x in rr_r1.json()["it_role_name"]["items"]} == {m["role_py"], m["role_qa"]}
+            assert {x["id"] for x in rr_r1.json()["it_role_name"]["items"]} == {m["role_py"]}
+
+            # 2.2b Регрессия #7948 на Отчётах: фильтр по доп. рекрутеру rec1 -> в фильтре «Рекрутер» только rec2
+            rr_co_opts = await client.get(
+                "/api/reports/filter-options",
+                params={"co_recruiter_name": [m["rec1_id"]]},
+                headers=hdr_sa,
+            )
+            assert rr_co_opts.status_code == 200
+            assert [x["id"] for x in rr_co_opts.json()["recruiter_name"]["items"]] == [m["rec2_id"]]
+            rr_co_and_rec = await client.get(
+                "/api/reports/all",
+                params={"co_recruiter_name": [m["rec1_id"]], "recruiter_name": [m["rec1_id"]]},
+                headers=hdr_sa,
+            )
+            assert rr_co_and_rec.status_code == 200
+            assert rr_co_and_rec.json()["total"] == 0
 
             # ================================================================
             # 3. ИСТОРИЧЕСКИЕ СРЕЗЫ ТЕКСТОВЫХ ПОЛЕЙ В «ОТЧЁТАХ» ПО НЕДЕЛЯМ
@@ -512,6 +549,32 @@ async def test_cascading_filters_and_historical_reports():
             latest_rej = next(h for h in r_hist.json() if h["action_type"] == "OFFER_REJECTION")
             assert latest_rej["changes"]["Причина отказа от оффера"]["old"] == "Выбрал другое предложение"
             assert latest_rej["changes"]["Причина отказа от оффера"]["new"] == "Контроффер"
+
+            # 4. Фильтр «Без указания» (0) для столбца «Рекрутер» на Вакансиях и Отчётах
+            r_unassigned = await client.post(
+                "/api/vacancies",
+                json={
+                    "position_name": "Вакансия без рекрутера",
+                    "status_id": m["st_open"],
+                    "recruiter_id": None,
+                    "co_recruiter_id": m["rec1_id"],
+                },
+                headers=hdr_sa,
+            )
+            assert r_unassigned.status_code == 201
+            unassigned_id = r_unassigned.json()["id"]
+
+            vac_opts_empty = await client.get("/api/vacancies/filter-options", headers=hdr_sa)
+            assert vac_opts_empty.json()["recruiter_id"]["has_empty"] is True
+            vac_empty_res = await client.get("/api/vacancies", params={"recruiter_id": [0]}, headers=hdr_sa)
+            assert vac_empty_res.status_code == 200
+            assert [it["id"] for it in vac_empty_res.json()["items"]] == [unassigned_id]
+
+            rep_opts_empty = await client.get("/api/reports/filter-options", headers=hdr_sa)
+            assert rep_opts_empty.json()["recruiter_name"]["has_empty"] is True
+            rep_empty_res = await client.get("/api/reports/all", params={"recruiter_name": [0]}, headers=hdr_sa)
+            assert rep_empty_res.status_code == 200
+            assert [it["vacancy_id"] for it in rep_empty_res.json()["items"]] == [unassigned_id]
 
             print("ALL CASCADING FILTER & HISTORICAL REPORT TESTS PASSED (100%)!")
 

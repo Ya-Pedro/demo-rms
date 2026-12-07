@@ -626,13 +626,14 @@ def row_matches_recruiter_filter(
     co_rec_id: Optional[int],
     selected_ids: Optional[list[int]],
 ) -> bool:
+    _ = co_rec_id
     if not selected_ids:
         return True
     has_zero = 0 in selected_ids
     valid_ids = [v for v in selected_ids if v != 0]
-    if has_zero and rec_id is None and co_rec_id is None:
+    if has_zero and rec_id is None:
         return True
-    if valid_ids and (rec_id in valid_ids or co_rec_id in valid_ids):
+    if valid_ids and rec_id in valid_ids:
         return True
     return False
 
@@ -940,12 +941,9 @@ def compute_faceted_options(
 
             elif kind == "recruiter":
                 rid = row.get("recruiter_id")
-                cid = row.get("co_recruiter_id")
                 if rid is not None:
                     avail_ids[out_key].add(rid)
-                if cid is not None:
-                    avail_ids[out_key].add(cid)
-                if rid is None and cid is None:
+                else:
                     has_empty[out_key] = True
 
             elif kind == "user":

@@ -177,6 +177,7 @@ export const buildFacetColumnFilters = ({
   selectedValues = [],
   emptyValue = 0,
   emptyLabel = 'Без указания',
+  alwaysShowEmpty = false,
 }) => {
   const excludedSet = new Set(excludeIds || []);
   const selected = Array.isArray(selectedValues) ? selectedValues : [];
@@ -202,7 +203,7 @@ export const buildFacetColumnFilters = ({
   }
 
   const filters = list.map(d => ({ text: d.value, value: d.id }));
-  if (facet.has_empty || selected.includes(emptyValue)) {
+  if (alwaysShowEmpty || facet.has_empty || selected.includes(emptyValue)) {
     filters.push({ text: emptyLabel, value: emptyValue });
   }
   return filters;

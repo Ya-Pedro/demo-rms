@@ -602,12 +602,13 @@ const ReportsPage = () => {
   };
 
   // ─── Хелпер для словарных фильтров ───────────────────────────────────────
-  const dictFilter = useCallback((colKey, items) => ({
+  const dictFilter = useCallback((colKey, items, extraOpts = {}) => ({
     filters: buildFacetColumnFilters({
       facet: filterOptions?.[colKey],
       fallbackItems: items || [],
       selectedValues: filteredInfo?.[colKey],
       emptyValue: 0,
+      ...extraOpts,
     }),
     filterSearch: true,
     filterDropdownProps: { getPopupContainer },
@@ -869,14 +870,14 @@ const ReportsPage = () => {
         title:'Рекрутер', dataIndex:'recruiter_name', key:'recruiter_name', width:160, ellipsis:true,
         ...mkSort('recruiter_name'),
         filteredValue: fi['recruiter_name'] || null,
-        ...dictFilter('recruiter_name', dictionaries?.recruiter),
+        ...dictFilter('recruiter_name', dictionaries?.recruiter, { alwaysShowEmpty: true }),
         render: (v, r) => v || r.recruiter?.full_name || '-',
       },
       {
         title:'Доп. рекрутер', dataIndex:'co_recruiter_name', key:'co_recruiter_name', width:160, ellipsis:true,
         ...mkSort('co_recruiter_name'),
         filteredValue: fi['co_recruiter_name'] || null,
-        ...dictFilter('co_recruiter_name', dictionaries?.recruiter),
+        ...dictFilter('co_recruiter_name', dictionaries?.recruiter, { alwaysShowEmpty: true }),
         render: (v, r) => v || r.co_recruiter?.full_name || '-',
       },
       {

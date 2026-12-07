@@ -677,7 +677,14 @@ async def _build_reports_agg_query(
 
     if include_facets:
         if fspec["top_recruiter_id"]:
-            conditions.append(Vacancy.recruiter_id.in_(fspec["top_recruiter_id"]))
+            if 0 in fspec["top_recruiter_id"]:
+                valid_rids = [v for v in fspec["top_recruiter_id"] if v != 0]
+                if valid_rids:
+                    conditions.append(or_(Vacancy.recruiter_id.in_(valid_rids), Vacancy.recruiter_id.is_(None)))
+                else:
+                    conditions.append(Vacancy.recruiter_id.is_(None))
+            else:
+                conditions.append(Vacancy.recruiter_id.in_(fspec["top_recruiter_id"]))
         if fspec["top_project_id"]:
             conditions.append(Vacancy.project_id.in_(fspec["top_project_id"]))
 

@@ -698,9 +698,18 @@ const EventsPage = () => {
       title: 'Этап',
       dataIndex: 'stage',
       key: 'stage',
-      width: 170,
+      width: 225,
       render: (val) => (
-        <Tag color={getStageTagColor(val)} style={{ margin: 0 }}>
+        <Tag
+          color={getStageTagColor(val)}
+          style={{
+            margin: 0,
+            maxWidth: '100%',
+            whiteSpace: 'normal',
+            lineHeight: '18px',
+            paddingBlock: 2,
+          }}
+        >
           {val}
         </Tag>
       ),
@@ -816,8 +825,8 @@ const EventsPage = () => {
       key: 'vacancy_snapshot',
       width: 220,
       render: (val, r) => (
-        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6 }}>
-          <div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+          <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ fontWeight: 500, fontSize: 13 }}>
               {histPrefs.showVacancyCode && r.vacancy_code ? (
                 <Text type="secondary" style={{ marginRight: 6, fontSize: 12 }}>
@@ -842,6 +851,7 @@ const EventsPage = () => {
               <Button
                 type="text"
                 size="small"
+                style={{ flexShrink: 0 }}
                 icon={<HistoryOutlined />}
                 onClick={() => openVacancyHistory(r.vacancy_id, r.vacancy_code, val)}
               />
@@ -854,10 +864,19 @@ const EventsPage = () => {
       title: 'Статус (снимок)',
       dataIndex: 'status_name_snapshot',
       key: 'status_name_snapshot',
-      width: 170,
+      width: 220,
       render: (val) =>
         val ? (
-          <Tag color={getStageTagColor(val)} style={{ margin: 0 }}>
+          <Tag
+            color={getStageTagColor(val)}
+            style={{
+              margin: 0,
+              maxWidth: '100%',
+              whiteSpace: 'normal',
+              lineHeight: '18px',
+              paddingBlock: 2,
+            }}
+          >
             {val}
           </Tag>
         ) : (
@@ -1206,7 +1225,7 @@ const EventsPage = () => {
                 loading={candLoading}
                 dataSource={candRows}
                 columns={candidateColumns}
-                scroll={{ x: 1180 }}
+                scroll={{ x: 1240 }}
                 pagination={{
                   current: candPage,
                   pageSize: candPageSize,
@@ -1359,7 +1378,7 @@ const EventsPage = () => {
               loading={histLoading}
               dataSource={histRows}
               columns={historyColumns}
-              scroll={{ x: 1460 }}
+              scroll={{ x: 1520 }}
               pagination={{
                 current: histPage,
                 pageSize: histPageSize,

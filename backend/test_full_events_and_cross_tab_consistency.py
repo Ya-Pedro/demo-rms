@@ -975,3 +975,73 @@ async def test_events_admin_manager_vacancy_code_filters_and_filtered_bulk_delet
     assert bulk_del.status_code in (404, 405)
     hist_after = (await client.get("/api/events/history", headers=_hdr(1))).json()
     assert hist_after["total"] == hist_before["total"]
+
+
+@pytest.mark.asyncio
+async def test_recruiter_and_co_recruiter_filters_strict_and_empty(cross_ctx):
+    """Regression test for #7948 & 'Без указания' recruiter filter:
+    - Filtering by co_recruiter_id must only expose actual primary recruiter_ids in the 'Рекрутер' facet.
+    - Filtering by recruiter_id must match strictly primary recruiter_id (not co_recruiter_id).
+    - Filtering by recruiter_id=0 / recruiter_name=0 ('Без указания') returns vacancies without primary recruiter
+      even if co_recruiter_id is set.
+    """
+    client: AsyncClient = cross_ctx["client"]
+
+    # Vacancy like #7948: primary recruiter=3 (Анна), co_recruiter=4 (Борис)
+    v_7948 = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={"position_name": "Вакансия 7948", "quantity": 1, "status_id": 1, "recruiter_id": 3, "co_recruiter_id": 4},
+        )
+    ).json()
+    # Vacancy without primary recruiter, with co_recruiter=4
+    v_no_rec = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={"position_name": "Без основного рекрутера", "quantity": 1, "status_id": 1, "recruiter_id": None, "co_recruiter_id": 4},
+        )
+    ).json()
+
+    # 1. Vacancies filter-options with co_recruiter_id=4 -> recruiter_id facet must contain ONLY [3] + has_empty=True (NOT 4!)
+    vac_opts = (
+        await client.get("/api/vacancies/filter-options", headers=_hdr(1), params={"co_recruiter_id": [4]})
+    ).json()
+    assert [x["id"] for x in vac_opts["recruiter_id"]["items"]] == [3]
+    assert vac_opts["recruiter_id"]["has_empty"] is True
+
+    # Selecting co_recruiter_id=4 AND recruiter_id=4 must yield 0 vacancies
+    vac_both_4 = (
+        await client.get("/api/vacancies", headers=_hdr(1), params={"co_recruiter_id": [4], "recruiter_id": [4]})
+    ).json()
+    assert vac_both_4["total"] == 0
+
+    # Selecting recruiter_id=0 ('Без указания') returns v_no_rec
+    vac_empty = (
+        await client.get("/api/vacancies", headers=_hdr(1), params={"recruiter_id": [0]})
+    ).json()
+    assert [it["id"] for it in vac_empty["items"]] == [v_no_rec["id"]]
+
+    # Selecting recruiter_id=3 returns strictly v_7948
+    vac_rec3 = (
+        await client.get("/api/vacancies", headers=_hdr(1), params={"recruiter_id": [3]})
+    ).json()
+    assert [it["id"] for it in vac_rec3["items"]] == [v_7948["id"]]
+
+    # 2. Same checks on Reports (/api/reports/filter-options & /api/reports/all)
+    rep_opts = (
+        await client.get("/api/reports/filter-options", headers=_hdr(1), params={"co_recruiter_name": [4]})
+    ).json()
+    assert [x["id"] for x in rep_opts["recruiter_name"]["items"]] == [3]
+    assert rep_opts["recruiter_name"]["has_empty"] is True
+
+    rep_both_4 = (
+        await client.get("/api/reports/all", headers=_hdr(1), params={"co_recruiter_name": [4], "recruiter_name": [4]})
+    ).json()
+    assert rep_both_4["total"] == 0
+
+    rep_empty = (
+        await client.get("/api/reports/all", headers=_hdr(1), params={"recruiter_name": [0]})
+    ).json()
+    assert [it["vacancy_id"] for it in rep_empty["items"]] == [v_no_rec["id"]]

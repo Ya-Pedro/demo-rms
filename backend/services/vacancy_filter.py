@@ -201,15 +201,11 @@ def apply_vacancy_filters(
         if 0 in recruiter_id:
             valid_ids = [v for v in recruiter_id if v != 0]
             if valid_ids:
-                conditions.append(or_(
-                    Vacancy.recruiter_id.in_(valid_ids),
-                    Vacancy.co_recruiter_id.in_(valid_ids),
-                    and_(Vacancy.recruiter_id.is_(None), Vacancy.co_recruiter_id.is_(None))
-                ))
+                conditions.append(or_(Vacancy.recruiter_id.in_(valid_ids), Vacancy.recruiter_id.is_(None)))
             else:
-                conditions.append(and_(Vacancy.recruiter_id.is_(None), Vacancy.co_recruiter_id.is_(None)))
+                conditions.append(Vacancy.recruiter_id.is_(None))
         else:
-            conditions.append(or_(Vacancy.recruiter_id.in_(recruiter_id), Vacancy.co_recruiter_id.in_(recruiter_id)))
+            conditions.append(Vacancy.recruiter_id.in_(recruiter_id))
 
     if co_recruiter_id:
         if 0 in co_recruiter_id:
@@ -223,10 +219,7 @@ def apply_vacancy_filters(
 
     if search_recruiter:
         rec_subq = select(User.id).where(User.full_name.ilike(f"%{search_recruiter}%"))
-        conditions.append(or_(
-            Vacancy.recruiter_id.in_(rec_subq),
-            Vacancy.co_recruiter_id.in_(rec_subq)
-        ))
+        conditions.append(Vacancy.recruiter_id.in_(rec_subq))
 
     if search_co_recruiter:
         co_rec_subq = select(User.id).where(User.full_name.ilike(f"%{search_co_recruiter}%"))
