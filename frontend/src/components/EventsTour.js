@@ -5,7 +5,6 @@ import {
   DownloadOutlined,
   FileSearchOutlined,
   FilterOutlined,
-  PlusOutlined,
   QuestionCircleOutlined,
   SearchOutlined,
   SwapOutlined,
@@ -67,12 +66,6 @@ const EventsTour = ({ user, open, activeTab, onClose, onStepChange }) => {
       'Каждый кандидат хранится отдельной строкой — при появлении нового финалиста прошлые офферы и отказы не затираются. По иконке часов открывается история вакансии.'
     ),
     makeStep(
-      'add-btn',
-      <PlusOutlined />,
-      'Добавить кандидата',
-      'Фиксация финалиста или оффера вручную с указанием ответственного рекрутера и возможностью сразу обновить карточку вакансии.'
-    ),
-    makeStep(
       'export-btn',
       <DownloadOutlined />,
       'Выгрузка в Excel',
@@ -104,7 +97,6 @@ const EventsTour = ({ user, open, activeTab, onClose, onStepChange }) => {
       'summary',
       'cand-filters',
       'cand-table',
-      'add-btn',
       'export-btn',
       'hist-filters',
       'hist-changes-col',
@@ -141,7 +133,7 @@ const EventsTour = ({ user, open, activeTab, onClose, onStepChange }) => {
 
   const handleStepChange = useCallback(
     (nextStep) => {
-      const targetTab = nextStep >= 6 && nextStep <= 7 ? 'history' : 'candidates';
+      const targetTab = nextStep >= 5 && nextStep <= 6 ? 'history' : 'candidates';
       if (switchTimerRef.current) clearTimeout(switchTimerRef.current);
 
       if (targetTab !== activeTab) {

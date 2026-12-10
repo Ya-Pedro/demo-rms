@@ -133,6 +133,7 @@ async def get_event_options(
         select(Vacancy)
         .options(
             selectinload(Vacancy.project),
+            selectinload(Vacancy.it_role),
             selectinload(Vacancy.status),
             selectinload(Vacancy.recruiter),
             selectinload(Vacancy.co_recruiter),
@@ -153,6 +154,8 @@ async def get_event_options(
             "id": v.id,
             "vacancy_id": v.vacancy_id,
             "position_name": v.position_name,
+            "it_role_id": v.it_role_id,
+            "it_role_name": v.it_role.value if v.it_role else None,
             "project_id": v.project_id,
             "project_name": v.project.value if v.project else None,
             "admin_manager_name": v.admin_manager.value if v.admin_manager else None,
@@ -177,6 +180,7 @@ async def get_event_options(
     ).scalars().all()
 
     all_projects = [{"id": d.id, "value": d.value} for d in dict_rows if d.type == DictionaryType.PROJECT]
+    all_it_roles = [{"id": d.id, "value": d.value} for d in dict_rows if d.type == DictionaryType.IT_ROLE]
     sources = [{"id": d.id, "value": d.value} for d in dict_rows if d.type == DictionaryType.SOURCE]
     statuses = list(
         dict.fromkeys([
@@ -192,6 +196,7 @@ async def get_event_options(
 
     if svc.is_admin(current_user):
         projects = all_projects
+        it_roles = all_it_roles
         user_rows = (
             await db.execute(select(User).order_by(User.full_name.asc()))
         ).scalars().all()
@@ -265,6 +270,7 @@ async def get_event_options(
                     select(Vacancy)
                     .options(
                         selectinload(Vacancy.project),
+                        selectinload(Vacancy.it_role),
                         selectinload(Vacancy.status),
                         selectinload(Vacancy.recruiter),
                         selectinload(Vacancy.co_recruiter),
@@ -279,6 +285,8 @@ async def get_event_options(
                     "id": v.id,
                     "vacancy_id": v.vacancy_id,
                     "position_name": v.position_name,
+                    "it_role_id": v.it_role_id,
+                    "it_role_name": v.it_role.value if v.it_role else None,
                     "project_id": v.project_id,
                     "project_name": v.project.value if v.project else None,
                     "admin_manager_name": v.admin_manager.value if v.admin_manager else None,
@@ -300,6 +308,8 @@ async def get_event_options(
         }
         allowed_proj = acc_proj_ids | ev_proj_ids
         projects = [p for p in all_projects if p["id"] in allowed_proj]
+        allowed_it_roles = {v["it_role_id"] for v in vacancies_out if v.get("it_role_id") is not None}
+        it_roles = [r for r in all_it_roles if r["id"] in allowed_it_roles]
         allowed_am = {
             *(v["admin_manager_name"] for v in vacancies_out if v.get("admin_manager_name")),
             *(r[5] for r in ev_scope_rows if r[5]),
@@ -339,6 +349,7 @@ async def get_event_options(
         "action_types": [{"value": k, "label": v} for k, v in ACTION_LABELS_RU.items()],
         "vacancies": vacancies_out,
         "recruiters": recruiters,
+        "it_roles": it_roles,
         "projects": projects,
         "admin_managers": admin_managers,
         "sources": sources,
@@ -352,6 +363,7 @@ async def list_candidate_events(
     search: Optional[str] = Query(None),
     stage: Optional[List[str]] = Query(None),
     is_offer: Optional[bool] = Query(None),
+    it_role_id: Optional[int] = Query(None),
     project_id: Optional[int] = Query(None),
     vacancy_id: Optional[int] = Query(None),
     vacancy_code: Optional[str] = Query(None),
@@ -374,6 +386,7 @@ async def list_candidate_events(
         search=search,
         stages=stage,
         is_offer=is_offer,
+        it_role_id=it_role_id,
         project_id=project_id,
         vacancy_id=vacancy_id,
         vacancy_code=vacancy_code,
@@ -425,6 +438,7 @@ async def export_candidate_events(
     search: Optional[str] = Query(None),
     stage: Optional[List[str]] = Query(None),
     is_offer: Optional[bool] = Query(None),
+    it_role_id: Optional[int] = Query(None),
     project_id: Optional[int] = Query(None),
     vacancy_id: Optional[int] = Query(None),
     vacancy_code: Optional[str] = Query(None),
@@ -445,6 +459,7 @@ async def export_candidate_events(
         search=search,
         stages=stage,
         is_offer=is_offer,
+        it_role_id=it_role_id,
         project_id=project_id,
         vacancy_id=vacancy_id,
         vacancy_code=vacancy_code,
@@ -465,6 +480,7 @@ async def export_candidate_events(
         ("Неделя", 12),
         ("ID вакансии", 14),
         ("Вакансия", 30),
+        ("ИТ роль", 22),
         ("Проект", 24),
         ("Блок", 20),
         ("Заказчик", 24),
@@ -489,6 +505,7 @@ async def export_candidate_events(
             f"Нед. {ev.week_number}, {ev.year}",
             ev.vacancy_code or f"#{ev.vacancy_id or ''}",
             ev.position_name,
+            ev.it_role_name or "",
             ev.project_name or "",
             ev.block_name or "",
             ev.admin_manager_name or "",
@@ -516,6 +533,7 @@ async def search_global_history(
     search: Optional[str] = Query(None),
     action_type: Optional[List[str]] = Query(None),
     status_name: Optional[str] = Query(None),
+    it_role_id: Optional[int] = Query(None),
     project_id: Optional[int] = Query(None),
     vacancy_id: Optional[int] = Query(None),
     vacancy_code: Optional[str] = Query(None),
@@ -538,6 +556,7 @@ async def search_global_history(
         search=search,
         action_types=action_type,
         status_name=status_name,
+        it_role_id=it_role_id,
         project_id=project_id,
         vacancy_id=vacancy_id,
         vacancy_code=vacancy_code,
@@ -567,6 +586,7 @@ async def export_global_history(
     search: Optional[str] = Query(None),
     action_type: Optional[List[str]] = Query(None),
     status_name: Optional[str] = Query(None),
+    it_role_id: Optional[int] = Query(None),
     project_id: Optional[int] = Query(None),
     vacancy_id: Optional[int] = Query(None),
     vacancy_code: Optional[str] = Query(None),
@@ -587,6 +607,7 @@ async def export_global_history(
         search=search,
         action_types=action_type,
         status_name=status_name,
+        it_role_id=it_role_id,
         project_id=project_id,
         vacancy_id=vacancy_id,
         vacancy_code=vacancy_code,
@@ -607,6 +628,7 @@ async def export_global_history(
         ("Тип события", 22),
         ("ID вакансии", 14),
         ("Вакансия", 30),
+        ("ИТ роль", 22),
         ("Проект", 24),
         ("Адм. руководитель", 22),
         ("Статус (на момент события)", 24),
@@ -634,6 +656,7 @@ async def export_global_history(
             ACTION_LABELS_RU.get(item.get("action_type"), item.get("action_type")),
             item.get("vacancy_code") or (f"#{item['vacancy_id']}" if item.get("vacancy_id") else ""),
             item.get("vacancy_snapshot") or "",
+            item.get("it_role_name") or "",
             item.get("project_name") or "",
             item.get("admin_manager_name") or "",
             item.get("status_name_snapshot") or "",

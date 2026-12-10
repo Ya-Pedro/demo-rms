@@ -48,8 +48,9 @@ VACANCY_AUTO_SYNC_STAGES = {
     "Оффер",
     "Подготовка документов",
     "Выход",
+    "Закрыта",
 }
-ACCEPTED_STAGES = {"Оффер принят", "Подготовка документов", "Выход"}
+ACCEPTED_STAGES = {"Оффер принят", "Подготовка документов", "Выход", "Закрыта"}
 REJECTED_STAGES = {"Отказ от оффера", "Отказ / снят"}
 IN_PROGRESS_STAGES = {"Согласование фин условий", "Проверка СБ", "Оффер"}
 VALID_CANDIDATE_STAGES = set(CANDIDATE_FINAL_STAGES)
@@ -127,6 +128,8 @@ def build_vacancy_context_snapshot(
             "vacancy_id": vacancy.id,
             "vacancy_code": vacancy.vacancy_id,
             "position_name": vacancy.position_name,
+            "it_role_id": vacancy.it_role_id,
+            "it_role_name": _safe_rel_attr(vacancy, "it_role", "value"),
             "project_id": vacancy.project_id,
             "project_name": _safe_rel_attr(vacancy, "project", "value"),
             "block_id": vacancy.block_id,
@@ -208,6 +211,7 @@ def _event_matches_search(ev: VacancyCandidateEvent, q_cf: str) -> bool:
         ev.candidate_company,
         ev.vacancy_code,
         ev.position_name,
+        ev.it_role_name,
         ev.project_name,
         ev.block_name,
         ev.admin_manager_name,
@@ -233,10 +237,12 @@ def _history_matches_search(
         h.changes,
         h.action_type,
         h.user.full_name if h.user else None,
+        _safe_rel_attr(h.vacancy, "it_role", "value") if h.vacancy else None,
     ]
     if ctx:
         fields.extend([
             ctx.get("vacancy_code"),
+            ctx.get("it_role_name"),
             ctx.get("project_name"),
             ctx.get("block_name"),
             ctx.get("admin_manager_name"),
@@ -268,6 +274,7 @@ class CandidateEventService:
             select(Vacancy)
             .options(
                 selectinload(Vacancy.status),
+                selectinload(Vacancy.it_role),
                 selectinload(Vacancy.project),
                 selectinload(Vacancy.block),
                 selectinload(Vacancy.admin_manager),
@@ -354,6 +361,7 @@ class CandidateEventService:
         search: Optional[str] = None,
         stages: Optional[list[str]] = None,
         is_offer: Optional[bool] = None,
+        it_role_id: Optional[int] = None,
         project_id: Optional[int] = None,
         vacancy_id: Optional[int] = None,
         vacancy_code: Optional[str] = None,
@@ -370,6 +378,8 @@ class CandidateEventService:
             stmt = stmt.where(VacancyCandidateEvent.stage.in_(stages))
         if is_offer is not None:
             stmt = stmt.where(VacancyCandidateEvent.is_offer == is_offer)
+        if it_role_id is not None:
+            stmt = stmt.where(VacancyCandidateEvent.vacancy.has(Vacancy.it_role_id == it_role_id))
         if project_id is not None:
             stmt = stmt.where(VacancyCandidateEvent.project_id == project_id)
         if vacancy_id is not None:
@@ -427,6 +437,9 @@ class CandidateEventService:
                         VacancyCandidateEvent.candidate_company.ilike(pattern),
                         VacancyCandidateEvent.vacancy_code.ilike(pattern),
                         VacancyCandidateEvent.position_name.ilike(pattern),
+                        VacancyCandidateEvent.vacancy.has(
+                            Vacancy.it_role.has(Dictionary.value.ilike(pattern))
+                        ),
                         VacancyCandidateEvent.project_name.ilike(pattern),
                         VacancyCandidateEvent.block_name.ilike(pattern),
                         VacancyCandidateEvent.owner_recruiter_name.ilike(pattern),
@@ -464,6 +477,7 @@ class CandidateEventService:
         search: Optional[str] = None,
         stages: Optional[list[str]] = None,
         is_offer: Optional[bool] = None,
+        it_role_id: Optional[int] = None,
         project_id: Optional[int] = None,
         vacancy_id: Optional[int] = None,
         vacancy_code: Optional[str] = None,
@@ -482,7 +496,8 @@ class CandidateEventService:
         is_pg = await self._is_postgres()
 
         stmt = select(VacancyCandidateEvent).options(
-            selectinload(VacancyCandidateEvent.vacancy).selectinload(Vacancy.admin_manager)
+            selectinload(VacancyCandidateEvent.vacancy).selectinload(Vacancy.admin_manager),
+            selectinload(VacancyCandidateEvent.vacancy).selectinload(Vacancy.it_role),
         )
         stmt = self._apply_event_scope(stmt, user, accessible_ids)
         stmt = self._apply_event_sql_filters(
@@ -491,6 +506,7 @@ class CandidateEventService:
             search=search,
             stages=stages,
             is_offer=is_offer,
+            it_role_id=it_role_id,
             project_id=project_id,
             vacancy_id=vacancy_id,
             vacancy_code=vacancy_code,
@@ -596,13 +612,15 @@ class CandidateEventService:
         if stage in REJECTED_STAGES:
             if offer_rejection_reason:
                 vacancy.offer_rejection_reason = offer_rejection_reason
-        elif stage in ("Оффер", "Оффер принят", "Подготовка документов", "Выход"):
+        elif stage in ("Оффер", "Оффер принят", "Подготовка документов", "Выход", "Закрыта"):
             vacancy.offer_rejection_reason = None
 
         status_dict_id = await self._resolve_status_dict_id(stage)
         if status_dict_id and vacancy.status_id != status_dict_id:
             vacancy.status_id = status_dict_id
             vacancy.status_changed_at = event_date
+        if stage == "Закрыта" and not vacancy.close_date:
+            vacancy.close_date = event_date
 
     async def _sync_weekly_report_from_events(
         self,
@@ -829,8 +847,14 @@ class CandidateEventService:
         )
 
         await self.db.commit()
-        await self.db.refresh(event)
-        return event
+        reloaded = (
+            await self.db.execute(
+                select(VacancyCandidateEvent)
+                .options(selectinload(VacancyCandidateEvent.vacancy).selectinload(Vacancy.it_role))
+                .where(VacancyCandidateEvent.id == event.id)
+            )
+        ).scalar_one_or_none()
+        return reloaded or event
 
     async def update_event(
         self,
@@ -950,8 +974,14 @@ class CandidateEventService:
         )
 
         await self.db.commit()
-        await self.db.refresh(event)
-        return event
+        reloaded = (
+            await self.db.execute(
+                select(VacancyCandidateEvent)
+                .options(selectinload(VacancyCandidateEvent.vacancy).selectinload(Vacancy.it_role))
+                .where(VacancyCandidateEvent.id == event.id)
+            )
+        ).scalar_one_or_none()
+        return reloaded or event
 
     async def _find_recent_candidate_event(
         self,
@@ -998,10 +1028,9 @@ class CandidateEventService:
         offer_acc_delta = (vacancy.offer_accepted_cnt or 0) - _parse_snap_int(before_snap.get("offer_accepted_cnt"))
 
         in_final_status = status_val in VACANCY_AUTO_SYNC_STAGES
-        is_closed_accepted = status_val == "Закрыта" and (vacancy.offer_accepted_cnt or 0) > 0
         should_sync = bool(
             cand_name
-            and (in_final_status or is_closed_accepted or reason_changed or offer_made_delta > 0 or offer_acc_delta > 0)
+            and (in_final_status or reason_changed or offer_made_delta > 0 or offer_acc_delta > 0)
         )
 
         # Edge case: rejection entered when user simultaneously cleared candidate_name -> attribute to old candidate
@@ -1013,7 +1042,13 @@ class CandidateEventService:
         if not should_sync or not effective_cand:
             return None
 
-        ev_date, week_num, yr = resolve_event_week(vacancy.status_changed_at or local_today())
+        target_date = (
+            (vacancy.close_date if status_val == "Закрыта" else None)
+            or vacancy.status_changed_at
+            or vacancy.close_date
+            or local_today()
+        )
+        ev_date, week_num, yr = resolve_event_week(target_date)
         existing = (
             None
             if is_create
@@ -1022,15 +1057,10 @@ class CandidateEventService:
 
         if reason_changed:
             stage = "Отказ от оффера"
+        elif status_val == "Закрыта":
+            stage = "Закрыта"
         elif offer_acc_delta > 0 and status_val not in ("Подготовка документов", "Выход"):
             stage = "Оффер принят"
-        elif is_closed_accepted:
-            if existing is not None and existing.stage in ACCEPTED_STAGES:
-                stage = existing.stage
-            elif existing is not None or offer_acc_delta > 0:
-                stage = "Оффер принят"
-            else:
-                return None
         elif in_final_status:
             stage = status_val
         elif offer_made_delta > 0:
@@ -1043,12 +1073,15 @@ class CandidateEventService:
         else:
             return None
 
+        effective_reason = reason_now if stage in REJECTED_STAGES else None
+
         if existing is not None:
             existing.stage = stage
             existing.is_offer = existing.is_offer or (stage in OFFER_STAGES)
-            if reason_now:
-                existing.offer_rejection_reason = reason_now
-            elif stage in ("Оффер", "Оффер принят", "Подготовка документов", "Выход"):
+            if stage in REJECTED_STAGES:
+                if effective_reason:
+                    existing.offer_rejection_reason = effective_reason
+            else:
                 existing.offer_rejection_reason = None
             if vacancy.candidate_company:
                 existing.candidate_company = vacancy.candidate_company
@@ -1109,7 +1142,7 @@ class CandidateEventService:
             co_recruiter_name=vacancy.co_recruiter.full_name if vacancy.co_recruiter else None,
             stage=stage,
             is_offer=stage in OFFER_STAGES,
-            offer_rejection_reason=reason_now,
+            offer_rejection_reason=effective_reason,
             event_date=ev_date,
             week_number=week_num,
             year=yr,
@@ -1197,7 +1230,7 @@ class CandidateEventService:
         if reason_changed and not preserve_accepted and not (offer_accepted_delta > 0 and has_other_rejected):
             stage = "Отказ от оффера"
         elif offer_accepted_delta > 0 and not preserve_rejected:
-            if existing is not None and existing.stage in ("Подготовка документов", "Выход"):
+            if existing is not None and existing.stage in ("Подготовка документов", "Выход", "Закрыта"):
                 stage = existing.stage
             else:
                 stage = "Оффер принят"
@@ -1270,6 +1303,7 @@ class CandidateEventService:
         search: Optional[str] = None,
         action_types: Optional[list[str]] = None,
         status_name: Optional[str] = None,
+        it_role_id: Optional[int] = None,
         project_id: Optional[int] = None,
         vacancy_id: Optional[int] = None,
         vacancy_code: Optional[str] = None,
@@ -1288,6 +1322,7 @@ class CandidateEventService:
         q = select(VacancyHistory).options(
             selectinload(VacancyHistory.user),
             selectinload(VacancyHistory.vacancy).selectinload(Vacancy.admin_manager),
+            selectinload(VacancyHistory.vacancy).selectinload(Vacancy.it_role),
         )
 
         if accessible_ids is not None:
@@ -1340,6 +1375,13 @@ class CandidateEventService:
                 q = q.where(VacancyHistory.status_name_snapshot.ilike(f"%{status_name.strip()}%"))
             if candidate_name:
                 q = q.where(VacancyHistory.candidate_name_snapshot.ilike(f"%{candidate_name.strip()}%"))
+            if it_role_id is not None:
+                q = q.where(
+                    or_(
+                        VacancyHistory.vacancy.has(Vacancy.it_role_id == it_role_id),
+                        VacancyHistory.context_snapshot.ilike(f"%{it_role_id}%"),
+                    )
+                )
             if code_q:
                 pat_code = f"%{code_q}%"
                 q = q.where(
@@ -1368,6 +1410,9 @@ class CandidateEventService:
                         VacancyHistory.changes.ilike(pat),
                         VacancyHistory.context_snapshot.ilike(pat),
                         VacancyHistory.user.has(User.full_name.ilike(pat)),
+                        VacancyHistory.vacancy.has(
+                            Vacancy.it_role.has(Dictionary.value.ilike(pat))
+                        ),
                     )
                 )
 
@@ -1394,6 +1439,12 @@ class CandidateEventService:
             am_name = (ctx.get("admin_manager_name") if ctx else None) or (
                 h.vacancy.admin_manager.value if h.vacancy and h.vacancy.admin_manager else None
             )
+            row_it_role_id = (ctx.get("it_role_id") if ctx else None) or (
+                h.vacancy.it_role_id if h.vacancy else None
+            )
+            row_it_role_name = (ctx.get("it_role_name") if ctx else None) or (
+                h.vacancy.it_role.value if h.vacancy and h.vacancy.it_role else None
+            )
 
             if status_cf and not (
                 h.status_name_snapshot and status_cf in h.status_name_snapshot.casefold()
@@ -1402,6 +1453,8 @@ class CandidateEventService:
             if cand_cf and not (
                 h.candidate_name_snapshot and cand_cf in h.candidate_name_snapshot.casefold()
             ):
+                continue
+            if it_role_id is not None and row_it_role_id != it_role_id:
                 continue
             if code_cf and not (vac_code and code_cf in str(vac_code).casefold()):
                 continue
@@ -1429,6 +1482,8 @@ class CandidateEventService:
                 "vacancy_id": h.vacancy_id,
                 "vacancy_code": vac_code,
                 "vacancy_snapshot": h.vacancy_snapshot,
+                "it_role_id": row_it_role_id,
+                "it_role_name": row_it_role_name,
                 "project_id": h.project_id_snapshot,
                 "project_name": ctx.get("project_name") if ctx else None,
                 "admin_manager_name": am_name,
@@ -1461,6 +1516,7 @@ class CandidateEventService:
         search: Optional[str] = None,
         action_types: Optional[list[str]] = None,
         status_name: Optional[str] = None,
+        it_role_id: Optional[int] = None,
         project_id: Optional[int] = None,
         vacancy_id: Optional[int] = None,
         vacancy_code: Optional[str] = None,
@@ -1480,6 +1536,7 @@ class CandidateEventService:
             search=search,
             action_types=action_types,
             status_name=status_name,
+            it_role_id=it_role_id,
             project_id=project_id,
             vacancy_id=vacancy_id,
             vacancy_code=vacancy_code,
@@ -1561,6 +1618,7 @@ class HistoryBackfillService:
             "Должность": ("str", "vacancy_name"),
             "ID вакансии": ("str", "vacancy_ext_id"),
             "Статус вакансии": ("dict", DictionaryType.VACANCY_STATUS.value, "status_id", "status_name"),
+            "ИТ роль": ("dict", DictionaryType.IT_ROLE.value, "it_role_id", "it_role_name"),
             "Проект": ("dict", DictionaryType.PROJECT.value, "project_id", "project_name"),
             "Блок": ("dict", DictionaryType.BLOCK.value, "block_id", "block_name"),
             "Административный руководитель": ("dict", DictionaryType.ADMIN_MANAGER.value, "admin_manager_id", "admin_manager_name"),
@@ -1607,6 +1665,8 @@ class HistoryBackfillService:
             "vacancy_id": vacancy_id,
             "vacancy_code": state.get("vacancy_ext_id"),
             "position_name": state.get("vacancy_name"),
+            "it_role_id": state.get("it_role_id"),
+            "it_role_name": state.get("it_role_name"),
             "project_id": state.get("project_id"),
             "project_name": state.get("project_name"),
             "block_id": state.get("block_id"),
@@ -1661,7 +1721,7 @@ class HistoryBackfillService:
         if h.action_type == "OFFER_REJECTION" or new_reason:
             stage = "Отказ от оффера"
         elif h.action_type in ("CREATE", "UPDATE"):
-            if acc_delta > 0 and state_after.get("status_name") not in ("Подготовка документов", "Выход"):
+            if acc_delta > 0 and state_after.get("status_name") not in ("Подготовка документов", "Выход", "Закрыта"):
                 stage = "Оффер принят"
             elif new_status in VACANCY_AUTO_SYNC_STAGES:
                 stage = new_status
@@ -1687,7 +1747,11 @@ class HistoryBackfillService:
             "candidate_name": cand_now,
             "stage": stage,
             "is_offer": stage in OFFER_STAGES,
-            "offer_rejection_reason": new_reason or _parse_snap_str(state_after.get("offer_rejection_reason")),
+            "offer_rejection_reason": (
+                (new_reason or _parse_snap_str(state_after.get("offer_rejection_reason")))
+                if stage in REJECTED_STAGES
+                else None
+            ),
             "event_date": ev_date,
             "week_number": wk,
             "year": yr,
@@ -1803,7 +1867,9 @@ class HistoryBackfillService:
                 prev["stage"] = prop["stage"]
                 prev["is_offer"] = prev["is_offer"] or prop["is_offer"]
                 prev["offer_rejection_reason"] = (
-                    prop["offer_rejection_reason"] or prev["offer_rejection_reason"]
+                    (prop["offer_rejection_reason"] or prev["offer_rejection_reason"])
+                    if prop["stage"] in REJECTED_STAGES
+                    else None
                 )
                 prev["event_date"] = prop["event_date"]
                 prev["week_number"] = prop["week_number"]
@@ -1834,9 +1900,24 @@ class HistoryBackfillService:
                 continue
             if (vac.id, cand.casefold()) in existing_vac_cand_pairs:
                 continue
-            ev_date = vac.status_changed_at or vac.open_date or to_local_date(vac.created_at) or local_today()
+            ev_date = (
+                (vac.close_date if status_val == "Закрыта" else None)
+                or vac.status_changed_at
+                or vac.close_date
+                or vac.open_date
+                or to_local_date(vac.created_at)
+                or local_today()
+            )
             _, wk, yr = resolve_event_week(ev_date)
-            stage = "Отказ от оффера" if reason_val else status_val
+            if status_val == "Закрыта":
+                stage = "Закрыта"
+                ev_reason = None
+            elif reason_val:
+                stage = "Отказ от оффера"
+                ev_reason = reason_val
+            else:
+                stage = status_val
+                ev_reason = None
             state_v = _baseline_vacancy_dict(vac)
             final_to_create.append({
                 "legacy_history_id": None,
@@ -1845,7 +1926,7 @@ class HistoryBackfillService:
                 "candidate_name": cand,
                 "stage": stage,
                 "is_offer": stage in OFFER_STAGES,
-                "offer_rejection_reason": reason_val,
+                "offer_rejection_reason": ev_reason,
                 "event_date": ev_date,
                 "week_number": wk,
                 "year": yr,

@@ -11,6 +11,7 @@ from sqlalchemy.sql import func
 from database import Base
 import enum
 from datetime import date as _date
+from typing import Optional
 
                                                                          
                                                         
@@ -384,6 +385,31 @@ class VacancyCandidateEvent(Base):
     owner_recruiter        = relationship("User", foreign_keys=[owner_recruiter_id])
     co_recruiter           = relationship("User", foreign_keys=[co_recruiter_id])
     created_by             = relationship("User", foreign_keys=[created_by_id])
+
+    @property
+    def it_role_id(self) -> Optional[int]:
+        from sqlalchemy import inspect as sa_inspect
+        try:
+            state = sa_inspect(self)
+            if "vacancy" in state.unloaded or self.vacancy is None:
+                return None
+            return self.vacancy.it_role_id
+        except Exception:
+            return None
+
+    @property
+    def it_role_name(self) -> Optional[str]:
+        from sqlalchemy import inspect as sa_inspect
+        try:
+            state = sa_inspect(self)
+            if "vacancy" in state.unloaded or self.vacancy is None:
+                return None
+            vac_state = sa_inspect(self.vacancy)
+            if "it_role" in vac_state.unloaded or self.vacancy.it_role is None:
+                return None
+            return self.vacancy.it_role.value
+        except Exception:
+            return None
 
 class Note(Base):
     """

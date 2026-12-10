@@ -115,6 +115,7 @@ async def cross_ctx():
             Dictionary(id=41, type=DictionaryType.ADMIN_MANAGER, value="Петрова М.А.", sort_order=2),
             Dictionary(id=50, type=DictionaryType.SPECIALIST_LEVEL, value="Senior", sort_order=1),
             Dictionary(id=60, type=DictionaryType.IT_ROLE, value="Backend разработчик", sort_order=1),
+            Dictionary(id=61, type=DictionaryType.IT_ROLE, value="QA инженер", sort_order=2),
         ]
         seed_db.add_all(dicts)
         await seed_db.commit()
@@ -375,7 +376,7 @@ async def test_cross_tab_numbers_and_sync_all_roles(cross_ctx):
     assert v2_for_rec_a["offer_made"] == 1
     assert v2_for_rec_a["status"]["value"] == "Оффер"
 
-    # Transition V2 directly from Оффер -> Закрыта with offer_accepted_cnt=1 -> event advances to Оффер принят
+    # Transition V2 directly from Оффер -> Закрыта with offer_accepted_cnt=1 -> event advances to Закрыта
     close_res = await client.patch(
         f"/api/vacancies/{v2['id']}",
         headers=_hdr(1),
@@ -389,7 +390,7 @@ async def test_cross_tab_numbers_and_sync_all_roles(cross_ctx):
     assert close_res.status_code == 200, close_res.text
     v2_evs = (await client.get(f"/api/events/candidates?vacancy_id={v2['id']}", headers=_hdr(3))).json()["items"]
     assert len(v2_evs) == 1
-    assert v2_evs[0]["stage"] == "Оффер принят"
+    assert v2_evs[0]["stage"] == "Закрыта"
 
     # Reports XLSX export total must equal Reports API total!
     rep_all_adm = (await client.get("/api/reports/all", headers=_hdr(1))).json()
@@ -1045,3 +1046,180 @@ async def test_recruiter_and_co_recruiter_filters_strict_and_empty(cross_ctx):
         await client.get("/api/reports/all", headers=_hdr(1), params={"recruiter_name": [0]})
     ).json()
     assert [it["vacancy_id"] for it in rep_empty["items"]] == [v_no_rec["id"]]
+
+
+@pytest.mark.asyncio
+async def test_events_it_role_filter_and_closed_stage_visibility(cross_ctx):
+    client: AsyncClient = cross_ctx["client"]
+    sf = cross_ctx["session_factory"]
+    today = local_today()
+
+    # 1. Create two vacancies with different IT roles: rec_a owns Backend (60), rec_d owns QA (61)
+    v_back = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(3),
+            json={
+                "vacancy_id": "ROLE-100",
+                "position_name": "Python Tech Lead",
+                "quantity": 1,
+                "status_id": 4,  # Оффер
+                "it_role_id": 60,  # Backend разработчик
+                "project_id": 10,
+                "recruiter_id": 3,
+                "candidate_name": "Орлов Денис",
+                "offer_made": 1,
+                "open_date": today.isoformat(),
+            },
+        )
+    ).json()
+
+    v_qa = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(6),
+            json={
+                "vacancy_id": "ROLE-200",
+                "position_name": "Lead QA Automation",
+                "quantity": 1,
+                "status_id": 7,  # Закрыта directly with candidate_name and offer_accepted_cnt=0
+                "it_role_id": 61,  # QA инженер
+                "project_id": 11,
+                "recruiter_id": 6,
+                "candidate_name": "Смирнова Елена",
+                "open_date": (today - timedelta(days=10)).isoformat(),
+                "close_date": today.isoformat(),
+            },
+        )
+    ).json()
+
+    # 2. Seed a legacy closed vacancy with candidate_name & leftover rejection reason (no event yet) for backfill test
+    async with sf() as db:
+        legacy_closed = Vacancy(
+            vacancy_id="LEG-CLOSED-1",
+            position_name="Legacy Backend Dev",
+            quantity=1,
+            status_id=7,  # Закрыта
+            it_role_id=60,
+            project_id=10,
+            recruiter_id=3,
+            candidate_name="Захаров Олег",
+            offer_rejection_reason="Старая причина прошлого кандидата",
+            open_date=date(2026, 8, 1),
+            close_date=date(2026, 9, 15),
+        )
+        db.add(legacy_closed)
+        await db.commit()
+        await db.refresh(legacy_closed)
+        legacy_closed_id = legacy_closed.id
+
+    # 3. Verify /api/events/options includes Закрыта in stages and RBAC-scoped it_roles
+    adm_opts = (await client.get("/api/events/options", headers=_hdr(1))).json()
+    assert "Закрыта" in adm_opts["stages"]
+    assert {r["id"] for r in adm_opts["it_roles"]} == {60, 61}
+
+    rec_a_opts = (await client.get("/api/events/options", headers=_hdr(3))).json()
+    assert "Закрыта" in rec_a_opts["stages"]
+    assert [r["id"] for r in rec_a_opts["it_roles"]] == [60]
+
+    # 4. Verify directly closed vacancy v_qa immediately created event with stage=Закрыта and it_role_name=QA инженер
+    closed_only = (
+        await client.get("/api/events/candidates", headers=_hdr(1), params={"stage": ["Закрыта"]})
+    ).json()
+    assert closed_only["total"] == 1
+    assert closed_only["items"][0]["candidate_name"] == "Смирнова Елена"
+    assert closed_only["items"][0]["stage"] == "Закрыта"
+    assert closed_only["items"][0]["is_offer"] is True
+    assert closed_only["items"][0]["it_role_id"] == 61
+    assert closed_only["items"][0]["it_role_name"] == "QA инженер"
+    assert closed_only["summary"]["offers"] == 1
+    assert closed_only["summary"]["accepted"] == 1
+
+    # 5. Backfill restores legacy closed vacancy with stage=Закрыта, event_date=close_date, reason=None (idempotent)
+    bf = (await client.post("/api/events/backfill?dry_run=false", headers=_hdr(1))).json()
+    assert bf["candidate_events_created"] >= 1
+    bf2 = (await client.post("/api/events/backfill?dry_run=false", headers=_hdr(1))).json()
+    assert bf2["candidate_events_created"] == 0
+
+    closed_after_bf = (
+        await client.get("/api/events/candidates", headers=_hdr(1), params={"stage": ["Закрыта"]})
+    ).json()
+    assert closed_after_bf["total"] == 2
+    legacy_ev = next(x for x in closed_after_bf["items"] if x["vacancy_id"] == legacy_closed_id)
+    assert legacy_ev["candidate_name"] == "Захаров Олег"
+    assert legacy_ev["stage"] == "Закрыта"
+    assert legacy_ev["event_date"] == "2026-09-15"
+    assert legacy_ev["offer_rejection_reason"] is None
+    assert legacy_ev["it_role_id"] == 60
+    assert legacy_ev["it_role_name"] == "Backend разработчик"
+
+    # 6. Closing v_back transitions its existing event from Оффер -> Закрыта, and weekly report save does NOT downgrade it
+    upd_close = await client.patch(
+        f"/api/vacancies/{v_back['id']}",
+        headers=_hdr(3),
+        json={"status_id": 7, "close_date": today.isoformat()},
+    )
+    assert upd_close.status_code == 200
+    back_evs = (
+        await client.get("/api/events/candidates", headers=_hdr(3), params={"vacancy_id": v_back["id"]})
+    ).json()["items"]
+    assert len(back_evs) == 1
+    assert back_evs[0]["stage"] == "Закрыта"
+
+    rep_list = (await client.get(f"/api/reports/vacancy/{v_back['id']}", headers=_hdr(3))).json()
+    rep_id = rep_list["items"][0]["id"]
+    wr_res = await client.patch(
+        f"/api/reports/{rep_id}",
+        headers=_hdr(3),
+        json={
+            "offer_made": 1,
+            "offer_accepted": 1,
+        },
+    )
+    assert wr_res.status_code == 200, wr_res.text
+    back_evs_after_wr = (
+        await client.get("/api/events/candidates", headers=_hdr(3), params={"vacancy_id": v_back["id"]})
+    ).json()["items"]
+    assert back_evs_after_wr[0]["stage"] == "Закрыта"
+
+    # 7. Filter by it_role_id on BOTH /events/candidates and /events/history + text search by IT role
+    cand_qa = (await client.get("/api/events/candidates", headers=_hdr(1), params={"it_role_id": 61})).json()
+    assert cand_qa["total"] == 1
+    assert cand_qa["items"][0]["vacancy_id"] == v_qa["id"]
+
+    cand_search_role = (await client.get("/api/events/candidates", headers=_hdr(1), params={"search": "QA инженер"})).json()
+    assert cand_search_role["total"] == 1
+    assert cand_search_role["items"][0]["vacancy_id"] == v_qa["id"]
+
+    hist_qa = (await client.get("/api/events/history", headers=_hdr(1), params={"it_role_id": 61})).json()
+    assert hist_qa["total"] >= 1
+    assert all(h["it_role_id"] == 61 and h["it_role_name"] == "QA инженер" for h in hist_qa["items"])
+
+    # 8. Excel exports include "ИТ роль" column and respect it_role_id & stage=Закрыта filters
+    cand_xlsx = await client.get(
+        "/api/events/candidates/export",
+        headers=_hdr(1),
+        params={"it_role_id": 61, "stage": ["Закрыта"]},
+    )
+    assert cand_xlsx.status_code == 200
+    wb_c = openpyxl.load_workbook(io.BytesIO(cand_xlsx.content))
+    ws_c = wb_c.active
+    hdr_c = [ws_c.cell(1, c).value for c in range(1, ws_c.max_column + 1)]
+    assert "ИТ роль" in hdr_c
+    role_col_c = hdr_c.index("ИТ роль") + 1
+    assert ws_c.max_row == 2
+    assert ws_c.cell(2, role_col_c).value == "QA инженер"
+
+    hist_xlsx = await client.get(
+        "/api/events/history/export",
+        headers=_hdr(1),
+        params={"it_role_id": 61},
+    )
+    assert hist_xlsx.status_code == 200
+    wb_h = openpyxl.load_workbook(io.BytesIO(hist_xlsx.content))
+    ws_h = wb_h.active
+    hdr_h = [ws_h.cell(1, c).value for c in range(1, ws_h.max_column + 1)]
+    assert "ИТ роль" in hdr_h
+    role_col_h = hdr_h.index("ИТ роль") + 1
+    assert ws_h.max_row >= 2
+    assert ws_h.cell(2, role_col_h).value == "QA инженер"

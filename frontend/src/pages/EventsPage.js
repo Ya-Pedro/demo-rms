@@ -25,7 +25,6 @@ import {
   FileTextOutlined,
   HistoryOutlined,
   PlusCircleOutlined,
-  PlusOutlined,
   QuestionCircleOutlined,
   ReloadOutlined,
   SettingOutlined,
@@ -147,6 +146,7 @@ const EventsPage = () => {
     action_types: [],
     vacancies: [],
     recruiters: [],
+    it_roles: [],
     projects: [],
     admin_managers: [],
     sources: [],
@@ -173,6 +173,7 @@ const EventsPage = () => {
     search: '',
     stage: [],
     is_offer: undefined,
+    it_role_id: undefined,
     project_id: undefined,
     vacancy_id: undefined,
     vacancy_code: '',
@@ -194,6 +195,7 @@ const EventsPage = () => {
     search: '',
     action_type: [],
     status_name: undefined,
+    it_role_id: undefined,
     project_id: undefined,
     vacancy_id: undefined,
     vacancy_code: '',
@@ -319,6 +321,7 @@ const EventsPage = () => {
         search: candFilters.search || undefined,
         stage: candFilters.stage,
         is_offer: candFilters.is_offer,
+        it_role_id: candFilters.it_role_id,
         project_id: candFilters.project_id,
         vacancy_id: candFilters.vacancy_id,
         vacancy_code: candFilters.vacancy_code?.trim() || undefined,
@@ -343,6 +346,7 @@ const EventsPage = () => {
         search: histFilters.search || undefined,
         action_type: histFilters.action_type,
         status_name: histFilters.status_name,
+        it_role_id: histFilters.it_role_id,
         project_id: histFilters.project_id,
         vacancy_id: histFilters.vacancy_id,
         vacancy_code: histFilters.vacancy_code?.trim() || undefined,
@@ -364,6 +368,7 @@ const EventsPage = () => {
     Boolean(candFilters.search) ||
     candFilters.stage.length > 0 ||
     candFilters.is_offer !== undefined ||
+    candFilters.it_role_id !== undefined ||
     candFilters.project_id !== undefined ||
     candFilters.vacancy_id !== undefined ||
     Boolean(candFilters.vacancy_code?.trim()) ||
@@ -376,6 +381,7 @@ const EventsPage = () => {
     Boolean(histFilters.search) ||
     histFilters.action_type.length > 0 ||
     histFilters.status_name !== undefined ||
+    histFilters.it_role_id !== undefined ||
     histFilters.project_id !== undefined ||
     histFilters.vacancy_id !== undefined ||
     Boolean(histFilters.vacancy_code?.trim()) ||
@@ -517,6 +523,7 @@ const EventsPage = () => {
       search: '',
       stage: [],
       is_offer: undefined,
+      it_role_id: undefined,
       project_id: undefined,
       vacancy_id: undefined,
       vacancy_code: '',
@@ -535,6 +542,7 @@ const EventsPage = () => {
       search: '',
       action_type: [],
       status_name: undefined,
+      it_role_id: undefined,
       project_id: undefined,
       vacancy_id: undefined,
       vacancy_code: '',
@@ -549,18 +557,12 @@ const EventsPage = () => {
     setHistoryDrawerVacancy({ id: vacId, vacancy_id: code, position_name: positionName });
   };
 
+  const acceptedTileStages = ['Оффер принят', 'Подготовка документов', 'Выход', 'Закрыта'];
+  const rejectedTileStages = ['Отказ от оффера', 'Отказ / снят'];
+  const isSameStages = (cur, target) =>
+    cur.length === target.length && target.every((s) => cur.includes(s));
+
   const statTiles = [
-    {
-      key: 'all',
-      label: 'Всего событий',
-      value: candSummary.total || 0,
-      color: token.colorText,
-      active: candFilters.stage.length === 0 && candFilters.is_offer === undefined,
-      onClick: () => {
-        setCandPage(1);
-        setCandFilters((prev) => ({ ...prev, stage: [], is_offer: undefined }));
-      },
-    },
     {
       key: 'offers',
       label: 'Офферы',
@@ -582,16 +584,14 @@ const EventsPage = () => {
       value: candSummary.accepted || 0,
       color: token.colorSuccess,
       active:
-        candFilters.stage.includes('Оффер принят') &&
-        candFilters.stage.includes('Выход') &&
+        isSameStages(candFilters.stage, acceptedTileStages) &&
         candFilters.is_offer === undefined,
       onClick: () => {
-        const target = ['Оффер принят', 'Подготовка документов', 'Выход'];
         setCandPage(1);
         setCandFilters((prev) => ({
           ...prev,
           is_offer: undefined,
-          stage: prev.stage.length === 3 && prev.stage[0] === 'Оффер принят' ? [] : target,
+          stage: isSameStages(prev.stage, acceptedTileStages) ? [] : acceptedTileStages,
         }));
       },
     },
@@ -600,14 +600,15 @@ const EventsPage = () => {
       label: 'Отказы',
       value: candSummary.rejected || 0,
       color: token.colorError,
-      active: candFilters.stage.includes('Отказ от оффера') && candFilters.is_offer === undefined,
+      active:
+        isSameStages(candFilters.stage, rejectedTileStages) &&
+        candFilters.is_offer === undefined,
       onClick: () => {
-        const target = ['Отказ от оффера', 'Отказ / снят'];
         setCandPage(1);
         setCandFilters((prev) => ({
           ...prev,
           is_offer: undefined,
-          stage: prev.stage.length === 2 && prev.stage[0] === 'Отказ от оффера' ? [] : target,
+          stage: isSameStages(prev.stage, rejectedTileStages) ? [] : rejectedTileStages,
         }));
       },
     },
@@ -680,17 +681,19 @@ const EventsPage = () => {
             ) : null}
             {val}
           </div>
-          {candPrefs.showProjectSubline && (r.project_name || r.block_name || r.admin_manager_name) && (
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              {[
-                r.project_name,
-                r.block_name,
-                r.admin_manager_name ? `Адм. рук.: ${r.admin_manager_name}` : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </Text>
-          )}
+          {candPrefs.showProjectSubline &&
+            (r.it_role_name || r.project_name || r.block_name || r.admin_manager_name) && (
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                {[
+                  r.it_role_name ? `ИТ роль: ${r.it_role_name}` : null,
+                  r.project_name,
+                  r.block_name,
+                  r.admin_manager_name ? `Адм. рук.: ${r.admin_manager_name}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </Text>
+            )}
         </div>
       ),
     },
@@ -835,9 +838,10 @@ const EventsPage = () => {
               ) : null}
               {val || '—'}
             </div>
-            {histPrefs.showProjectSubline && (r.project_name || r.admin_manager_name) && (
+            {histPrefs.showProjectSubline && (r.it_role_name || r.project_name || r.admin_manager_name) && (
               <Text type="secondary" style={{ fontSize: 12 }}>
                 {[
+                  r.it_role_name ? `ИТ роль: ${r.it_role_name}` : null,
                   r.project_name,
                   r.admin_manager_name ? `Адм. рук.: ${r.admin_manager_name}` : null,
                 ]
@@ -1038,17 +1042,6 @@ const EventsPage = () => {
               />
             </Tooltip>
           )}
-          <Button
-            type="primary"
-            icon={<PlusOutlined />}
-            data-tour-events="add-btn"
-            onClick={() => {
-              setEditingEvent(null);
-              setModalOpen(true);
-            }}
-          >
-            Добавить кандидата
-          </Button>
         </Space>
       </div>
 
@@ -1059,7 +1052,7 @@ const EventsPage = () => {
               data-tour-events="summary"
               style={{
                 display: 'grid',
-                gridTemplateColumns: isMobile ? 'repeat(2, minmax(0, 1fr))' : 'repeat(4, minmax(0, 1fr))',
+                gridTemplateColumns: isMobile ? 'repeat(2, minmax(0, 1fr))' : 'repeat(3, minmax(0, 1fr))',
                 gap: 10,
               }}
             >
@@ -1121,6 +1114,19 @@ const EventsPage = () => {
                   setCandFilters((prev) => ({ ...prev, stage: val || [] }));
                 }}
                 options={(options.stages || []).map((s) => ({ value: s, label: s }))}
+              />
+              <Select
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder="ИТ роль"
+                style={{ width: isMobile ? '100%' : 190 }}
+                value={candFilters.it_role_id}
+                onChange={(val) => {
+                  setCandPage(1);
+                  setCandFilters((prev) => ({ ...prev, it_role_id: val }));
+                }}
+                options={(options.it_roles || []).map((r) => ({ value: r.id, label: r.value }))}
               />
               <Select
                 allowClear
@@ -1289,6 +1295,19 @@ const EventsPage = () => {
                 setHistFilters((prev) => ({ ...prev, status_name: val }));
               }}
               options={(options.statuses || []).map((s) => ({ value: s, label: s }))}
+            />
+            <Select
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder="ИТ роль"
+              style={{ width: isMobile ? '100%' : 190 }}
+              value={histFilters.it_role_id}
+              onChange={(val) => {
+                setHistPage(1);
+                setHistFilters((prev) => ({ ...prev, it_role_id: val }));
+              }}
+              options={(options.it_roles || []).map((r) => ({ value: r.id, label: r.value }))}
             />
             <Select
               allowClear
@@ -1609,7 +1628,7 @@ const EventsPage = () => {
                       {[
                         ['showSummaryCards', 'Карточки сводки сверху'],
                         ['showMigratedBadge', 'Метка «из истории» у перенесённых записей'],
-                        ['showProjectSubline', 'Проект и блок под названием вакансии'],
+                        ['showProjectSubline', 'ИТ роль, проект и блок под названием вакансии'],
                         ['showVacancyCode', 'Код вакансии (#ID)'],
                         ['showCandidateMeta', 'Компания и зарплата под кандидатом'],
                         ['showWeekSubline', 'Неделя под датой'],
@@ -1677,7 +1696,7 @@ const EventsPage = () => {
                     </Text>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                       {[
-                        ['showProjectSubline', 'Название проекта под вакансией'],
+                        ['showProjectSubline', 'ИТ роль и проект под вакансией'],
                         ['showVacancyCode', 'Код вакансии (#ID)'],
                         ['showAuthorSubline', 'Кто внёс изменение («Изм.: ...»)'],
                         ['showDiffHeader', 'Шапка таблицы «Поле / Было / Стало»'],

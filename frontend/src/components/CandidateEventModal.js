@@ -27,12 +27,14 @@ export const CANDIDATE_STAGE_OPTIONS = [
   { value: 'Отказ от оффера', label: 'Отказ от оффера' },
   { value: 'Подготовка документов', label: 'Подготовка документов' },
   { value: 'Выход', label: 'Выход' },
+  { value: 'Закрыта', label: 'Закрыта' },
   { value: 'Отказ / снят', label: 'Отказ / снят' },
 ];
 
 export const getStageTagColor = (stage) => {
   switch (stage) {
     case 'Выход':
+    case 'Закрыта':
     case 'Оффер принят':
     case 'Подготовка документов':
       return 'green';

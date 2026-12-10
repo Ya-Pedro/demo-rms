@@ -203,7 +203,7 @@ class VacancyHistoryService:
                 unloaded = _sa_inspect(target_vac).unloaded
                 if any(
                     rel in unloaded
-                    for rel in ("status", "project", "block", "admin_manager", "source", "recruiter", "co_recruiter")
+                    for rel in ("status", "project", "block", "admin_manager", "source", "recruiter", "co_recruiter", "it_role")
                 ):
                     need_load = True
             except Exception:

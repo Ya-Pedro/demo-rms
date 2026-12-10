@@ -534,6 +534,7 @@ CANDIDATE_FINAL_STAGES = [
     "Отказ от оффера",
     "Подготовка документов",
     "Выход",
+    "Закрыта",
     "Отказ / снят",
 ]
 
@@ -543,6 +544,7 @@ OFFER_STAGES = {
     "Отказ от оффера",
     "Подготовка документов",
     "Выход",
+    "Закрыта",
 }
 
 
@@ -594,6 +596,8 @@ class CandidateEventResponse(BaseModel):
     vacancy_id: Optional[int] = None
     vacancy_code: Optional[str] = None
     position_name: str
+    it_role_id: Optional[int] = None
+    it_role_name: Optional[str] = None
     project_id: Optional[int] = None
     project_name: Optional[str] = None
     block_id: Optional[int] = None
