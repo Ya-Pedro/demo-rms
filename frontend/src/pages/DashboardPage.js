@@ -803,7 +803,7 @@ const DashboardPage = () => {
               <Form form={reportForm} layout="vertical" requiredMark={false}>
                 <Form.Item
                   name="week_period"
-                  label={<span style={{ fontSize: 12.5, fontWeight: 500 }}>Период</span>}
+                  label={<span style={{ fontSize: 13, fontWeight: 500 }}>Период</span>}
                   rules={[{ required: true, message: 'Выберите неделю' }]}
                   style={{ marginBottom: 14 }}
                 >
@@ -836,14 +836,14 @@ const DashboardPage = () => {
                   >
                     <Form.Item
                       name="resumes_sent"
-                      label={<span style={{ fontSize: 12.5 }}>Передано заказчику</span>}
+                      label={<span style={{ fontSize: 13 }}>Передано заказчику</span>}
                       style={{ marginBottom: 0 }}
                     >
                       <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-resumes-sent" />
                     </Form.Item>
                     <Form.Item
                       name="candidates_agreed"
-                      label={<span style={{ fontSize: 12.5 }}>Резюме одобрено</span>}
+                      label={<span style={{ fontSize: 13 }}>Резюме одобрено</span>}
                       style={{ marginBottom: 0 }}
                     >
                       <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-candidates-agreed" />
@@ -851,14 +851,14 @@ const DashboardPage = () => {
 
                     <Form.Item
                       name="interviews_conducted"
-                      label={<span style={{ fontSize: 12.5 }}>Собеседования (факт)</span>}
+                      label={<span style={{ fontSize: 13 }}>Собеседования (факт)</span>}
                       style={{ marginBottom: 0 }}
                     >
                       <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-interviews-conducted" />
                     </Form.Item>
                     <Form.Item
                       name="interviews_planned"
-                      label={<span style={{ fontSize: 12.5 }}>Собеседования (план, след. нед.)</span>}
+                      label={<span style={{ fontSize: 13 }}>Собеседования (план, след. нед.)</span>}
                       style={{ marginBottom: 0 }}
                     >
                       <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-interviews-planned" />
@@ -866,14 +866,14 @@ const DashboardPage = () => {
 
                     <Form.Item
                       name="offer_made"
-                      label={<span style={{ fontSize: 12.5 }}>Оффер сделан</span>}
+                      label={<span style={{ fontSize: 13 }}>Оффер сделан</span>}
                       style={{ marginBottom: 0 }}
                     >
                       <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-offer-made" />
                     </Form.Item>
                     <Form.Item
                       name="offer_accepted"
-                      label={<span style={{ fontSize: 12.5 }}>Оффер принят</span>}
+                      label={<span style={{ fontSize: 13 }}>Оффер принят</span>}
                       style={{ marginBottom: 0 }}
                     >
                       <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-offer-accepted" />
@@ -889,7 +889,7 @@ const DashboardPage = () => {
                   >
                     <Form.Item
                       name="offer_rejection_reason"
-                      label={<span style={{ fontSize: 12.5 }}>Причина отказа от оффера</span>}
+                      label={<span style={{ fontSize: 13 }}>Причина отказа от оффера</span>}
                       style={{ marginBottom: 0 }}
                     >
                       <Select
@@ -929,14 +929,14 @@ const DashboardPage = () => {
                       </Typography.Text>
                       <span
                         style={{
-                          fontSize: 11,
+                          fontSize: 13,
                           fontWeight: 500,
                           color: token.colorTextSecondary,
                           background: token.colorBgContainer,
                           border: `1px solid ${token.colorBorderSecondary}`,
                           borderRadius: 10,
                           padding: '0 7px',
-                          lineHeight: '18px',
+                          lineHeight: '20px',
                           fontVariantNumeric: 'tabular-nums',
                         }}
                       >
@@ -946,7 +946,8 @@ const DashboardPage = () => {
                     {isReportEditable && (
                       <Button
                         size="small"
-                        icon={<PlusOutlined />}
+                        icon={<PlusOutlined style={{ fontSize: 12 }} />}
+                        style={{ fontSize: 13, fontWeight: 500, height: 28, padding: '0 10px' }}
                         onClick={() => {
                           const periodVal = reportForm.getFieldValue('week_period') || '';
                           const [yr, wk] = periodVal.split('-').map(Number);
