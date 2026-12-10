@@ -41,7 +41,6 @@ export const getStageTagColor = (stage) => {
     case 'Оффер':
       return 'blue';
     case 'Преоффер':
-      return 'cyan';
     case 'Согласование фин условий':
     case 'Проверка СБ':
       return 'gold';
