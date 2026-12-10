@@ -861,3 +861,12 @@ th.ant-table-cell-ellipsis .ant-table-column-title {
   border-color: #4f46e5 !important;
   color: #ffffff !important;
 }
+
+/* Fix Ant Design 6.3.0 specificity bug: hide selected label when typing in searchable single Select */
+.ant-select-single:not(.ant-select-customize).ant-select-open .ant-select-content.ant-select-content-has-search-value,
+.ant-select-single:not(.ant-select-customize) .ant-select-content.ant-select-content-has-search-value {
+  color: transparent !important;
+}
+.ant-select-single:not(.ant-select-customize) .ant-select-content.ant-select-content-has-search-value .ant-select-content-value {
+  visibility: hidden !important;
+}
