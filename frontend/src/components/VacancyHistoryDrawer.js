@@ -456,7 +456,7 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose, onCandidateChanged }) =>
       destroyOnClose
       extra={
         <Space size={8}>
-          {vacancy?.id && (
+          {vacancy?.id && !['Hold', 'Отмена'].includes(vacancy?.status?.value || vacancy?.status_name || '') && (
             <Button
               size="small"
               type="primary"

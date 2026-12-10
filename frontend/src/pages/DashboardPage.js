@@ -4,7 +4,7 @@ import {
   Button, Select, Space, Modal, Form, Input,
   InputNumber, DatePicker, message, Drawer, Divider, Checkbox, Row, Col, Spin, Tag, Typography, theme
 } from 'antd';
-import { PlusOutlined, CheckCircleOutlined, UserAddOutlined } from '@ant-design/icons';
+import { PlusOutlined, CheckCircleOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { api } from '../App';
@@ -200,11 +200,37 @@ const DashboardPage = () => {
   const [reportCandidateEvents, setReportCandidateEvents] = useState([]);
   const [candModalState, setCandModalState] = useState({
     open: false,
+    initialEvent: null,
     presetVacancy: null,
     defaultEventDate: null,
     defaultRejectionReasons: null,
     fromReport: false,
   });
+
+  const ALLOWED_MANUAL_VACANCY_STATUSES = useMemo(
+    () => new Set(['Открыта', 'Hold', 'Отмена', 'Закрыта']),
+    []
+  );
+
+  const reportVacancyStatus = reportVacancy?.status?.value || reportVacancy?.status_name || '';
+  const isReportStatusBlocked = reportVacancyStatus === 'Hold' || reportVacancyStatus === 'Отмена';
+  const isReportEditable = isReportWeekEditable && !isReportStatusBlocked;
+
+  const editableStatusOptions = useMemo(() => {
+    const allStatuses = dictionaries.vacancy_status || [];
+    const allowed = allStatuses
+      .filter((d) => ALLOWED_MANUAL_VACANCY_STATUSES.has(d.value))
+      .map((d) => ({ value: d.id, label: d.value }));
+    const curId = editingVacancy?.status_id;
+    if (curId && !allowed.some((opt) => opt.value === curId)) {
+      const curDict = allStatuses.find((d) => d.id === curId);
+      const curLabel = curDict?.value || editingVacancy?.status?.value || editingVacancy?.status_name;
+      if (curLabel) {
+        allowed.unshift({ value: curId, label: curLabel, disabled: true });
+      }
+    }
+    return allowed;
+  }, [dictionaries.vacancy_status, ALLOWED_MANUAL_VACANCY_STATUSES, editingVacancy]);
 
   const [user, setUser] = useState(() => tokenStorage.getUser() || {});
   const isRecruiter = user?.role === 'recruiter';
@@ -341,6 +367,11 @@ const DashboardPage = () => {
       open_date: record.open_date ? dayjs(record.open_date) : null,
       status_changed_at: record.status_changed_at ? dayjs(record.status_changed_at) : null,
       close_date: record.close_date ? dayjs(record.close_date) : null,
+      source_id: record.source_id || record.source?.id || null,
+      city_text: record.city_text || record.city_name || record.city?.value || '',
+      candidate_name: record.candidate_name || '',
+      recommender_name: record.recommender_name || '',
+      salary_gross: record.salary_gross ?? null,
 
       resume_at_customer: record.resume_at_customer || 0,
       resume_approved:    record.resume_approved    || 0,
@@ -371,16 +402,24 @@ const DashboardPage = () => {
         close_date: values.close_date ? values.close_date.format('YYYY-MM-DD') : null,
       };
       delete payload.vacancy_id;
+      delete payload.candidate_name;
+      delete payload.recommender_name;
+      delete payload.source_id;
+      delete payload.salary_gross;
+      delete payload.city_text;
+      if (editingVacancy) {
+        delete payload.quantity;
+      }
 
       // Ant Design Select allowClear/InputNumber устанавливает undefined при очистке;
       // JSON.stringify опускает ключи с undefined, поэтому явно приводим их к null
       const nullableEditFields = [
-        'level_id', 'status_id', 'it_role_id', 'project_id', 'source_id',
+        'level_id', 'status_id', 'it_role_id', 'project_id',
         'employment_type_id', 'replacement_type_id', 'internal_transfer_id',
         'block_id', 'feasibility_id', 'admin_manager_id', 'recruiter_id',
-        'co_recruiter_id', 'salary_gross',
-        'city_text', 'team_lead_text', 'candidate_name', 'candidate_company',
-        'ex_employee_name', 'recommender_name', 'comment', 'unit_id', 'iqhr_link',
+        'co_recruiter_id',
+        'team_lead_text', 'candidate_company',
+        'ex_employee_name', 'comment', 'unit_id', 'iqhr_link',
       ];
       nullableEditFields.forEach((field) => {
         if (payload[field] === undefined || payload[field] === '') {
@@ -568,6 +607,10 @@ const DashboardPage = () => {
 
   const handleReportSave = async () => {
     try {
+      if (isReportStatusBlocked) {
+        message.warning(`Для вакансии в статусе «${reportVacancyStatus}» редактирование отчёта заблокировано`);
+        return;
+      }
       if (!isReportWeekEditable) {
         message.warning('Рекрутер может редактировать отчеты только за текущую и предыдущую неделю');
         return;
@@ -649,7 +692,7 @@ const DashboardPage = () => {
         okText="Сохранить"
         cancelText="Отмена"
         confirmLoading={reportLoading}
-        okButtonProps={{ disabled: !isReportWeekEditable }}
+        okButtonProps={{ disabled: !isReportEditable }}
         width={isMobile ? '95vw' : 520}
         data-testid="report-modal"
       >
@@ -672,55 +715,62 @@ const DashboardPage = () => {
                   options={weekOptions}
                   style={{ width: '100%' }}
                   data-testid="report-week-select"
+                  disabled={isReportStatusBlocked}
                   showSearch
                   optionFilterProp="label"
                   onChange={handleWeekPeriodChange}
                 />
               </Form.Item>
 
-              {!isReportWeekEditable && (
+              {isReportStatusBlocked && (
                 <div style={{ marginBottom: 12, padding: '6px 10px', background: token.colorErrorBg, border: `1px solid ${token.colorErrorBorder}`, borderRadius: 4, fontSize: 13, color: token.colorErrorText }}>
-                  🔒 В роли Рекрутера отчёты старше предыдущей недели доступны только для просмотра.
+                  Для вакансии в статусе «{reportVacancyStatus}» все поля отчёта заблокированы.
+                </div>
+              )}
+
+              {!isReportStatusBlocked && !isReportWeekEditable && (
+                <div style={{ marginBottom: 12, padding: '6px 10px', background: token.colorErrorBg, border: `1px solid ${token.colorErrorBorder}`, borderRadius: 4, fontSize: 13, color: token.colorErrorText }}>
+                  В роли Рекрутера отчёты старше предыдущей недели доступны только для просмотра.
                 </div>
               )}
               
-              {editingReportId && isReportWeekEditable && (
+              {editingReportId && isReportEditable && (
                 <div style={{ marginBottom: 12, padding: '6px 10px', background: token.colorWarningBg, border: `1px solid ${token.colorWarningBorder}`, borderRadius: 4, fontSize: 13, color: token.colorWarning }}>
-                  ✏️ Редактирование существующего отчёта за эту неделю
+                  Редактирование существующего отчёта за эту неделю
                 </div>
               )}
               
               <Space style={{ display: 'flex', flexWrap: 'wrap' }} size={[16, 8]}>
                 <Form.Item name="resumes_sent" label="Передано заказчику" style={{ width: 160 }}>
-                  <InputNumber min={0} disabled={!isReportWeekEditable} style={{ width: '100%' }} data-testid="report-resumes-sent" />
+                  <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-resumes-sent" />
                 </Form.Item>
                 <Form.Item name="candidates_agreed" label="Резюме одобрено" style={{ width: 160 }}>
-                  <InputNumber min={0} disabled={!isReportWeekEditable} style={{ width: '100%' }} data-testid="report-candidates-agreed" />
+                  <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-candidates-agreed" />
                 </Form.Item>
               </Space>
 
               <Space style={{ display: 'flex', flexWrap: 'wrap' }} size={[16, 8]}>
                 <Form.Item name="interviews_conducted" label="Собеседования факт (эта неделя)" style={{ width: 220 }}>
-                  <InputNumber min={0} disabled={!isReportWeekEditable} style={{ width: '100%' }} data-testid="report-interviews-conducted" />
+                  <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-interviews-conducted" />
                 </Form.Item>
                 <Form.Item name="interviews_planned" label="Собеседования план (след. неделя)" style={{ width: 220 }}>
-                  <InputNumber min={0} disabled={!isReportWeekEditable} style={{ width: '100%' }} data-testid="report-interviews-planned" />
+                  <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-interviews-planned" />
                 </Form.Item>
               </Space>
               
               <Space style={{ display: 'flex', flexWrap: 'wrap' }} size={[16, 8]}>
                 <Form.Item name="offer_made" label="Оффер сделан" style={{ width: 160 }}>
-                  <InputNumber min={0} disabled={!isReportWeekEditable} style={{ width: '100%' }} data-testid="report-offer-made" />
+                  <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-offer-made" />
                 </Form.Item>
                 <Form.Item name="offer_accepted" label="Оффер принят" style={{ width: 160 }}>
-                  <InputNumber min={0} disabled={!isReportWeekEditable} style={{ width: '100%' }} data-testid="report-offer-accepted" />
+                  <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-offer-accepted" />
                 </Form.Item>
               </Space>
 
               <Form.Item name="offer_rejection_reason" label="Причина отказа от Оффера">
                 <Select
                   mode="multiple"
-                  disabled={!isReportWeekEditable}
+                  disabled={!isReportEditable}
                   allowClear
                   showSearch
                   placeholder="Выберите причину(ы) отказа от оффера"
@@ -743,7 +793,7 @@ const DashboardPage = () => {
                   <Typography.Text style={{ fontSize: 12, fontWeight: 500 }}>
                     Финалисты за неделю ({reportCandidateEvents.length})
                   </Typography.Text>
-                  {isReportWeekEditable && (
+                  {isReportEditable && (
                     <Button
                       type="link"
                       size="small"
@@ -762,6 +812,7 @@ const DashboardPage = () => {
                               : dayjs();
                         setCandModalState({
                           open: true,
+                          initialEvent: null,
                           presetVacancy: reportVacancy,
                           defaultEventDate: defDate,
                           defaultRejectionReasons: null,
@@ -779,7 +830,22 @@ const DashboardPage = () => {
                       <Tag
                         key={ev.id}
                         color={getStageTagColor(ev.stage)}
-                        style={{ margin: 0, fontSize: 11 }}
+                        style={{
+                          margin: 0,
+                          fontSize: 11,
+                          cursor: isReportEditable ? 'pointer' : 'default',
+                        }}
+                        onClick={() => {
+                          if (!isReportEditable) return;
+                          setCandModalState({
+                            open: true,
+                            initialEvent: ev,
+                            presetVacancy: reportVacancy,
+                            defaultEventDate: null,
+                            defaultRejectionReasons: null,
+                            fromReport: true,
+                          });
+                        }}
                       >
                         {ev.candidate_name} · {ev.stage}
                       </Tag>
@@ -800,22 +866,6 @@ const DashboardPage = () => {
         width={isMobile ? '100%' : 980}
         extra={
           <Space>
-            {editingVacancy && (
-              <Button
-                icon={<UserAddOutlined />}
-                onClick={() =>
-                  setCandModalState({
-                    open: true,
-                    presetVacancy: editingVacancy,
-                    defaultEventDate: null,
-                    defaultRejectionReasons: null,
-                    fromReport: false,
-                  })
-                }
-              >
-                Финалист / оффер
-              </Button>
-            )}
             <Button onClick={() => setDrawerVisible(false)}>Отмена</Button>
             <Button type="primary" onClick={handleSave} loading={loading} data-testid="save-vacancy-button">
               Сохранить
@@ -847,9 +897,9 @@ const DashboardPage = () => {
                 </HighlightFormItem>
               </Col>
               <Col span={isMobile ? 24 : 4}>
-                <HighlightFormItem editing={!!editingVacancy} name="quantity" label="Кол-во" initialValue={1}>
-                  <InputNumber min={1} style={{ width: '100%' }} />
-                </HighlightFormItem>
+                <Form.Item name="quantity" label="Кол-во" initialValue={1}>
+                  <InputNumber min={1} disabled={!!editingVacancy} style={{ width: '100%' }} />
+                </Form.Item>
               </Col>
               {}
             </Row>
@@ -867,7 +917,7 @@ const DashboardPage = () => {
               </Col>
               <Col span={isMobile ? 12 : 6}>
                 <HighlightFormItem editing={!!editingVacancy} name="status_id" label="Статус">
-                  <Select popupMatchSelectWidth={false} onChange={handleStatusChange} options={(dictionaries.vacancy_status || []).map(d => ({ value: d.id, label: d.value }))} allowClear showSearch optionFilterProp="label" />
+                  <Select popupMatchSelectWidth={false} onChange={handleStatusChange} options={editableStatusOptions} allowClear showSearch optionFilterProp="label" />
                 </HighlightFormItem>
               </Col>
               <Col span={isMobile ? 12 : 6}>
@@ -883,14 +933,14 @@ const DashboardPage = () => {
             </Row>
             <Row gutter={16}>
               <Col span={isMobile ? 12 : 6}>
-                <HighlightFormItem editing={!!editingVacancy} name="source_id" label="Источник">
-                  <Select popupMatchSelectWidth={false} options={(dictionaries.source || []).map(d => ({ value: d.id, label: d.value }))} allowClear showSearch optionFilterProp="label" />
-                </HighlightFormItem>
+                <Form.Item name="source_id" label="Источник найма">
+                  <Select popupMatchSelectWidth={false} options={(dictionaries.source || []).map(d => ({ value: d.id, label: d.value }))} disabled showSearch optionFilterProp="label" />
+                </Form.Item>
               </Col>
               <Col span={isMobile ? 12 : 6}>
-                <HighlightFormItem editing={!!editingVacancy} name="city_text" label="Город">
-                  <Input />
-                </HighlightFormItem>
+                <Form.Item name="city_text" label="Город">
+                  <Input disabled />
+                </Form.Item>
               </Col>
               <Col span={isMobile ? 12 : 6}>
                 <HighlightFormItem editing={!!editingVacancy} name="employment_type_id" label="Вид занятости">
@@ -990,9 +1040,9 @@ const DashboardPage = () => {
             </Row>
             <Row gutter={16}>
               <Col span={isMobile ? 24 : 6}>
-                <HighlightFormItem editing={!!editingVacancy} name="candidate_name" label="ФИО кандидата">
-                  <Input />
-                </HighlightFormItem>
+                <Form.Item name="candidate_name" label="ФИО кандидата">
+                  <Input disabled />
+                </Form.Item>
               </Col>
               <Col span={isMobile ? 24 : 6}>
                 <HighlightFormItem editing={!!editingVacancy} name="candidate_company" label="Компания кандидата">
@@ -1005,9 +1055,9 @@ const DashboardPage = () => {
                 </HighlightFormItem>
               </Col>
               <Col span={isMobile ? 24 : 6}>
-                <HighlightFormItem editing={!!editingVacancy} name="recommender_name" label="ФИО рекомендателя">
-                  <Input placeholder="ФИО рекомендателя" />
-                </HighlightFormItem>
+                <Form.Item name="recommender_name" label="ФИО рекомендателя">
+                  <Input disabled placeholder="ФИО рекомендателя" />
+                </Form.Item>
               </Col>
             </Row>
             <Row gutter={16}>
@@ -1070,10 +1120,9 @@ const DashboardPage = () => {
             </Row>
             <Row gutter={16}>
               <Col span={isMobile ? 24 : 8}>
-                {}
-                <HighlightFormItem editing={!!editingVacancy} name="salary_gross" label="Cовокупный доход финального кандидата, gross">
-                  <InputNumber min={0} style={{ width: '100%' }} placeholder="руб." />
-                </HighlightFormItem>
+                <Form.Item name="salary_gross" label="Совокупный доход финального кандидата, gross">
+                  <InputNumber min={0} disabled style={{ width: '100%' }} placeholder="руб." />
+                </Form.Item>
               </Col>
             </Row>
           </div>
@@ -1085,30 +1134,55 @@ const DashboardPage = () => {
         onCancel={() =>
           setCandModalState({
             open: false,
+            initialEvent: null,
             presetVacancy: null,
             defaultEventDate: null,
             defaultRejectionReasons: null,
             fromReport: false,
           })
         }
-        onSaved={(saved) => {
+        onSaved={async () => {
           if (candModalState.fromReport && reportVacancy) {
             const periodVal = reportForm.getFieldValue('week_period') || '';
             const [yr, wk] = periodVal.split('-').map(Number);
             loadReportCandidates(reportVacancy.id, wk, yr);
-            if (saved?.is_offer) {
-              const curMade = reportForm.getFieldValue('offer_made') || 0;
-              if (curMade < reportCandidateEvents.filter((x) => x.is_offer).length + 1) {
-                reportForm.setFieldValue('offer_made', curMade + 1);
+            try {
+              const [repRes, vacRes] = await Promise.all([
+                api.get(`/reports/vacancy/${reportVacancy.id}`),
+                api.get(`/vacancies/${reportVacancy.id}`),
+              ]);
+              if (vacRes.data) {
+                setReportVacancy(vacRes.data);
               }
-            }
-            if (['Оффер принят', 'Подготовка документов', 'Выход'].includes(saved?.stage)) {
-              const curAcc = reportForm.getFieldValue('offer_accepted') || 0;
-              reportForm.setFieldValue('offer_accepted', curAcc + 1);
+              const reports = repRes.data?.items || [];
+              const existing = reports.find(
+                (r) =>
+                  r.week_number === wk &&
+                  r.year === yr &&
+                  (!isRecruiter || !r.user_id || r.user_id === user?.id)
+              );
+              if (existing) {
+                setEditingReportId(existing.id);
+                const parsedReasons = existing.offer_rejection_reason
+                  ? String(existing.offer_rejection_reason).split(',').map((s) => s.trim()).filter(Boolean)
+                  : [];
+                reportForm.setFieldsValue({
+                  resumes_sent: existing.resumes_sent || 0,
+                  candidates_agreed: existing.candidates_agreed || 0,
+                  interviews_planned: existing.interviews_planned || 0,
+                  interviews_conducted: existing.interviews_conducted || 0,
+                  offer_made: existing.offer_made || 0,
+                  offer_accepted: existing.offer_accepted || 0,
+                  offer_rejection_reason: parsedReasons,
+                });
+              }
+            } catch {
+              // ignore refresh errors
             }
           }
           actionRef.current?.reload();
         }}
+        initialEvent={candModalState.initialEvent}
         presetVacancy={candModalState.presetVacancy}
         recruitersOptions={users}
         sourcesOptions={(dictionaries.source || []).map((d) => ({ id: d.id, value: d.value }))}

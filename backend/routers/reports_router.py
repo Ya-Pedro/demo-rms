@@ -92,12 +92,21 @@ async def create_report(
         )
 
     result = await db.execute(
-        select(Vacancy).where(Vacancy.id == report_data.vacancy_id)
+        select(Vacancy)
+        .options(selectinload(Vacancy.status))
+        .where(Vacancy.id == report_data.vacancy_id)
     )
     vacancy = result.scalar_one_or_none()
     
     if not vacancy:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Вакансия не найдена")
+
+    vac_status_val = vacancy.status.value if vacancy.status else None
+    if vac_status_val in ("Hold", "Отмена"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Нельзя добавлять отчёт для вакансии в статусе «{vac_status_val}»",
+        )
     
     if current_user.role == UserRole.RECRUITER and vacancy.recruiter_id != current_user.id and vacancy.co_recruiter_id != current_user.id:
         delegation_svc = DelegationService(db)
@@ -1369,13 +1378,24 @@ async def update_report(
                                                                        
     result = await db.execute(
         select(WeeklyReport)
-        .options(selectinload(WeeklyReport.vacancy))
+        .options(selectinload(WeeklyReport.vacancy).selectinload(Vacancy.status))
         .where(WeeklyReport.id == report_id)
     )
     report = result.scalar_one_or_none()
 
     if not report:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Отчет не найден")
+
+    vac_status_val = (
+        report.vacancy.status.value
+        if report.vacancy and report.vacancy.status
+        else None
+    )
+    if vac_status_val in ("Hold", "Отмена"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Нельзя редактировать отчёт для вакансии в статусе «{vac_status_val}»",
+        )
 
     if current_user.role == UserRole.RECRUITER:
         if not is_week_editable_for_recruiter(report.week_number, report.year):

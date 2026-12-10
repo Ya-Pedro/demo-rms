@@ -209,6 +209,8 @@ def _event_matches_search(ev: VacancyCandidateEvent, q_cf: str) -> bool:
     haystack = [
         ev.candidate_name,
         ev.candidate_company,
+        ev.recommender_name,
+        ev.city_text,
         ev.vacancy_code,
         ev.position_name,
         ev.it_role_name,
@@ -435,6 +437,8 @@ class CandidateEventService:
                     or_(
                         VacancyCandidateEvent.candidate_name.ilike(pattern),
                         VacancyCandidateEvent.candidate_company.ilike(pattern),
+                        VacancyCandidateEvent.recommender_name.ilike(pattern),
+                        VacancyCandidateEvent.city_text.ilike(pattern),
                         VacancyCandidateEvent.vacancy_code.ilike(pattern),
                         VacancyCandidateEvent.position_name.ilike(pattern),
                         VacancyCandidateEvent.vacancy.has(
@@ -600,14 +604,22 @@ class CandidateEventService:
         stage: str,
         offer_rejection_reason: Optional[str],
         event_date: date,
+        recommender_name: Optional[str] = None,
+        city_text: Optional[str] = None,
+        explicit_fields: Optional[set[str]] = None,
     ) -> None:
+        exp = explicit_fields or set()
         vacancy.candidate_name = candidate_name
-        if candidate_company is not None:
+        if candidate_company is not None or "candidate_company" in exp:
             vacancy.candidate_company = candidate_company
-        if source_id is not None:
+        if source_id is not None or "source_id" in exp:
             vacancy.source_id = source_id
-        if salary_gross is not None:
+        if salary_gross is not None or "salary_gross" in exp:
             vacancy.salary_gross = salary_gross
+        if recommender_name is not None or "recommender_name" in exp:
+            vacancy.recommender_name = recommender_name
+        if city_text is not None or "city_text" in exp:
+            vacancy.city_text = city_text
 
         if stage in REJECTED_STAGES:
             if offer_rejection_reason:
@@ -753,6 +765,13 @@ class CandidateEventService:
             )
         await self.ensure_vacancy_write_access(vacancy, current_user)
 
+        vac_status_val = vacancy.status.value if vacancy.status else None
+        if vac_status_val in ("Hold", "Отмена"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Нельзя добавлять кандидата для вакансии в статусе «{vac_status_val}»",
+            )
+
         owner_rec_id = payload.owner_recruiter_id
         if owner_rec_id is None:
             owner_rec_id = (
@@ -774,11 +793,23 @@ class CandidateEventService:
             else (vacancy.co_recruiter.full_name if vacancy.co_recruiter else None)
         )
 
-        src_id = payload.source_id if payload.source_id is not None else vacancy.source_id
+        fields_set = payload.model_fields_set
+        src_id = payload.source_id if "source_id" in fields_set else vacancy.source_id
         src_name = (
             await self._resolve_dict_value(src_id)
             if src_id != vacancy.source_id
             else (vacancy.source.value if vacancy.source else None)
+        )
+        sal_val = payload.salary_gross if "salary_gross" in fields_set else vacancy.salary_gross
+        rec_name_val = (
+            _parse_snap_str(payload.recommender_name)
+            if "recommender_name" in fields_set
+            else _parse_snap_str(vacancy.recommender_name)
+        )
+        city_val = (
+            _parse_snap_str(payload.city_text)
+            if "city_text" in fields_set
+            else _parse_snap_str(vacancy.city_text)
         )
 
         ev_date, week_num, yr = resolve_event_week(payload.event_date)
@@ -795,9 +826,11 @@ class CandidateEventService:
             admin_manager_name=vacancy.admin_manager.value if vacancy.admin_manager else None,
             candidate_name=cand_name,
             candidate_company=_parse_snap_str(payload.candidate_company),
+            recommender_name=rec_name_val,
+            city_text=city_val,
             source_id=src_id,
             source_name=src_name,
-            salary_gross=payload.salary_gross if payload.salary_gross is not None else vacancy.salary_gross,
+            salary_gross=sal_val,
             owner_recruiter_id=owner_rec_id,
             owner_recruiter_name=owner_rec_name,
             co_recruiter_id=co_rec_id,
@@ -824,6 +857,8 @@ class CandidateEventService:
                 vacancy,
                 candidate_name=cand_name,
                 candidate_company=event.candidate_company,
+                recommender_name=event.recommender_name,
+                city_text=event.city_text,
                 source_id=src_id,
                 salary_gross=event.salary_gross,
                 stage=stage,
@@ -891,6 +926,10 @@ class CandidateEventService:
 
         if "candidate_company" in update_data:
             event.candidate_company = _parse_snap_str(update_data["candidate_company"])
+        if "recommender_name" in update_data:
+            event.recommender_name = _parse_snap_str(update_data["recommender_name"])
+        if "city_text" in update_data:
+            event.city_text = _parse_snap_str(update_data["city_text"])
         if "salary_gross" in update_data:
             event.salary_gross = update_data["salary_gross"]
         if "comment" in update_data:
@@ -944,11 +983,14 @@ class CandidateEventService:
                 vacancy,
                 candidate_name=event.candidate_name,
                 candidate_company=event.candidate_company,
+                recommender_name=event.recommender_name,
+                city_text=event.city_text,
                 source_id=event.source_id,
                 salary_gross=event.salary_gross,
                 stage=event.stage,
                 offer_rejection_reason=event.offer_rejection_reason,
                 event_date=event.event_date,
+                explicit_fields=set(update_data.keys()),
             )
 
         await self.db.flush()
@@ -1085,6 +1127,10 @@ class CandidateEventService:
                 existing.offer_rejection_reason = None
             if vacancy.candidate_company:
                 existing.candidate_company = vacancy.candidate_company
+            if vacancy.recommender_name:
+                existing.recommender_name = vacancy.recommender_name
+            if vacancy.city_text:
+                existing.city_text = vacancy.city_text
             if vacancy.source_id:
                 existing.source_id = vacancy.source_id
                 existing.source_name = vacancy.source.value if vacancy.source else existing.source_name
@@ -1133,6 +1179,8 @@ class CandidateEventService:
             admin_manager_name=vacancy.admin_manager.value if vacancy.admin_manager else None,
             candidate_name=effective_cand,
             candidate_company=_parse_snap_str(vacancy.candidate_company),
+            recommender_name=_parse_snap_str(vacancy.recommender_name),
+            city_text=_parse_snap_str(vacancy.city_text),
             source_id=vacancy.source_id,
             source_name=vacancy.source.value if vacancy.source else None,
             salary_gross=vacancy.salary_gross,
@@ -1275,6 +1323,8 @@ class CandidateEventService:
             admin_manager_name=vacancy.admin_manager.value if vacancy.admin_manager else None,
             candidate_name=cand_name,
             candidate_company=_parse_snap_str(vacancy.candidate_company),
+            recommender_name=_parse_snap_str(vacancy.recommender_name),
+            city_text=_parse_snap_str(vacancy.city_text),
             source_id=vacancy.source_id,
             source_name=vacancy.source.value if vacancy.source else None,
             salary_gross=vacancy.salary_gross,
@@ -1949,6 +1999,8 @@ class HistoryBackfillService:
                     admin_manager_name=st.get("admin_manager_name"),
                     candidate_name=prop["candidate_name"],
                     candidate_company=st.get("candidate_company"),
+                    recommender_name=st.get("recommender_name"),
+                    city_text=st.get("city_text"),
                     source_id=st.get("source_id"),
                     source_name=st.get("source_name"),
                     salary_gross=st.get("salary_gross"),

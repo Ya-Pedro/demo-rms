@@ -209,6 +209,8 @@ def test_alembic_0017_migration_roundtrip():
             "project_id_snapshot",
         }.issubset(vh_cols)
         assert "vacancy_candidate_events" in tables
+        vce_cols = {row[1] for row in conn.execute("PRAGMA table_info(vacancy_candidate_events)").fetchall()}
+        assert {"recommender_name", "city_text"}.issubset(vce_cols)
         conn.close()
 
         alembic_command.downgrade(cfg, "0016_add_recommender_name")

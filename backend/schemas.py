@@ -552,6 +552,8 @@ class CandidateEventCreate(BaseModel):
     vacancy_id: int
     candidate_name: str
     candidate_company: Optional[str] = None
+    recommender_name: Optional[str] = None
+    city_text: Optional[str] = None
     source_id: Optional[int] = None
     salary_gross: Optional[int] = None
     owner_recruiter_id: Optional[int] = None
@@ -572,6 +574,8 @@ class CandidateEventCreate(BaseModel):
 class CandidateEventUpdate(BaseModel):
     candidate_name: Optional[str] = None
     candidate_company: Optional[str] = None
+    recommender_name: Optional[str] = None
+    city_text: Optional[str] = None
     source_id: Optional[int] = None
     salary_gross: Optional[int] = None
     owner_recruiter_id: Optional[int] = None
@@ -605,6 +609,8 @@ class CandidateEventResponse(BaseModel):
     admin_manager_name: Optional[str] = None
     candidate_name: str
     candidate_company: Optional[str] = None
+    recommender_name: Optional[str] = None
+    city_text: Optional[str] = None
     source_id: Optional[int] = None
     source_name: Optional[str] = None
     salary_gross: Optional[int] = None

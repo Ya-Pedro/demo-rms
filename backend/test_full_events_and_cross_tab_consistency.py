@@ -107,6 +107,8 @@ async def cross_ctx():
             Dictionary(id=5, type=DictionaryType.VACANCY_STATUS, value="Подготовка документов", sort_order=5),
             Dictionary(id=6, type=DictionaryType.VACANCY_STATUS, value="Выход", sort_order=6),
             Dictionary(id=7, type=DictionaryType.VACANCY_STATUS, value="Закрыта", sort_order=7),
+            Dictionary(id=8, type=DictionaryType.VACANCY_STATUS, value="Hold", sort_order=8),
+            Dictionary(id=9, type=DictionaryType.VACANCY_STATUS, value="Отмена", sort_order=9),
             Dictionary(id=10, type=DictionaryType.PROJECT, value="Альфа Система", sort_order=1),
             Dictionary(id=11, type=DictionaryType.PROJECT, value="Бета Платформа", sort_order=2),
             Dictionary(id=20, type=DictionaryType.BLOCK, value="ИТ Блок", sort_order=1),
@@ -1223,3 +1225,317 @@ async def test_events_it_role_filter_and_closed_stage_visibility(cross_ctx):
     role_col_h = hdr_h.index("ИТ роль") + 1
     assert ws_h.max_row >= 2
     assert ws_h.cell(2, role_col_h).value == "QA инженер"
+
+
+@pytest.mark.asyncio
+async def test_vacancy_edit_restrictions_hold_cancel_block_candidate_sync_and_dashboards(cross_ctx):
+    client: AsyncClient = cross_ctx["client"]
+    today = local_today()
+
+    # 1. Create vacancies in Открыта, Hold, Отмена, plus 2 more Открыта for candidate stage progression
+    v_open = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={
+                "position_name": "Open Vacancy",
+                "quantity": 1,
+                "status_id": 1,  # Открыта
+                "project_id": 10,
+                "block_id": 20,
+                "recruiter_id": 3,
+                "open_date": (today - timedelta(days=20)).isoformat(),
+            },
+        )
+    ).json()
+
+    v_sec = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={
+                "position_name": "Security Check Vacancy",
+                "quantity": 1,
+                "status_id": 1,  # starts Открыта, candidate advances it to Проверка СБ
+                "project_id": 10,
+                "block_id": 20,
+                "recruiter_id": 3,
+                "open_date": (today - timedelta(days=20)).isoformat(),
+            },
+        )
+    ).json()
+
+    v_exit = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={
+                "position_name": "Exit Candidate Vacancy",
+                "quantity": 1,
+                "status_id": 1,  # starts Открыта, candidate advances it to Выход
+                "project_id": 10,
+                "block_id": 20,
+                "recruiter_id": 3,
+                "open_date": (today - timedelta(days=20)).isoformat(),
+            },
+        )
+    ).json()
+
+    v_closed = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={
+                "position_name": "Closed Vacancy",
+                "quantity": 1,
+                "status_id": 1,
+                "project_id": 10,
+                "block_id": 20,
+                "recruiter_id": 3,
+                "open_date": (today - timedelta(days=20)).isoformat(),
+            },
+        )
+    ).json()
+
+    v_hold = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={
+                "position_name": "Hold Vacancy",
+                "quantity": 1,
+                "status_id": 8,  # Hold
+                "project_id": 10,
+                "block_id": 20,
+                "recruiter_id": 3,
+                "open_date": (today - timedelta(days=20)).isoformat(),
+            },
+        )
+    ).json()
+
+    v_cancel = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={
+                "position_name": "Cancel Vacancy",
+                "quantity": 1,
+                "status_id": 9,  # Отмена
+                "project_id": 10,
+                "block_id": 20,
+                "recruiter_id": 3,
+                "open_date": (today - timedelta(days=20)).isoformat(),
+            },
+        )
+    ).json()
+
+    # 2. Verify Hold and Отмена block report create/update AND candidate creation for all roles
+    iso = today.isocalendar()
+    for blocked_v in (v_hold, v_cancel):
+        rep_items = (await client.get(f"/api/reports/vacancy/{blocked_v['id']}", headers=_hdr(1))).json()["items"]
+        assert len(rep_items) >= 1
+        existing_rep_id = rep_items[0]["id"]
+
+        for hdr in (_hdr(1), _hdr(3)):
+            r_patch = await client.patch(
+                f"/api/reports/{existing_rep_id}",
+                headers=hdr,
+                json={"resumes_sent": 5},
+            )
+            assert r_patch.status_code == 403, f"Expected 403 on PATCH report for status {blocked_v['status']['value']}: {r_patch.text}"
+
+            prev_wk = max(1, int(iso[1]) - 1)
+            r_post = await client.post(
+                "/api/reports",
+                headers=hdr,
+                json={"vacancy_id": blocked_v["id"], "week_number": prev_wk, "year": int(iso[0]), "resumes_sent": 2},
+            )
+            assert r_post.status_code == 403, f"Expected 403 on POST report for status {blocked_v['status']['value']}: {r_post.text}"
+
+            c_post = await client.post(
+                "/api/events/candidates",
+                headers=hdr,
+                json={
+                    "vacancy_id": blocked_v["id"],
+                    "candidate_name": "Заблокированный Кандидат",
+                    "stage": "Оффер",
+                    "sync_vacancy_card": True,
+                },
+            )
+            assert c_post.status_code == 403, f"Expected 403 on POST candidate for status {blocked_v['status']['value']}: {c_post.text}"
+
+    # 3. Sync ALL 5 candidate fields (candidate_name, recommender_name, source_id, salary_gross, city_text) + stage from /events/candidates
+    ev_sec = (
+        await client.post(
+            "/api/events/candidates",
+            headers=_hdr(3),
+            json={
+                "vacancy_id": v_sec["id"],
+                "candidate_name": "Ковалёв Артём",
+                "recommender_name": "Иванов Сергей",
+                "source_id": 30,  # HeadHunter
+                "salary_gross": 260000,
+                "city_text": "Москва",
+                "stage": "Проверка СБ",
+                "event_date": today.isoformat(),
+                "sync_vacancy_card": True,
+            },
+        )
+    )
+    assert ev_sec.status_code == 201, ev_sec.text
+    ev_sec_data = ev_sec.json()
+    assert ev_sec_data["recommender_name"] == "Иванов Сергей"
+    assert ev_sec_data["city_text"] == "Москва"
+    assert ev_sec_data["salary_gross"] == 260000
+    assert ev_sec_data["source_id"] == 30
+
+    vac_sec_after = (await client.get(f"/api/vacancies/{v_sec['id']}", headers=_hdr(3))).json()
+    assert vac_sec_after["status"]["value"] == "Проверка СБ"
+    assert vac_sec_after["candidate_name"] == "Ковалёв Артём"
+    assert vac_sec_after["recommender_name"] == "Иванов Сергей"
+    assert vac_sec_after["source_id"] == 30
+    assert vac_sec_after["salary_gross"] == 260000
+    assert vac_sec_after["city_text"] == "Москва"
+
+    # Update candidate event with sync_vacancy_card=True -> updates vacancy card & clears recommender when set to None
+    ev_sec_upd = await client.patch(
+        f"/api/events/candidates/{ev_sec_data['id']}",
+        headers=_hdr(3),
+        json={
+            "city_text": "Казань",
+            "recommender_name": None,
+            "salary_gross": 275000,
+            "sync_vacancy_card": True,
+        },
+    )
+    assert ev_sec_upd.status_code == 200, ev_sec_upd.text
+    vac_sec_updated = (await client.get(f"/api/vacancies/{v_sec['id']}", headers=_hdr(3))).json()
+    assert vac_sec_updated["city_text"] == "Казань"
+    assert vac_sec_updated["recommender_name"] is None
+    assert vac_sec_updated["salary_gross"] == 275000
+    assert vac_sec_updated["status"]["value"] == "Проверка СБ"
+
+    # Advance v_exit to Выход via candidate event, then save unrelated vacancy comment (simulating Edit Drawer save)
+    ev_exit_res = await client.post(
+        "/api/events/candidates",
+        headers=_hdr(3),
+        json={
+            "vacancy_id": v_exit["id"],
+            "candidate_name": "Морозова Ольга",
+            "recommender_name": "Петров Пётр",
+            "source_id": 30,
+            "salary_gross": 340000,
+            "city_text": "Санкт-Петербург",
+            "stage": "Выход",
+            "event_date": today.isoformat(),
+            "sync_vacancy_card": True,
+        },
+    )
+    assert ev_exit_res.status_code == 201, ev_exit_res.text
+
+    # Editing unrelated field on v_exit must preserve candidate status Выход and all 5 synced fields
+    vac_edit_res = await client.patch(
+        f"/api/vacancies/{v_exit['id']}",
+        headers=_hdr(3),
+        json={"comment": "Комментарий обновлён"},
+    )
+    assert vac_edit_res.status_code == 200
+    vac_exit_after = vac_edit_res.json()
+    assert vac_exit_after["status"]["value"] == "Выход"
+    assert vac_exit_after["candidate_name"] == "Морозова Ольга"
+    assert vac_exit_after["recommender_name"] == "Петров Пётр"
+    assert vac_exit_after["source_id"] == 30
+    assert vac_exit_after["salary_gross"] == 340000
+    assert vac_exit_after["city_text"] == "Санкт-Петербург"
+    assert vac_exit_after["quantity"] == 1
+
+    # Add candidate to v_closed with source=HeadHunter & salary=300000, then close vacancy via Edit Drawer
+    assert (
+        await client.post(
+            "/api/events/candidates",
+            headers=_hdr(3),
+            json={
+                "vacancy_id": v_closed["id"],
+                "candidate_name": "Соколов Игорь",
+                "source_id": 30,
+                "salary_gross": 300000,
+                "city_text": "Новосибирск",
+                "stage": "Выход",
+                "event_date": today.isoformat(),
+                "sync_vacancy_card": True,
+            },
+        )
+    ).status_code == 201
+    assert (
+        await client.patch(
+            f"/api/vacancies/{v_closed['id']}",
+            headers=_hdr(1),
+            json={"status_id": 7, "close_date": today.isoformat()},
+        )
+    ).status_code == 200
+
+    # 4. Verify Dashboards (/api/dashboards/metrics): every status bucket, breakdown, recruiter load, source & salary must be exact!
+    dash = (await client.get("/api/dashboards/metrics", headers=_hdr(1))).json()
+    c2 = dash["chart2_open_closed"]
+    assert c2["open"] == 3, f"Expected 3 open (Открыта + Проверка СБ + Выход), got {c2}"
+    assert c2["closed"] == 1, f"Expected 1 closed, got {c2}"
+    assert c2["hold"] == 1, f"Expected 1 hold, got {c2}"
+    assert c2["cancel"] == 1, f"Expected 1 cancel, got {c2}"
+    assert c2["total"] == 6
+
+    c6 = {x["status"]: x["value"] for x in dash["chart6_statuses"]}
+    assert c6 == {
+        "Открыта": 1,
+        "Проверка СБ": 1,
+        "Выход": 1,
+        "Закрыта": 1,
+        "Hold": 1,
+        "Отмена": 1,
+    }, f"Unexpected chart6_statuses breakdown: {c6}"
+    assert sum(c6.values()) == c2["total"]
+
+    rl_tot = dash["recruiter_load_totals"]
+    assert rl_tot["open"] == 1
+    assert rl_tot["security_check"] == 1
+    assert rl_tot["exit"] == 1
+    assert rl_tot["total_open"] == 3
+
+    # Chart 1 (closed vacancy source) reflects source_id synced from candidate modal
+    c1 = {x["name"]: x["value"] for x in dash["chart1_source"]}
+    assert c1 == {"HeadHunter": 1}, f"Expected HeadHunter=1 from candidate sync, got {c1}"
+
+    # Salaries chart reflects salaries synced from candidate modal (275000, 300000, 340000 -> median 300000)
+    assert dash["chart_salaries"]["count"] == 3
+    assert dash["chart_salaries"]["p50"] == 300000
+
+    # Filtering dashboards by candidate-synced status (Проверка СБ = 3) and Hold (8) works cleanly
+    dash_sec = (await client.get("/api/dashboards/metrics", headers=_hdr(1), params={"status_ids": "3"})).json()
+    assert dash_sec["chart2_open_closed"]["total"] == 1
+    assert dash_sec["chart2_open_closed"]["open"] == 1
+    assert {x["status"]: x["value"] for x in dash_sec["chart6_statuses"]} == {"Проверка СБ": 1}
+
+    dash_hold = (await client.get("/api/dashboards/metrics", headers=_hdr(1), params={"status_ids": "8"})).json()
+    assert dash_hold["chart2_open_closed"]["total"] == 1
+    assert dash_hold["chart2_open_closed"]["hold"] == 1
+
+    # 5. Reopening Hold vacancy back to Открыта immediately restores report & candidate editing!
+    assert (await client.patch(f"/api/vacancies/{v_hold['id']}", headers=_hdr(1), json={"status_id": 1})).status_code == 200
+    hold_rep_id = (await client.get(f"/api/reports/vacancy/{v_hold['id']}", headers=_hdr(3))).json()["items"][0]["id"]
+    assert (await client.patch(f"/api/reports/{hold_rep_id}", headers=_hdr(3), json={"resumes_sent": 4})).status_code == 200
+    assert (
+        await client.post(
+            "/api/events/candidates",
+            headers=_hdr(3),
+            json={"vacancy_id": v_hold["id"], "candidate_name": "Возобновлённый Кандидат", "stage": "Оффер", "sync_vacancy_card": True},
+        )
+    ).status_code == 201
+
+    # 6. Candidates Excel export includes Город & ФИО рекомендателя
+    cand_xlsx = await client.get("/api/events/candidates/export", headers=_hdr(1), params={"vacancy_id": v_exit["id"]})
+    assert cand_xlsx.status_code == 200
+    wb_e = openpyxl.load_workbook(io.BytesIO(cand_xlsx.content))
+    ws_e = wb_e.active
+    hdr_e = [ws_e.cell(1, c).value for c in range(1, ws_e.max_column + 1)]
+    assert "Город" in hdr_e and "ФИО рекомендателя" in hdr_e
+    assert ws_e.cell(2, hdr_e.index("Город") + 1).value == "Санкт-Петербург"
+    assert ws_e.cell(2, hdr_e.index("ФИО рекомендателя") + 1).value == "Петров Пётр"

@@ -482,6 +482,8 @@ class VacancyHistoryService:
             "Ответственный рекрутер": getattr(event, "owner_recruiter_name", None) or "—",
             "Дополнительный рекрутер": getattr(event, "co_recruiter_name", None) or "—",
             "Компания кандидата": getattr(event, "candidate_company", None) or "—",
+            "ФИО рекомендателя": getattr(event, "recommender_name", None) or "—",
+            "Город": getattr(event, "city_text", None) or "—",
             "Источник найма": getattr(event, "source_name", None) or "—",
             "Зарплата (Gross)": str(event.salary_gross) if getattr(event, "salary_gross", None) is not None else "—",
             "Причина отказа от оффера": getattr(event, "offer_rejection_reason", None) or "—",

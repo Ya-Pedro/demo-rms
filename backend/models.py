@@ -352,6 +352,8 @@ class VacancyCandidateEvent(Base):
     # Снимок кандидата
     candidate_name         = Column(String(255), nullable=False, index=True)
     candidate_company      = Column(String(255), nullable=True)
+    recommender_name       = Column(Text, nullable=True)
+    city_text              = Column(String(255), nullable=True)
     source_id              = Column(Integer, nullable=True)
     source_name            = Column(String(255), nullable=True)
     salary_gross           = Column(Integer, nullable=True)

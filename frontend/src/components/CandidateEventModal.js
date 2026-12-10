@@ -102,6 +102,8 @@ const CandidateEventModal = ({
         vacancy_id: initialEvent.vacancy_id,
         candidate_name: initialEvent.candidate_name,
         candidate_company: initialEvent.candidate_company,
+        recommender_name: initialEvent.recommender_name,
+        city_text: initialEvent.city_text,
         source_id: initialEvent.source_id,
         salary_gross: initialEvent.salary_gross,
         owner_recruiter_id: initialEvent.owner_recruiter_id,
@@ -109,7 +111,7 @@ const CandidateEventModal = ({
         offer_rejection_reason: parseReasonArray(initialEvent.offer_rejection_reason),
         event_date: initialEvent.event_date ? dayjs(initialEvent.event_date) : dayjs(),
         comment: initialEvent.comment,
-        sync_vacancy_card: false,
+        sync_vacancy_card: Boolean(fromReport),
       });
       return;
     }
@@ -125,8 +127,10 @@ const CandidateEventModal = ({
       vacancy_id: v?.id,
       candidate_name: fromReport ? '' : (v?.candidate_name || ''),
       candidate_company: fromReport ? '' : (v?.candidate_company || ''),
-      source_id: v?.source_id || undefined,
-      salary_gross: v?.salary_gross || undefined,
+      recommender_name: fromReport ? '' : (v?.recommender_name || ''),
+      city_text: fromReport ? '' : (v?.city_text || v?.city?.value || ''),
+      source_id: fromReport ? undefined : (v?.source_id || undefined),
+      salary_gross: fromReport ? undefined : (v?.salary_gross || undefined),
       owner_recruiter_id: defaultOwner,
       stage: presetReasons.length > 0 ? 'Отказ от оффера' : 'Оффер',
       offer_rejection_reason: presetReasons,
@@ -156,6 +160,12 @@ const CandidateEventModal = ({
     if (!form.getFieldValue('candidate_company') && vac.candidate_company) {
       patch.candidate_company = vac.candidate_company;
     }
+    if (!form.getFieldValue('recommender_name') && vac.recommender_name) {
+      patch.recommender_name = vac.recommender_name;
+    }
+    if (!form.getFieldValue('city_text') && vac.city_text) {
+      patch.city_text = vac.city_text;
+    }
     if (Object.keys(patch).length > 0) {
       form.setFieldsValue(patch);
     }
@@ -171,6 +181,8 @@ const CandidateEventModal = ({
       const payload = {
         candidate_name: values.candidate_name?.trim(),
         candidate_company: values.candidate_company?.trim() || null,
+        recommender_name: values.recommender_name?.trim() || null,
+        city_text: values.city_text?.trim() || null,
         source_id: values.source_id ?? null,
         salary_gross: values.salary_gross ?? null,
         owner_recruiter_id: values.owner_recruiter_id ?? null,
@@ -337,24 +349,19 @@ const CandidateEventModal = ({
         )}
 
         <Row gutter={12}>
-          <Col xs={24} sm={8}>
-            <Form.Item name="candidate_company" label="Компания">
-              <Input placeholder="Откуда кандидат" />
-            </Form.Item>
-          </Col>
-          <Col xs={24} sm={8}>
-            <Form.Item name="source_id" label="Источник">
+          <Col xs={24} sm={12}>
+            <Form.Item name="source_id" label="Источник найма">
               <Select
                 allowClear
                 showSearch
                 optionFilterProp="label"
-                placeholder="Источник"
+                placeholder="Источник найма"
                 options={sourcesOptions.map((s) => ({ value: s.id, label: s.value }))}
               />
             </Form.Item>
           </Col>
-          <Col xs={24} sm={8}>
-            <Form.Item name="salary_gross" label="ЗП (Gross)">
+          <Col xs={24} sm={12}>
+            <Form.Item name="salary_gross" label="Совокупный доход (Gross)">
               <InputNumber
                 min={0}
                 step={5000}
@@ -366,6 +373,23 @@ const CandidateEventModal = ({
             </Form.Item>
           </Col>
         </Row>
+
+        <Row gutter={12}>
+          <Col xs={24} sm={12}>
+            <Form.Item name="city_text" label="Город">
+              <Input placeholder="Например: Москва" />
+            </Form.Item>
+          </Col>
+          <Col xs={24} sm={12}>
+            <Form.Item name="recommender_name" label="ФИО рекомендателя">
+              <Input placeholder="ФИО рекомендателя" />
+            </Form.Item>
+          </Col>
+        </Row>
+
+        <Form.Item name="candidate_company" label="Компания кандидата">
+          <Input placeholder="Откуда кандидат" />
+        </Form.Item>
 
         <Form.Item name="comment" label="Комментарий" style={{ marginBottom: 8 }}>
           <Input.TextArea rows={2} placeholder="Краткие детали по кандидату или офферу" />
