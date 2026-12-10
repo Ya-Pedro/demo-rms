@@ -4,16 +4,14 @@ import {
   Empty, Typography, Button, Tooltip, Collapse, theme, Tabs,
 } from 'antd';
 import {
-  EditOutlined, ClockCircleOutlined, ReloadOutlined,
-  RightOutlined, PlusOutlined,
+  ClockCircleOutlined, ReloadOutlined, RightOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import 'dayjs/locale/ru';
 import { api } from '../App';
-import { tokenStorage } from '../tokenStorage';
 import useIsMobile from '../hooks/useIsMobile';
-import CandidateEventModal, { getStageTagColor } from './CandidateEventModal';
+import { getStageTagColor } from './CandidateEventModal';
 import './VacancyHistoryDrawer.css';
 
 dayjs.extend(isoWeek);
@@ -286,23 +284,14 @@ const HistoryItem = ({ record }) => {
   );
 };
 
-const VacancyHistoryDrawer = ({ vacancy, open, onClose, onCandidateChanged }) => {
+const VacancyHistoryDrawer = ({ vacancy, open, onClose }) => {
   const { token } = theme.useToken();
   const isMobile = useIsMobile();
-  const [user] = useState(() => tokenStorage.getUser() || {});
   const [records, setRecords] = useState([]);
   const [candidates, setCandidates] = useState([]);
-  const [eventOptions, setEventOptions] = useState({
-    stages: [],
-    recruiters: [],
-    sources: [],
-    rejection_reasons: [],
-  });
   const [loading, setLoading] = useState(false);
   const [dateRange, setDateRange] = useState(null);
   const [searchText, setSearchText] = useState('');
-  const [candModalOpen, setCandModalOpen] = useState(false);
-  const [editingCandidate, setEditingCandidate] = useState(null);
 
   const fetchHistory = useCallback(async (range) => {
     if (!vacancy?.id) return;
@@ -313,14 +302,12 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose, onCandidateChanged }) =>
         sp.append('start_date', range[0].format('YYYY-MM-DD'));
         sp.append('end_date', range[1].format('YYYY-MM-DD'));
       }
-      const [histRes, candRes, optRes] = await Promise.all([
+      const [histRes, candRes] = await Promise.all([
         api.get(`/vacancies/${vacancy.id}/history?${sp.toString()}`),
         api.get(`/events/candidates?vacancy_id=${vacancy.id}&limit=100`).catch(() => ({ data: { items: [] } })),
-        api.get('/events/options').catch(() => ({ data: null })),
       ]);
       setRecords(histRes.data || []);
       setCandidates(candRes.data?.items || []);
-      if (optRes?.data) setEventOptions(optRes.data);
     } catch (error) {
       console.error('Failed to load history', error);
       setRecords([]);
@@ -455,29 +442,14 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose, onCandidateChanged }) =>
       width={isMobile ? '100%' : 900}
       destroyOnClose
       extra={
-        <Space size={8}>
-          {vacancy?.id && !['Hold', 'Отмена'].includes(vacancy?.status?.value || vacancy?.status_name || '') && (
-            <Button
-              size="small"
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={() => {
-                setEditingCandidate(null);
-                setCandModalOpen(true);
-              }}
-            >
-              Кандидат
-            </Button>
-          )}
-          <Tooltip title="Обновить">
-            <Button
-              icon={<ReloadOutlined />}
-              size="small"
-              loading={loading}
-              onClick={() => fetchHistory(dateRange)}
-            />
-          </Tooltip>
-        </Space>
+        <Tooltip title="Обновить">
+          <Button
+            icon={<ReloadOutlined />}
+            size="small"
+            loading={loading}
+            onClick={() => fetchHistory(dateRange)}
+          />
+        </Tooltip>
       }
     >
       <div style={{
@@ -550,15 +522,6 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose, onCandidateChanged }) =>
                     <Text type="secondary" style={{ fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>
                       Нед. {ev.week_number}, {ev.year} · {ev.event_date ? dayjs(ev.event_date).format('DD.MM.YYYY') : ''}
                     </Text>
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<EditOutlined />}
-                      onClick={() => {
-                        setEditingCandidate(ev);
-                        setCandModalOpen(true);
-                      }}
-                    />
                   </div>
                   <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12 }}>
                     {ev.owner_recruiter_name && (
@@ -608,26 +571,6 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose, onCandidateChanged }) =>
           </div>
         )}
       </Spin>
-
-      <CandidateEventModal
-        open={candModalOpen}
-        onCancel={() => {
-          setCandModalOpen(false);
-          setEditingCandidate(null);
-        }}
-        onSaved={() => {
-          fetchHistory(dateRange);
-          onCandidateChanged?.();
-        }}
-        initialEvent={editingCandidate}
-        presetVacancy={editingCandidate ? null : vacancy}
-        vacanciesOptions={eventOptions.vacancies || []}
-        recruitersOptions={eventOptions.recruiters || []}
-        sourcesOptions={eventOptions.sources || []}
-        rejectionReasonsOptions={eventOptions.rejection_reasons || []}
-        stagesOptions={eventOptions.stages || []}
-        currentUser={user}
-      />
     </Drawer>
   );
 };
