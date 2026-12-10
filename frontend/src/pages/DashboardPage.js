@@ -4,7 +4,7 @@ import {
   Button, Select, Space, Modal, Form, Input,
   InputNumber, DatePicker, message, Drawer, Divider, Checkbox, Row, Col, Spin, Tag, Typography, theme
 } from 'antd';
-import { PlusOutlined, CheckCircleOutlined } from '@ant-design/icons';
+import { PlusOutlined, CheckCircleOutlined, EditOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { api } from '../App';
@@ -683,9 +683,20 @@ const DashboardPage = () => {
         onTourComplete={handleVacanciesTourComplete}
       />
 
-      {}
       <Modal
-        title={editingReportId ? 'Редактировать отчёт' : 'Добавить отчёт'}
+        title={
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingRight: 24 }}>
+            <span>{editingReportId ? 'Редактировать отчёт' : 'Добавить отчёт'}</span>
+            {editingReportId && isReportEditable && (
+              <Tag
+                color="processing"
+                style={{ margin: 0, border: 'none', fontSize: 11, fontWeight: 500, lineHeight: '20px' }}
+              >
+                Есть отчёт
+              </Tag>
+            )}
+          </div>
+        }
         open={reportModalVisible}
         onCancel={() => { setReportModalVisible(false); setEditingReportId(null); }}
         onOk={handleReportSave}
@@ -693,169 +704,345 @@ const DashboardPage = () => {
         cancelText="Отмена"
         confirmLoading={reportLoading}
         okButtonProps={{ disabled: !isReportEditable }}
-        width={isMobile ? '95vw' : 520}
+        width={isMobile ? '95vw' : 560}
         data-testid="report-modal"
       >
-        {reportVacancy && (
-          <>
-            <div style={{ marginBottom: 16, padding: 12, background: token.colorFillAlter, borderRadius: 4 }}>
-              <div style={{ fontWeight: 500, marginBottom: 4 }}>{reportVacancy.position_name}</div>
-              <div style={{ fontSize: 12, color: token.colorTextSecondary }}>
-                Адм. руководитель: {reportVacancy.admin_manager?.value || '-'}
-              </div>
-            </div>
-            
-            <Form form={reportForm} layout="vertical">
-              <Form.Item
-                name="week_period"
-                label="Период (неделя)"
-                rules={[{ required: true, message: 'Выберите неделю' }]}
+        {reportVacancy && (() => {
+          const statusTagColor =
+            reportVacancyStatus === 'Hold'
+              ? 'orange'
+              : reportVacancyStatus === 'Отмена'
+                ? 'error'
+                : reportVacancyStatus === 'Закрыта'
+                  ? 'success'
+                  : reportVacancyStatus === 'Открыта'
+                    ? 'default'
+                    : getStageTagColor(reportVacancyStatus);
+          const vacancyMeta = [
+            reportVacancy.project?.value,
+            reportVacancy.admin_manager?.value
+              ? `Адм. рук.: ${reportVacancy.admin_manager.value}`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(' · ');
+
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 4 }}>
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  background: token.colorFillAlter,
+                  border: `1px solid ${token.colorBorderSecondary}`,
+                }}
               >
-                <Select
-                  options={weekOptions}
-                  style={{ width: '100%' }}
-                  data-testid="report-week-select"
-                  disabled={isReportStatusBlocked}
-                  showSearch
-                  optionFilterProp="label"
-                  onChange={handleWeekPeriodChange}
-                />
-              </Form.Item>
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
+                  <div style={{ fontWeight: 600, fontSize: 14, lineHeight: 1.35, minWidth: 0 }}>
+                    {reportVacancy.vacancy_id && (
+                      <span
+                        style={{
+                          color: token.colorTextSecondary,
+                          fontWeight: 400,
+                          marginRight: 6,
+                          fontSize: 13,
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      >
+                        #{reportVacancy.vacancy_id}
+                      </span>
+                    )}
+                    {reportVacancy.position_name}
+                  </div>
+                  {reportVacancyStatus && (
+                    <Tag
+                      color={statusTagColor}
+                      style={{ margin: 0, border: 'none', fontSize: 11, flexShrink: 0 }}
+                    >
+                      {reportVacancyStatus}
+                    </Tag>
+                  )}
+                </div>
+                {vacancyMeta && (
+                  <div style={{ fontSize: 12, color: token.colorTextSecondary, marginTop: 4 }}>
+                    {vacancyMeta}
+                  </div>
+                )}
+              </div>
 
               {isReportStatusBlocked && (
-                <div style={{ marginBottom: 12, padding: '6px 10px', background: token.colorErrorBg, border: `1px solid ${token.colorErrorBorder}`, borderRadius: 4, fontSize: 13, color: token.colorErrorText }}>
+                <div
+                  style={{
+                    padding: '8px 12px',
+                    background: token.colorErrorBg,
+                    border: `1px solid ${token.colorErrorBorder}`,
+                    borderRadius: 8,
+                    fontSize: 12.5,
+                    color: token.colorErrorText,
+                  }}
+                >
                   Для вакансии в статусе «{reportVacancyStatus}» все поля отчёта заблокированы.
                 </div>
               )}
 
               {!isReportStatusBlocked && !isReportWeekEditable && (
-                <div style={{ marginBottom: 12, padding: '6px 10px', background: token.colorErrorBg, border: `1px solid ${token.colorErrorBorder}`, borderRadius: 4, fontSize: 13, color: token.colorErrorText }}>
-                  В роли Рекрутера отчёты старше предыдущей недели доступны только для просмотра.
+                <div
+                  style={{
+                    padding: '8px 12px',
+                    background: token.colorErrorBg,
+                    border: `1px solid ${token.colorErrorBorder}`,
+                    borderRadius: 8,
+                    fontSize: 12.5,
+                    color: token.colorErrorText,
+                  }}
+                >
+                  Отчёты старше предыдущей недели доступны только для просмотра.
                 </div>
               )}
-              
-              {editingReportId && isReportEditable && (
-                <div style={{ marginBottom: 12, padding: '6px 10px', background: token.colorWarningBg, border: `1px solid ${token.colorWarningBorder}`, borderRadius: 4, fontSize: 13, color: token.colorWarning }}>
-                  Редактирование существующего отчёта за эту неделю
-                </div>
-              )}
-              
-              <Space style={{ display: 'flex', flexWrap: 'wrap' }} size={[16, 8]}>
-                <Form.Item name="resumes_sent" label="Передано заказчику" style={{ width: 160 }}>
-                  <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-resumes-sent" />
-                </Form.Item>
-                <Form.Item name="candidates_agreed" label="Резюме одобрено" style={{ width: 160 }}>
-                  <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-candidates-agreed" />
-                </Form.Item>
-              </Space>
 
-              <Space style={{ display: 'flex', flexWrap: 'wrap' }} size={[16, 8]}>
-                <Form.Item name="interviews_conducted" label="Собеседования факт (эта неделя)" style={{ width: 220 }}>
-                  <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-interviews-conducted" />
+              <Form form={reportForm} layout="vertical" requiredMark={false}>
+                <Form.Item
+                  name="week_period"
+                  label={<span style={{ fontSize: 12.5, fontWeight: 500 }}>Период</span>}
+                  rules={[{ required: true, message: 'Выберите неделю' }]}
+                  style={{ marginBottom: 14 }}
+                >
+                  <Select
+                    options={weekOptions}
+                    style={{ width: '100%' }}
+                    data-testid="report-week-select"
+                    disabled={isReportStatusBlocked}
+                    showSearch
+                    optionFilterProp="label"
+                    onChange={handleWeekPeriodChange}
+                  />
                 </Form.Item>
-                <Form.Item name="interviews_planned" label="Собеседования план (след. неделя)" style={{ width: 220 }}>
-                  <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-interviews-planned" />
-                </Form.Item>
-              </Space>
-              
-              <Space style={{ display: 'flex', flexWrap: 'wrap' }} size={[16, 8]}>
-                <Form.Item name="offer_made" label="Оффер сделан" style={{ width: 160 }}>
-                  <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-offer-made" />
-                </Form.Item>
-                <Form.Item name="offer_accepted" label="Оффер принят" style={{ width: 160 }}>
-                  <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-offer-accepted" />
-                </Form.Item>
-              </Space>
 
-              <Form.Item name="offer_rejection_reason" label="Причина отказа от Оффера">
-                <Select
-                  mode="multiple"
-                  disabled={!isReportEditable}
-                  allowClear
-                  showSearch
-                  placeholder="Выберите причину(ы) отказа от оффера"
-                  options={rejectionReasonOptions}
-                  filterOption={(input, option) =>
-                    (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
-                  }
-                />
-              </Form.Item>
-
-              <div
-                style={{
-                  padding: '8px 10px',
-                  borderRadius: 6,
-                  border: `1px solid ${token.colorBorderSecondary}`,
-                  background: token.colorFillAlter,
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: reportCandidateEvents.length ? 6 : 0 }}>
-                  <Typography.Text style={{ fontSize: 12, fontWeight: 500 }}>
-                    Финалисты за неделю ({reportCandidateEvents.length})
-                  </Typography.Text>
-                  {isReportEditable && (
-                    <Button
-                      type="link"
-                      size="small"
-                      icon={<PlusOutlined />}
-                      style={{ padding: 0, height: 'auto' }}
-                      onClick={() => {
-                        const periodVal = reportForm.getFieldValue('week_period') || '';
-                        const [yr, wk] = periodVal.split('-').map(Number);
-                        const curYr = dayjs().year();
-                        const curWk = dayjs().isoWeek();
-                        const defDate =
-                          yr === curYr && wk === curWk
-                            ? dayjs()
-                            : yr && wk
-                              ? dayjs().year(yr).isoWeek(wk).startOf('isoWeek').add(4, 'day')
-                              : dayjs();
-                        setCandModalState({
-                          open: true,
-                          initialEvent: null,
-                          presetVacancy: reportVacancy,
-                          defaultEventDate: defDate,
-                          defaultRejectionReasons: null,
-                          fromReport: true,
-                        });
-                      }}
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: 8,
+                    border: `1px solid ${token.colorBorderSecondary}`,
+                    background: token.colorBgContainer,
+                    marginBottom: 14,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: isMobile ? '1fr' : 'repeat(2, minmax(0, 1fr))',
+                      gap: '10px 14px',
+                    }}
+                  >
+                    <Form.Item
+                      name="resumes_sent"
+                      label={<span style={{ fontSize: 12.5 }}>Передано заказчику</span>}
+                      style={{ marginBottom: 0 }}
                     >
-                      Добавить кандидата
-                    </Button>
-                  )}
+                      <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-resumes-sent" />
+                    </Form.Item>
+                    <Form.Item
+                      name="candidates_agreed"
+                      label={<span style={{ fontSize: 12.5 }}>Резюме одобрено</span>}
+                      style={{ marginBottom: 0 }}
+                    >
+                      <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-candidates-agreed" />
+                    </Form.Item>
+
+                    <Form.Item
+                      name="interviews_conducted"
+                      label={<span style={{ fontSize: 12.5 }}>Собеседования (факт)</span>}
+                      style={{ marginBottom: 0 }}
+                    >
+                      <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-interviews-conducted" />
+                    </Form.Item>
+                    <Form.Item
+                      name="interviews_planned"
+                      label={<span style={{ fontSize: 12.5 }}>Собеседования (план, след. нед.)</span>}
+                      style={{ marginBottom: 0 }}
+                    >
+                      <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-interviews-planned" />
+                    </Form.Item>
+
+                    <Form.Item
+                      name="offer_made"
+                      label={<span style={{ fontSize: 12.5 }}>Оффер сделан</span>}
+                      style={{ marginBottom: 0 }}
+                    >
+                      <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-offer-made" />
+                    </Form.Item>
+                    <Form.Item
+                      name="offer_accepted"
+                      label={<span style={{ fontSize: 12.5 }}>Оффер принят</span>}
+                      style={{ marginBottom: 0 }}
+                    >
+                      <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-offer-accepted" />
+                    </Form.Item>
+                  </div>
+
+                  <div
+                    style={{
+                      marginTop: 12,
+                      paddingTop: 12,
+                      borderTop: `1px solid ${token.colorBorderSecondary}`,
+                    }}
+                  >
+                    <Form.Item
+                      name="offer_rejection_reason"
+                      label={<span style={{ fontSize: 12.5 }}>Причина отказа от оффера</span>}
+                      style={{ marginBottom: 0 }}
+                    >
+                      <Select
+                        mode="multiple"
+                        disabled={!isReportEditable}
+                        allowClear
+                        showSearch
+                        placeholder="Не указана"
+                        options={rejectionReasonOptions}
+                        filterOption={(input, option) =>
+                          (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
+                        }
+                      />
+                    </Form.Item>
+                  </div>
                 </div>
-                {reportCandidateEvents.length > 0 && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                    {reportCandidateEvents.map((ev) => (
-                      <Tag
-                        key={ev.id}
-                        color={getStageTagColor(ev.stage)}
+
+                <div
+                  style={{
+                    padding: '10px 14px',
+                    borderRadius: 8,
+                    border: `1px solid ${token.colorBorderSecondary}`,
+                    background: token.colorFillAlter,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Typography.Text style={{ fontSize: 13, fontWeight: 500 }}>
+                        Финалисты за неделю
+                      </Typography.Text>
+                      <span
                         style={{
-                          margin: 0,
                           fontSize: 11,
-                          cursor: isReportEditable ? 'pointer' : 'default',
+                          fontWeight: 500,
+                          color: token.colorTextSecondary,
+                          background: token.colorBgContainer,
+                          border: `1px solid ${token.colorBorderSecondary}`,
+                          borderRadius: 10,
+                          padding: '0 7px',
+                          lineHeight: '18px',
+                          fontVariantNumeric: 'tabular-nums',
                         }}
+                      >
+                        {reportCandidateEvents.length}
+                      </span>
+                    </div>
+                    {isReportEditable && (
+                      <Button
+                        size="small"
+                        icon={<PlusOutlined />}
                         onClick={() => {
-                          if (!isReportEditable) return;
+                          const periodVal = reportForm.getFieldValue('week_period') || '';
+                          const [yr, wk] = periodVal.split('-').map(Number);
+                          const curYr = dayjs().year();
+                          const curWk = dayjs().isoWeek();
+                          const defDate =
+                            yr === curYr && wk === curWk
+                              ? dayjs()
+                              : yr && wk
+                                ? dayjs().year(yr).isoWeek(wk).startOf('isoWeek').add(4, 'day')
+                                : dayjs();
                           setCandModalState({
                             open: true,
-                            initialEvent: ev,
+                            initialEvent: null,
                             presetVacancy: reportVacancy,
-                            defaultEventDate: null,
+                            defaultEventDate: defDate,
                             defaultRejectionReasons: null,
                             fromReport: true,
                           });
                         }}
                       >
-                        {ev.candidate_name} · {ev.stage}
-                      </Tag>
-                    ))}
+                        Добавить кандидата
+                      </Button>
+                    )}
                   </div>
-                )}
-              </div>
-            </Form>
-          </>
-        )}
+
+                  {reportCandidateEvents.length > 0 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 }}>
+                      {reportCandidateEvents.map((ev) => (
+                        <div
+                          key={ev.id}
+                          role={isReportEditable ? 'button' : undefined}
+                          tabIndex={isReportEditable ? 0 : undefined}
+                          onClick={() => {
+                            if (!isReportEditable) return;
+                            setCandModalState({
+                              open: true,
+                              initialEvent: ev,
+                              presetVacancy: reportVacancy,
+                              defaultEventDate: null,
+                              defaultRejectionReasons: null,
+                              fromReport: true,
+                            });
+                          }}
+                          onKeyDown={(e) => {
+                            if (!isReportEditable) return;
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setCandModalState({
+                                open: true,
+                                initialEvent: ev,
+                                presetVacancy: reportVacancy,
+                                defaultEventDate: null,
+                                defaultRejectionReasons: null,
+                                fromReport: true,
+                              });
+                            }
+                          }}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 10,
+                            padding: '6px 10px',
+                            borderRadius: 6,
+                            background: token.colorBgContainer,
+                            border: `1px solid ${token.colorBorderSecondary}`,
+                            cursor: isReportEditable ? 'pointer' : 'default',
+                          }}
+                        >
+                          <Typography.Text
+                            ellipsis={{ tooltip: ev.candidate_name }}
+                            style={{ fontSize: 13, fontWeight: 500, minWidth: 0, flex: 1 }}
+                          >
+                            {ev.candidate_name}
+                          </Typography.Text>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                            <Tag
+                              color={getStageTagColor(ev.stage)}
+                              style={{ margin: 0, border: 'none', fontSize: 11, lineHeight: '19px' }}
+                            >
+                              {ev.stage}
+                            </Tag>
+                            {isReportEditable && (
+                              <EditOutlined style={{ fontSize: 12, color: token.colorTextTertiary }} />
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </Form>
+            </div>
+          );
+        })()}
       </Modal>
 
       {}

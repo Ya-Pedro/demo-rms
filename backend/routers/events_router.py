@@ -379,6 +379,8 @@ async def list_candidate_events(
     week_number: Optional[int] = Query(None, ge=1, le=53),
     year: Optional[int] = Query(None, ge=2020, le=2100),
     only_with_rejection: bool = Query(False),
+    sort_by: Optional[str] = Query(None),
+    sort_order: Optional[str] = Query(None),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
@@ -402,6 +404,8 @@ async def list_candidate_events(
         week_number=week_number,
         year=year,
         only_with_rejection=only_with_rejection,
+        sort_by=sort_by,
+        sort_order=sort_order,
         skip=skip,
         limit=limit,
     )
@@ -454,6 +458,8 @@ async def export_candidate_events(
     week_number: Optional[int] = Query(None, ge=1, le=53),
     year: Optional[int] = Query(None, ge=2020, le=2100),
     only_with_rejection: bool = Query(False),
+    sort_by: Optional[str] = Query(None),
+    sort_order: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -475,6 +481,8 @@ async def export_candidate_events(
         week_number=week_number,
         year=year,
         only_with_rejection=only_with_rejection,
+        sort_by=sort_by,
+        sort_order=sort_order,
         skip=0,
         limit=0,
     )
@@ -553,6 +561,8 @@ async def search_global_history(
     date_to: Optional[str] = Query(None),
     week_number: Optional[int] = Query(None, ge=1, le=53),
     year: Optional[int] = Query(None, ge=2020, le=2100),
+    sort_by: Optional[str] = Query(None),
+    sort_order: Optional[str] = Query(None),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
@@ -576,6 +586,8 @@ async def search_global_history(
         date_to=_parse_optional_date(date_to),
         week_number=week_number,
         year=year,
+        sort_by=sort_by,
+        sort_order=sort_order,
         skip=skip,
         limit=limit,
     )
@@ -606,6 +618,8 @@ async def export_global_history(
     date_to: Optional[str] = Query(None),
     week_number: Optional[int] = Query(None, ge=1, le=53),
     year: Optional[int] = Query(None, ge=2020, le=2100),
+    sort_by: Optional[str] = Query(None),
+    sort_order: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -627,6 +641,8 @@ async def export_global_history(
         date_to=_parse_optional_date(date_to),
         week_number=week_number,
         year=year,
+        sort_by=sort_by,
+        sort_order=sort_order,
         skip=0,
         limit=0,
     )

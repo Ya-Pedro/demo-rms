@@ -1539,3 +1539,371 @@ async def test_vacancy_edit_restrictions_hold_cancel_block_candidate_sync_and_da
     assert "Город" in hdr_e and "ФИО рекомендателя" in hdr_e
     assert ws_e.cell(2, hdr_e.index("Город") + 1).value == "Санкт-Петербург"
     assert ws_e.cell(2, hdr_e.index("ФИО рекомендателя") + 1).value == "Петров Пётр"
+
+
+@pytest.mark.asyncio
+async def test_events_both_tabs_column_sorting_and_export(cross_ctx):
+    """Comprehensive test for server-side column sorting on BOTH EventsPage tabs:
+    - Tab 1 ('Финалисты и офферы'): all sortable columns asc/desc, Russian Ё/Е collation,
+      NULLS LAST in both directions, pagination stability, invalid sort_by fallback, Excel export order.
+    - Tab 2 ('Журнал событий'): all sortable columns asc/desc (including Russian UI action_type labels
+      and changes_parsed count), NULLS LAST, filter+sort, pagination stability, Excel export order.
+    """
+    client: AsyncClient = cross_ctx["client"]
+    SessionLocal = cross_ctx["session_factory"]
+
+    # Create 4 distinct vacancies covering filled and null fields
+    v1 = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={
+                "vacancy_id": "S-101",
+                "position_name": "Архитектор систем",
+                "quantity": 1,
+                "status_id": 1,
+                "project_id": 11,      # Бета Платформа
+                "it_role_id": 61,      # QA инженер
+                "admin_manager_id": 41,  # Петрова М.А.
+                "recruiter_id": 3,     # Анна Основная
+            },
+        )
+    ).json()
+    v2 = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={
+                "vacancy_id": "S-102",
+                "position_name": "Ядро платформы",
+                "quantity": 1,
+                "status_id": 1,
+                "project_id": 10,      # Альфа Система
+                "it_role_id": 60,      # Backend разработчик
+                "admin_manager_id": 40,  # Иванов К.П.
+                "recruiter_id": 4,     # Борис Сорекрутер
+            },
+        )
+    ).json()
+    v3 = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={
+                "vacancy_id": "S-103",
+                "position_name": "Ведущий аналитик",
+                "quantity": 1,
+                "status_id": 1,
+                "block_id": 20,        # ИТ Блок (no project_id -> block fallback!)
+                "it_role_id": None,
+                "admin_manager_id": None,
+                "recruiter_id": 5,     # Вера Делегат
+            },
+        )
+    ).json()
+    v4 = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={
+                "vacancy_id": "S-104",
+                "position_name": "Инженер данных",
+                "quantity": 1,
+                "status_id": 1,
+                "project_id": None,
+                "block_id": None,
+                "it_role_id": None,
+                "admin_manager_id": None,
+                "recruiter_id": None,
+            },
+        )
+    ).json()
+
+    # Add 4 candidate events with varied dates, Russian Ё/Е/Я names, nulls in rejection/comment/etc.
+    events_payloads = [
+        {
+            "vacancy_id": v1["id"],
+            "candidate_name": "Яковлев Олег",
+            "stage": "Проверка СБ",
+            "event_date": "2026-10-15",
+            "comment": "Бета комментарий",
+            "owner_recruiter_id": 3,
+            "sync_vacancy_card": True,
+        },
+        {
+            "vacancy_id": v2["id"],
+            "candidate_name": "Ёжиков Антон",
+            "stage": "Отказ от оффера",
+            "offer_rejection_reason": "Контроффер",
+            "event_date": "2026-10-05",
+            "comment": "Альфа комментарий",
+            "owner_recruiter_id": 4,
+            "sync_vacancy_card": True,
+        },
+        {
+            "vacancy_id": v3["id"],
+            "candidate_name": "Ермаков Виктор",
+            "stage": "Выход",
+            "event_date": "2026-10-25",
+            "comment": None,
+            "owner_recruiter_id": 5,
+            "sync_vacancy_card": True,
+        },
+        {
+            "vacancy_id": v4["id"],
+            "candidate_name": "Алексеев Иван",
+            "stage": "Отказ / снят",
+            "offer_rejection_reason": "Зарплата ниже ожиданий",
+            "event_date": "2026-10-10",
+            "comment": None,
+            "owner_recruiter_id": None,
+            "sync_vacancy_card": False,
+        },
+    ]
+    for p in events_payloads:
+        resp = await client.post("/api/events/candidates", headers=_hdr(1), json=p)
+        assert resp.status_code == 201, resp.text
+
+    # Add a weekly report (previous week) and vacancy update so history has CREATE, UPDATE, REPORT, CANDIDATE_EVENT, OFFER_REJECTION
+    today = local_today()
+    iso = today.isocalendar()
+    rep_resp = await client.post(
+        "/api/reports",
+        headers=_hdr(1),
+        json={
+            "vacancy_id": v1["id"],
+            "week_number": max(1, int(iso[1]) - 1),
+            "year": int(iso[0]),
+            "resumes_sent": 5,
+            "candidates_agreed": 2,
+            "interviews_conducted": 1,
+        },
+    )
+    assert rep_resp.status_code == 201, rep_resp.text
+    upd_resp = await client.patch(
+        f"/api/vacancies/{v1['id']}",
+        headers=_hdr(1),
+        json={"position_name": "Архитектор систем (обн.)"},
+    )
+    assert upd_resp.status_code == 200
+
+    # Spread history created_at timestamps deterministically so created_at asc/desc is strictly testable
+    async with SessionLocal() as db:
+        h_rows = (await db.execute(select(VacancyHistory).order_by(VacancyHistory.id.asc()))).scalars().all()
+        base_dt = datetime(2026, 10, 1, 10, 0, 0, tzinfo=timezone.utc)
+        for idx, h in enumerate(h_rows):
+            h.created_at = base_dt + timedelta(minutes=idx * 10)
+        await db.commit()
+
+    # ---------- TAB 1: Финалисты и офферы (/api/events/candidates) ----------
+    # 1. event_date asc / desc
+    c_date_asc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "event_date", "sort_order": "asc"})).json()["items"]
+    assert [x["event_date"] for x in c_date_asc] == ["2026-10-05", "2026-10-10", "2026-10-15", "2026-10-25"]
+
+    c_date_desc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "event_date", "sort_order": "desc"})).json()["items"]
+    assert [x["event_date"] for x in c_date_desc] == ["2026-10-25", "2026-10-15", "2026-10-10", "2026-10-05"]
+
+    # 2. candidate_name asc / desc (Russian Ё sorts next to Е, before Ермаков and Яковлев!)
+    c_name_asc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "candidate_name", "sort_order": "asc"})).json()["items"]
+    assert [x["candidate_name"] for x in c_name_asc] == [
+        "Алексеев Иван",
+        "Ёжиков Антон",
+        "Ермаков Виктор",
+        "Яковлев Олег",
+    ]
+    c_name_desc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "candidate_name", "sort_order": "desc"})).json()["items"]
+    assert [x["candidate_name"] for x in c_name_desc] == [
+        "Яковлев Олег",
+        "Ермаков Виктор",
+        "Ёжиков Антон",
+        "Алексеев Иван",
+    ]
+
+    # 3. position_name asc / desc
+    c_pos_asc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "position_name", "sort_order": "asc"})).json()["items"]
+    assert [x["position_name"] for x in c_pos_asc] == [
+        "Архитектор систем",
+        "Ведущий аналитик",
+        "Инженер данных",
+        "Ядро платформы",
+    ]
+
+    # 4. it_role_name asc & desc: NULLS LAST in BOTH directions!
+    c_role_asc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "it_role_name", "sort_order": "asc"})).json()["items"]
+    assert [x["it_role_name"] for x in c_role_asc] == ["Backend разработчик", "QA инженер", None, None]
+    c_role_desc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "it_role_name", "sort_order": "desc"})).json()["items"]
+    assert [x["it_role_name"] for x in c_role_desc] == ["QA инженер", "Backend разработчик", None, None]
+
+    # 5. project_name asc & desc (including block fallback 'ИТ Блок' and NULLS LAST!)
+    c_proj_asc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "project_name", "sort_order": "asc"})).json()["items"]
+    assert [x["project_name"] or x["block_name"] for x in c_proj_asc] == ["Альфа Система", "Бета Платформа", "ИТ Блок", None]
+    c_proj_desc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "project_name", "sort_order": "desc"})).json()["items"]
+    assert [x["project_name"] or x["block_name"] for x in c_proj_desc] == ["ИТ Блок", "Бета Платформа", "Альфа Система", None]
+
+    # 6. admin_manager_name asc & desc (NULLS LAST!)
+    c_am_asc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "admin_manager_name", "sort_order": "asc"})).json()["items"]
+    assert [x["admin_manager_name"] for x in c_am_asc] == ["Иванов К.П.", "Петрова М.А.", None, None]
+    c_am_desc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "admin_manager_name", "sort_order": "desc"})).json()["items"]
+    assert [x["admin_manager_name"] for x in c_am_desc] == ["Петрова М.А.", "Иванов К.П.", None, None]
+
+    # 7. stage asc & desc
+    c_stage_asc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "stage", "sort_order": "asc"})).json()["items"]
+    assert [x["stage"] for x in c_stage_asc] == ["Выход", "Отказ / снят", "Отказ от оффера", "Проверка СБ"]
+    c_stage_desc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "stage", "sort_order": "desc"})).json()["items"]
+    assert [x["stage"] for x in c_stage_desc] == ["Проверка СБ", "Отказ от оффера", "Отказ / снят", "Выход"]
+
+    # 8. offer_rejection_reason asc & desc (NULLS LAST!)
+    c_rej_asc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "offer_rejection_reason", "sort_order": "asc"})).json()["items"]
+    assert [x["offer_rejection_reason"] for x in c_rej_asc] == ["Зарплата ниже ожиданий", "Контроффер", None, None]
+    c_rej_desc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "offer_rejection_reason", "sort_order": "desc"})).json()["items"]
+    assert [x["offer_rejection_reason"] for x in c_rej_desc] == ["Контроффер", "Зарплата ниже ожиданий", None, None]
+
+    # 9. owner_recruiter_name asc & desc (NULLS LAST!)
+    c_rec_asc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "owner_recruiter_name", "sort_order": "asc"})).json()["items"]
+    assert [x["owner_recruiter_name"] for x in c_rec_asc] == ["Анна Основная", "Борис Сорекрутер", "Вера Делегат", None]
+    c_rec_desc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "owner_recruiter_name", "sort_order": "desc"})).json()["items"]
+    assert [x["owner_recruiter_name"] for x in c_rec_desc] == ["Вера Делегат", "Борис Сорекрутер", "Анна Основная", None]
+
+    # 10. comment asc & desc (NULLS LAST!)
+    c_cmt_asc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "comment", "sort_order": "asc"})).json()["items"]
+    assert [x["comment"] for x in c_cmt_asc] == ["Альфа комментарий", "Бета комментарий", None, None]
+    c_cmt_desc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "comment", "sort_order": "desc"})).json()["items"]
+    assert [x["comment"] for x in c_cmt_desc] == ["Бета комментарий", "Альфа комментарий", None, None]
+
+    # 11. Pagination consistency with sort_by
+    p1 = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "candidate_name", "sort_order": "asc", "skip": 0, "limit": 2})).json()["items"]
+    p2 = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "candidate_name", "sort_order": "asc", "skip": 2, "limit": 2})).json()["items"]
+    assert [x["candidate_name"] for x in p1 + p2] == [x["candidate_name"] for x in c_name_asc]
+
+    # 12. Invalid sort_by falls back safely without 500
+    c_invalid = await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "nonexistent_col", "sort_order": "asc"})
+    assert c_invalid.status_code == 200
+    assert [x["event_date"] for x in c_invalid.json()["items"]] == ["2026-10-25", "2026-10-15", "2026-10-10", "2026-10-05"]
+
+    # 13. Excel export preserves sort order
+    cand_exp = await client.get("/api/events/candidates/export", headers=_hdr(1), params={"sort_by": "candidate_name", "sort_order": "asc"})
+    assert cand_exp.status_code == 200
+    wb_c = openpyxl.load_workbook(io.BytesIO(cand_exp.content))
+    ws_c = wb_c.active
+    c_hdrs = [ws_c.cell(1, col).value for col in range(1, ws_c.max_column + 1)]
+    name_col = c_hdrs.index("ФИО кандидата") + 1
+    assert [ws_c.cell(row, name_col).value for row in range(2, 6)] == [
+        "Алексеев Иван",
+        "Ёжиков Антон",
+        "Ермаков Виктор",
+        "Яковлев Олег",
+    ]
+
+    # ---------- TAB 2: Журнал событий (/api/events/history) ----------
+    # 1. created_at asc & desc
+    h_asc = (await client.get("/api/events/history", headers=_hdr(1), params={"sort_by": "created_at", "sort_order": "asc"})).json()["items"]
+    h_desc = (await client.get("/api/events/history", headers=_hdr(1), params={"sort_by": "created_at", "sort_order": "desc"})).json()["items"]
+    assert len(h_asc) >= 8
+    assert [x["id"] for x in h_asc] == list(reversed([x["id"] for x in h_desc]))
+    assert all(h_asc[i]["created_at"] <= h_asc[i + 1]["created_at"] for i in range(len(h_asc) - 1))
+
+    # 2. action_type sorted by Russian UI label (Изменение < Кандидат / оффер < Отказ от оффера < Отчёт < Создание)
+    ui_action_labels = {
+        "CANDIDATE_EVENT": "Кандидат / оффер",
+        "OFFER_REJECTION": "Отказ от оффера",
+        "UPDATE": "Изменение",
+        "REPORT": "Отчёт",
+        "CREATE": "Создание",
+        "DELETE": "Удаление",
+        "DELEGATE": "Делегирование",
+        "UNDELEGATE": "Отзыв делегирования",
+    }
+    h_act_asc = (await client.get("/api/events/history", headers=_hdr(1), params={"sort_by": "action_type", "sort_order": "asc"})).json()["items"]
+    labels_asc = [ui_action_labels[x["action_type"]].casefold().replace("ё", "е") for x in h_act_asc]
+    assert labels_asc == sorted(labels_asc)
+    h_act_desc = (await client.get("/api/events/history", headers=_hdr(1), params={"sort_by": "action_type", "sort_order": "desc"})).json()["items"]
+    labels_desc = [ui_action_labels[x["action_type"]].casefold().replace("ё", "е") for x in h_act_desc]
+    assert labels_desc == sorted(labels_desc, reverse=True)
+
+    # 3. vacancy_snapshot asc & desc
+    h_vac_asc = (await client.get("/api/events/history", headers=_hdr(1), params={"sort_by": "vacancy_snapshot", "sort_order": "asc"})).json()["items"]
+    vac_vals = [x["vacancy_snapshot"].casefold().replace("ё", "е") for x in h_vac_asc if x["vacancy_snapshot"]]
+    assert vac_vals == sorted(vac_vals)
+
+    # 4. status_name_snapshot asc & desc
+    h_st_asc = (await client.get("/api/events/history", headers=_hdr(1), params={"sort_by": "status_name_snapshot", "sort_order": "asc"})).json()["items"]
+    st_present = [x["status_name_snapshot"].casefold().replace("ё", "е") for x in h_st_asc if x["status_name_snapshot"]]
+    assert st_present == sorted(st_present)
+    # All None entries (if any) must be at the tail
+    seen_none = False
+    for x in h_st_asc:
+        if not x["status_name_snapshot"]:
+            seen_none = True
+        else:
+            assert not seen_none
+
+    # 5. candidate_name_snapshot asc & desc (NULLS LAST in BOTH directions!)
+    h_cand_asc = (await client.get("/api/events/history", headers=_hdr(1), params={"sort_by": "candidate_name_snapshot", "sort_order": "asc"})).json()["items"]
+    cand_present_asc = [x["candidate_name_snapshot"] for x in h_cand_asc if x["candidate_name_snapshot"]]
+    cand_nulls_asc = [x["candidate_name_snapshot"] for x in h_cand_asc if not x["candidate_name_snapshot"]]
+    assert len(cand_present_asc) >= 3 and len(cand_nulls_asc) >= 1
+    assert [x["candidate_name_snapshot"] for x in h_cand_asc] == cand_present_asc + cand_nulls_asc
+    assert [s.casefold().replace("ё", "е") for s in cand_present_asc] == sorted(s.casefold().replace("ё", "е") for s in cand_present_asc)
+
+    h_cand_desc = (await client.get("/api/events/history", headers=_hdr(1), params={"sort_by": "candidate_name_snapshot", "sort_order": "desc"})).json()["items"]
+    cand_present_desc = [x["candidate_name_snapshot"] for x in h_cand_desc if x["candidate_name_snapshot"]]
+    cand_nulls_desc = [x["candidate_name_snapshot"] for x in h_cand_desc if not x["candidate_name_snapshot"]]
+    assert [x["candidate_name_snapshot"] for x in h_cand_desc] == cand_present_desc + cand_nulls_desc
+    assert [s.casefold().replace("ё", "е") for s in cand_present_desc] == sorted((s.casefold().replace("ё", "е") for s in cand_present_desc), reverse=True)
+
+    # 6. recruiter_author asc & desc (NULLS LAST in BOTH directions!)
+    h_rec_asc = (await client.get("/api/events/history", headers=_hdr(1), params={"sort_by": "recruiter_author", "sort_order": "asc"})).json()["items"]
+    rec_present_asc = [x["recruiter_name_snapshot"] for x in h_rec_asc if x["recruiter_name_snapshot"]]
+    rec_nulls_asc = [x["recruiter_name_snapshot"] for x in h_rec_asc if not x["recruiter_name_snapshot"]]
+    assert len(rec_present_asc) >= 3 and len(rec_nulls_asc) >= 1
+    assert [x["recruiter_name_snapshot"] for x in h_rec_asc] == rec_present_asc + rec_nulls_asc
+    assert [s.casefold().replace("ё", "е") for s in rec_present_asc] == sorted(s.casefold().replace("ё", "е") for s in rec_present_asc)
+
+    h_rec_desc = (await client.get("/api/events/history", headers=_hdr(1), params={"sort_by": "recruiter_author", "sort_order": "desc"})).json()["items"]
+    rec_present_desc = [x["recruiter_name_snapshot"] for x in h_rec_desc if x["recruiter_name_snapshot"]]
+    rec_nulls_desc = [x["recruiter_name_snapshot"] for x in h_rec_desc if not x["recruiter_name_snapshot"]]
+    assert [x["recruiter_name_snapshot"] for x in h_rec_desc] == rec_present_desc + rec_nulls_desc
+    assert [s.casefold().replace("ё", "е") for s in rec_present_desc] == sorted((s.casefold().replace("ё", "е") for s in rec_present_desc), reverse=True)
+
+    # 7. changes_parsed sorted by number of changed fields asc & desc
+    h_chg_asc = (await client.get("/api/events/history", headers=_hdr(1), params={"sort_by": "changes_parsed", "sort_order": "asc"})).json()["items"]
+    chg_counts_asc = [len(x["changes_parsed"]) for x in h_chg_asc if x["changes_parsed"]]
+    assert chg_counts_asc == sorted(chg_counts_asc)
+    h_chg_desc = (await client.get("/api/events/history", headers=_hdr(1), params={"sort_by": "changes_parsed", "sort_order": "desc"})).json()["items"]
+    chg_counts_desc = [len(x["changes_parsed"]) for x in h_chg_desc if x["changes_parsed"]]
+    assert chg_counts_desc == sorted(chg_counts_desc, reverse=True)
+    assert chg_counts_desc[0] > chg_counts_desc[-1]
+
+    # 8. Pagination & filter+sort consistency on history
+    hp1 = (await client.get("/api/events/history", headers=_hdr(1), params={"sort_by": "created_at", "sort_order": "asc", "skip": 0, "limit": 3})).json()["items"]
+    hp2 = (await client.get("/api/events/history", headers=_hdr(1), params={"sort_by": "created_at", "sort_order": "asc", "skip": 3, "limit": 3})).json()["items"]
+    assert [x["id"] for x in hp1 + hp2] == [x["id"] for x in h_asc[:6]]
+
+    h_flt = (
+        await client.get(
+            "/api/events/history",
+            headers=_hdr(1),
+            params={"action_type": ["CANDIDATE_EVENT"], "sort_by": "candidate_name_snapshot", "sort_order": "asc"},
+        )
+    ).json()["items"]
+    assert len(h_flt) >= 2
+    assert all(x["action_type"] == "CANDIDATE_EVENT" for x in h_flt)
+    flt_names = [x["candidate_name_snapshot"].casefold().replace("ё", "е") for x in h_flt]
+    assert flt_names == sorted(flt_names)
+
+    # 9. Invalid sort_by fallback on history
+    h_invalid = await client.get("/api/events/history", headers=_hdr(1), params={"sort_by": "bad_col", "sort_order": "asc"})
+    assert h_invalid.status_code == 200
+    assert [x["id"] for x in h_invalid.json()["items"]] == [x["id"] for x in h_desc]
+
+    # 10. History Excel export preserves sort order
+    hist_exp = await client.get("/api/events/history/export", headers=_hdr(1), params={"sort_by": "created_at", "sort_order": "asc"})
+    assert hist_exp.status_code == 200
+    wb_h = openpyxl.load_workbook(io.BytesIO(hist_exp.content))
+    ws_h = wb_h.active
+    h_hdrs = [ws_h.cell(1, col).value for col in range(1, ws_h.max_column + 1)]
+    dt_col = h_hdrs.index("Дата и время") + 1
+    exported_dts = [ws_h.cell(row, dt_col).value for row in range(2, ws_h.max_row + 1)]
+    assert len(exported_dts) == len(h_asc)
+    parsed_dts = [datetime.strptime(s, "%d.%m.%Y %H:%M") for s in exported_dts]
+    assert parsed_dts == sorted(parsed_dts)

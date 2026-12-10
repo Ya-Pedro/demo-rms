@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { Button, Checkbox, Modal, Tag, Tooltip } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined, PushpinOutlined } from '@ant-design/icons';
 
@@ -160,11 +160,12 @@ export const buildColumnSettingsOrderList = ({
 };
 
 export const ResizableHeaderCell = (props) => {
-  const { onResize, width, ...restProps } = props;
+  const { onResize, width, onClick, ...restProps } = props;
   const [hovered, setHovered] = useState(false);
+  const suppressClickRef = useRef(false);
 
   if (!width) {
-    return <th {...restProps} />;
+    return <th {...restProps} onClick={onClick} />;
   }
 
   const isSticky =
@@ -176,8 +177,17 @@ export const ResizableHeaderCell = (props) => {
     position: isSticky ? restProps.style?.position || 'sticky' : 'relative',
   };
 
+  const handleHeaderClick = (e) => {
+    if (suppressClickRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (onClick) onClick(e);
+  };
+
   return (
-    <th {...restProps} style={cellStyle}>
+    <th {...restProps} style={cellStyle} onClick={handleHeaderClick}>
       {restProps.children}
       <div
         style={{
@@ -199,6 +209,7 @@ export const ResizableHeaderCell = (props) => {
         onMouseDown={(e) => {
           e.preventDefault();
           e.stopPropagation();
+          suppressClickRef.current = true;
           const startX = e.clientX;
           const startWidth = width;
 
@@ -210,6 +221,9 @@ export const ResizableHeaderCell = (props) => {
           const handleMouseUp = () => {
             document.removeEventListener('mousemove', handleMouseMove);
             document.removeEventListener('mouseup', handleMouseUp);
+            setTimeout(() => {
+              suppressClickRef.current = false;
+            }, 0);
           };
 
           document.addEventListener('mousemove', handleMouseMove);

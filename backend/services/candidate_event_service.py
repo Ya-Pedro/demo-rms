@@ -42,6 +42,16 @@ from services.vacancy_snapshot_service import (
 logger = logging.getLogger(__name__)
 
 EMPTY_DISPLAY_VALUES = {"", "-", "—", "none", "null", "undefined"}
+HISTORY_ACTION_SORT_LABELS = {
+    "CANDIDATE_EVENT": "Кандидат / оффер",
+    "OFFER_REJECTION": "Отказ от оффера",
+    "UPDATE": "Изменение",
+    "REPORT": "Отчёт",
+    "CREATE": "Создание",
+    "DELETE": "Удаление",
+    "DELEGATE": "Делегирование",
+    "UNDELEGATE": "Отзыв делегирования",
+}
 VACANCY_AUTO_SYNC_STAGES = {
     "Согласование фин условий",
     "Проверка СБ",
@@ -96,6 +106,141 @@ def resolve_event_week(event_date: Optional[date] = None) -> tuple[date, int, in
     d = event_date or local_today()
     iso = d.isocalendar()
     return d, int(iso[1]), int(iso[0])
+
+
+def _normalize_sort_order(sort_order: Optional[str]) -> str:
+    val = (sort_order or "").strip().lower()
+    if val in ("asc", "ascend"):
+        return "asc"
+    return "desc"
+
+
+def _ru_sort_key(val: Any) -> Optional[tuple[str, str]]:
+    if val is None:
+        return None
+    s = " ".join(str(val).strip().split())
+    if not s or s.casefold() in EMPTY_DISPLAY_VALUES:
+        return None
+    cf = s.casefold()
+    return (cf.replace("ё", "е"), cf)
+
+
+def _dt_sort_key(val: Any) -> Optional[float]:
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        dt = val if val.tzinfo is not None else val.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    if isinstance(val, date):
+        return datetime(val.year, val.month, val.day, tzinfo=timezone.utc).timestamp()
+    return None
+
+
+def _sort_with_nulls_last(items: list[Any], key_fn, order: str) -> list[Any]:
+    present: list[tuple[Any, Any]] = []
+    missing: list[Any] = []
+    for item in items:
+        k = key_fn(item)
+        if k is None:
+            missing.append(item)
+        else:
+            present.append((k, item))
+    present.sort(key=lambda pair: pair[0], reverse=(order == "desc"))
+    return [item for _, item in present] + missing
+
+
+def _sort_candidate_events(
+    rows: list[VacancyCandidateEvent],
+    sort_by: Optional[str],
+    sort_order: Optional[str],
+) -> list[VacancyCandidateEvent]:
+    field = (sort_by or "").strip()
+    if not field:
+        return rows
+    order = _normalize_sort_order(sort_order)
+
+    def _vac_code_key(r: VacancyCandidateEvent) -> Optional[tuple[int, Any]]:
+        raw = _parse_snap_str(r.vacancy_code or (r.vacancy.vacancy_id if r.vacancy else None))
+        if not raw:
+            return None
+        digits = re.sub(r"\D+", "", raw)
+        if digits:
+            return (0, int(digits), raw.casefold())
+        return (1, raw.casefold())
+
+    key_extractors = {
+        "event_date": lambda r: (r.event_date, r.id) if r.event_date is not None else None,
+        "candidate_name": lambda r: _ru_sort_key(r.candidate_name),
+        "position_name": lambda r: _ru_sort_key(r.position_name),
+        "vacancy_code": _vac_code_key,
+        "it_role_name": lambda r: _ru_sort_key(
+            r.it_role_name
+            or (r.vacancy.it_role.value if r.vacancy and r.vacancy.it_role else None)
+        ),
+        "project_name": lambda r: _ru_sort_key(r.project_name or r.block_name),
+        "admin_manager_name": lambda r: _ru_sort_key(
+            r.admin_manager_name
+            or (r.vacancy.admin_manager.value if r.vacancy and r.vacancy.admin_manager else None)
+        ),
+        "stage": lambda r: _ru_sort_key(r.stage),
+        "offer_rejection_reason": lambda r: _ru_sort_key(r.offer_rejection_reason),
+        "owner_recruiter_name": lambda r: _ru_sort_key(r.owner_recruiter_name),
+        "comment": lambda r: _ru_sort_key(r.comment),
+        "salary_gross": lambda r: r.salary_gross if r.salary_gross is not None else None,
+    }
+    extractor = key_extractors.get(field)
+    if extractor is None:
+        return rows
+    return _sort_with_nulls_last(rows, extractor, order)
+
+
+def _sort_history_rows(
+    rows: list[dict[str, Any]],
+    sort_by: Optional[str],
+    sort_order: Optional[str],
+) -> list[dict[str, Any]]:
+    field = (sort_by or "").strip()
+    if not field:
+        return rows
+    order = _normalize_sort_order(sort_order)
+
+    def _recruiter_author_key(item: dict[str, Any]):
+        rec_key = _ru_sort_key(item.get("recruiter_name_snapshot"))
+        if rec_key is None:
+            return None
+        user_obj = item.get("user")
+        author_name = user_obj.get("full_name") if isinstance(user_obj, dict) else None
+        author_key = _ru_sort_key(author_name) or ("", "")
+        return (rec_key, author_key)
+
+    def _created_at_key(item: dict[str, Any]):
+        ts = _dt_sort_key(item.get("created_at"))
+        if ts is None:
+            return None
+        return (ts, item.get("id") or 0)
+
+    def _changes_key(item: dict[str, Any]):
+        parsed = item.get("changes_parsed")
+        if not isinstance(parsed, dict) or len(parsed) == 0:
+            return None
+        return len(parsed)
+
+    key_extractors = {
+        "created_at": _created_at_key,
+        "action_type": lambda item: _ru_sort_key(
+            HISTORY_ACTION_SORT_LABELS.get(item.get("action_type"), item.get("action_type"))
+        ),
+        "vacancy_snapshot": lambda item: _ru_sort_key(item.get("vacancy_snapshot")),
+        "status_name_snapshot": lambda item: _ru_sort_key(item.get("status_name_snapshot")),
+        "candidate_name_snapshot": lambda item: _ru_sort_key(item.get("candidate_name_snapshot")),
+        "recruiter_author": _recruiter_author_key,
+        "recruiter_name_snapshot": _recruiter_author_key,
+        "changes_parsed": _changes_key,
+    }
+    extractor = key_extractors.get(field)
+    if extractor is None:
+        return rows
+    return _sort_with_nulls_last(rows, extractor, order)
 
 
 def _iso_week_monday(year: int, week_number: int) -> date:
@@ -493,6 +638,8 @@ class CandidateEventService:
         week_number: Optional[int] = None,
         year: Optional[int] = None,
         only_with_rejection: bool = False,
+        sort_by: Optional[str] = None,
+        sort_order: Optional[str] = None,
         skip: int = 0,
         limit: int = 100,
     ) -> dict[str, Any]:
@@ -562,6 +709,7 @@ class CandidateEventService:
                 rows = [r for r in rows if _event_matches_search(r, q_cf)]
 
         summary = self._compute_summary(rows)
+        rows = _sort_candidate_events(rows, sort_by, sort_order)
         total = len(rows)
         paged = rows[skip: skip + limit] if limit > 0 else rows[skip:]
         return {"items": paged, "total": total, "summary": summary}
@@ -1578,6 +1726,8 @@ class CandidateEventService:
         date_to: Optional[date] = None,
         week_number: Optional[int] = None,
         year: Optional[int] = None,
+        sort_by: Optional[str] = None,
+        sort_order: Optional[str] = None,
         skip: int = 0,
         limit: int = 100,
     ) -> dict[str, Any]:
@@ -1599,6 +1749,7 @@ class CandidateEventService:
             week_number=week_number,
             year=year,
         )
+        filtered = _sort_history_rows(filtered, sort_by, sort_order)
         total = len(filtered)
         paged = filtered[skip: skip + limit] if limit > 0 else filtered[skip:]
         return {"items": paged, "total": total}

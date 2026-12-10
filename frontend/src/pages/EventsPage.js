@@ -180,6 +180,7 @@ const EventsPage = () => {
   });
   const [candPage, setCandPage] = useState(1);
   const [candPageSize, setCandPageSize] = useState(25);
+  const [candSort, setCandSort] = useState({ field: null, order: null });
   const [candSearchInput, setCandSearchInput] = useState('');
   const [candVacCodeInput, setCandVacCodeInput] = useState('');
   const [candFilters, setCandFilters] = useState({
@@ -202,6 +203,7 @@ const EventsPage = () => {
   const [histTotal, setHistTotal] = useState(0);
   const [histPage, setHistPage] = useState(1);
   const [histPageSize, setHistPageSize] = useState(25);
+  const [histSort, setHistSort] = useState({ field: null, order: null });
   const [histSearchInput, setHistSearchInput] = useState('');
   const [histVacCodeInput, setHistVacCodeInput] = useState('');
   const [histFilters, setHistFilters] = useState({
@@ -364,6 +366,13 @@ const EventsPage = () => {
         rejection_reason: candFilters.rejection_reason,
         date_from: candFilters.dateRange?.[0]?.format('YYYY-MM-DD'),
         date_to: candFilters.dateRange?.[1]?.format('YYYY-MM-DD'),
+        sort_by: candSort.order ? candSort.field : undefined,
+        sort_order:
+          candSort.order === 'ascend'
+            ? 'asc'
+            : candSort.order === 'descend'
+              ? 'desc'
+              : undefined,
       };
       if (includePaging) {
         params.skip = (candPage - 1) * candPageSize;
@@ -371,7 +380,7 @@ const EventsPage = () => {
       }
       return params;
     },
-    [candFilters, candPage, candPageSize]
+    [candFilters, candPage, candPageSize, candSort]
   );
 
   const buildHistParams = useCallback(
@@ -388,6 +397,13 @@ const EventsPage = () => {
         recruiter_id: histFilters.recruiter_id,
         date_from: histFilters.dateRange?.[0]?.format('YYYY-MM-DD'),
         date_to: histFilters.dateRange?.[1]?.format('YYYY-MM-DD'),
+        sort_by: histSort.order ? histSort.field : undefined,
+        sort_order:
+          histSort.order === 'ascend'
+            ? 'asc'
+            : histSort.order === 'descend'
+              ? 'desc'
+              : undefined,
       };
       if (includePaging) {
         params.skip = (histPage - 1) * histPageSize;
@@ -395,7 +411,7 @@ const EventsPage = () => {
       }
       return params;
     },
-    [histFilters, histPage, histPageSize]
+    [histFilters, histPage, histPageSize, histSort]
   );
 
   const hasCandFilter =
@@ -884,7 +900,7 @@ const EventsPage = () => {
     },
   ];
 
-  const attachResize = (cols, tabKey) =>
+  const attachResizeAndSort = (cols, tabKey, sortState) =>
     cols.map((col) => {
       if (!col.key || col.key === 'actions') return col;
       const effectiveWidth = clampColWidth(colWidths[tabKey]?.[col.key], col.width || 140);
@@ -892,6 +908,9 @@ const EventsPage = () => {
       return {
         ...col,
         width: effectiveWidth,
+        sorter: true,
+        sortDirections: ['ascend', 'descend'],
+        sortOrder: sortState?.field === col.key ? sortState.order : null,
         onHeaderCell: (column) => ({
           ...(prevOnHeaderCell ? prevOnHeaderCell(column) : {}),
           width: column.width,
@@ -900,11 +919,46 @@ const EventsPage = () => {
       };
     });
 
-  const candidateColumns = attachResize(
+  const handleCandTableChange = (pagination, _filters, sorter, extra) => {
+    if (extra?.action === 'sort') {
+      const single = Array.isArray(sorter) ? sorter[0] : sorter;
+      const nextOrder = single?.order || null;
+      const nextField = nextOrder ? single?.columnKey || single?.field || null : null;
+      setCandSort({ field: nextField, order: nextOrder });
+      setCandPage(1);
+      return;
+    }
+    if (pagination?.pageSize && pagination.pageSize !== candPageSize) {
+      setCandPage(1);
+      setCandPageSize(pagination.pageSize);
+    } else if (pagination?.current) {
+      setCandPage(pagination.current);
+    }
+  };
+
+  const handleHistTableChange = (pagination, _filters, sorter, extra) => {
+    if (extra?.action === 'sort') {
+      const single = Array.isArray(sorter) ? sorter[0] : sorter;
+      const nextOrder = single?.order || null;
+      const nextField = nextOrder ? single?.columnKey || single?.field || null : null;
+      setHistSort({ field: nextField, order: nextOrder });
+      setHistPage(1);
+      return;
+    }
+    if (pagination?.pageSize && pagination.pageSize !== histPageSize) {
+      setHistPage(1);
+      setHistPageSize(pagination.pageSize);
+    } else if (pagination?.current) {
+      setHistPage(pagination.current);
+    }
+  };
+
+  const candidateColumns = attachResizeAndSort(
     candidateColumnsAll.filter(
       (col) => col.key === 'actions' || candPrefs.columns[col.key] !== false
     ),
-    'candidates'
+    'candidates',
+    candSort
   );
   const candScrollX = candidateColumns.reduce((sum, c) => sum + (Number(c.width) || 140), 0);
 
@@ -1079,11 +1133,12 @@ const EventsPage = () => {
     },
   ];
 
-  const historyColumns = attachResize(
+  const historyColumns = attachResizeAndSort(
     historyColumnsAll.filter(
       (col) => histPrefs.columns[col.key] !== false
     ),
-    'history'
+    'history',
+    histSort
   );
   const histScrollX = historyColumns.reduce((sum, c) => sum + (Number(c.width) || 140), 0);
 
@@ -1346,6 +1401,7 @@ const EventsPage = () => {
                 columns={candidateColumns}
                 components={{ header: { cell: ResizableHeaderCell } }}
                 scroll={{ x: candScrollX }}
+                onChange={handleCandTableChange}
                 pagination={{
                   current: candPage,
                   pageSize: candPageSize,
@@ -1353,10 +1409,6 @@ const EventsPage = () => {
                   showSizeChanger: true,
                   pageSizeOptions: ['25', '50', '100'],
                   showTotal: (t) => `Всего: ${t}`,
-                  onChange: (p, ps) => {
-                    setCandPage(p);
-                    setCandPageSize(ps);
-                  },
                 }}
               />
             </div>
@@ -1513,6 +1565,7 @@ const EventsPage = () => {
               columns={historyColumns}
               components={{ header: { cell: ResizableHeaderCell } }}
               scroll={{ x: histScrollX }}
+              onChange={handleHistTableChange}
               pagination={{
                 current: histPage,
                 pageSize: histPageSize,
@@ -1520,10 +1573,6 @@ const EventsPage = () => {
                 showSizeChanger: true,
                 pageSizeOptions: ['25', '50', '100'],
                 showTotal: (t) => `Всего: ${t}`,
-                onChange: (p, ps) => {
-                  setHistPage(p);
-                  setHistPageSize(ps);
-                },
               }}
             />
           </div>
