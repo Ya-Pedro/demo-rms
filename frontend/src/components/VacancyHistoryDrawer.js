@@ -1,15 +1,11 @@
-
-
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Drawer, Tag, Space, DatePicker, Spin, Input,
   Empty, Typography, Button, Tooltip, Collapse, theme, Tabs,
 } from 'antd';
 import {
-  EditOutlined, PlusCircleOutlined, DeleteOutlined,
-  UserOutlined, ClockCircleOutlined, ReloadOutlined,
-  UserSwitchOutlined, FileTextOutlined, UserDeleteOutlined,
-  RightOutlined, CloseCircleOutlined, TeamOutlined, PlusOutlined,
+  EditOutlined, ClockCircleOutlined, ReloadOutlined,
+  RightOutlined, PlusOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
@@ -18,6 +14,7 @@ import { api } from '../App';
 import { tokenStorage } from '../tokenStorage';
 import useIsMobile from '../hooks/useIsMobile';
 import CandidateEventModal, { getStageTagColor } from './CandidateEventModal';
+import './VacancyHistoryDrawer.css';
 
 dayjs.extend(isoWeek);
 dayjs.locale('ru');
@@ -27,16 +24,33 @@ const { Text } = Typography;
 const { Panel } = Collapse;
 
 const ACTION_CONFIG = {
-  CREATE:          { color: '#52c41a', icon: <PlusCircleOutlined />,   label: 'Создание',                  tagColor: 'success'    },
-  UPDATE:          { color: '#1677ff', icon: <EditOutlined />,          label: 'Изменение',                 tagColor: 'processing' },
-  DELETE:          { color: '#ff4d4f', icon: <DeleteOutlined />,        label: 'Удаление',                  tagColor: 'error'      },
-  DELEGATE:        { color: '#fa8c16', icon: <UserSwitchOutlined />,    label: 'Делегирование',             tagColor: 'warning'    },
-  UNDELEGATE:      { color: '#722ed1', icon: <UserDeleteOutlined />,    label: 'Отзыв делегирования',       tagColor: 'purple'     },
-  REPORT:          { color: '#13c2c2', icon: <FileTextOutlined />,      label: 'Отчёт',                     tagColor: 'cyan'       },
-  OFFER_REJECTION: { color: '#fa541c', icon: <CloseCircleOutlined />,  label: 'Причина отказа от оффера',  tagColor: 'volcano'    },
-  CANDIDATE_EVENT: { color: '#4f46e5', icon: <TeamOutlined />,         label: 'Кандидат / оффер',          tagColor: 'blue'       },
+  CREATE:          { color: '#52c41a', label: 'Создание' },
+  UPDATE:          { color: '#1677ff', label: 'Изменение' },
+  DELETE:          { color: '#ff4d4f', label: 'Удаление' },
+  DELEGATE:        { color: '#fa8c16', label: 'Делегирование' },
+  UNDELEGATE:      { color: '#722ed1', label: 'Отзыв делег.' },
+  REPORT:          { color: '#13c2c2', label: 'Отчёт' },
+  OFFER_REJECTION: { color: '#fa541c', label: 'Отказ от оффера' },
+  CANDIDATE_EVENT: { color: '#4f46e5', label: 'Кандидат / оффер' },
 };
 const getCfg = (t) => ACTION_CONFIG[t] || ACTION_CONFIG.UPDATE;
+
+const formatFieldsCount = (n) => {
+  if (!n) return '';
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return `${n} поле`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${n} поля`;
+  return `${n} полей`;
+};
+
+const formatRecordsCount = (n) => {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return `${n} запись`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${n} записи`;
+  return `${n} записей`;
+};
 
 export const DiffRow = ({ fieldName, change, isMobile, compact = false }) => {
   const { token } = theme.useToken();
@@ -62,7 +76,7 @@ export const DiffRow = ({ fieldName, change, isMobile, compact = false }) => {
       </Text>
       <div style={{ minWidth: 0, wordBreak: 'break-word', fontSize }}>
         {empty(change.old)
-          ? <Text type="secondary" style={{ fontStyle: 'italic', fontSize }}>пусто</Text>
+          ? <Text type="secondary" style={{ fontSize }}>пусто</Text>
           : <span style={{ background: token.colorErrorBg, color: token.colorError, padding: compact ? '1px 6px' : '2px 7px', borderRadius: 4, textDecoration: 'line-through', wordBreak: 'break-word', whiteSpace: 'pre-wrap', display: 'inline-block', fontSize }}>{change.old}</span>
         }
       </div>
@@ -71,7 +85,7 @@ export const DiffRow = ({ fieldName, change, isMobile, compact = false }) => {
       </div>
       <div style={{ minWidth: 0, wordBreak: 'break-word', fontSize }}>
         {empty(change.new)
-          ? <Text type="secondary" style={{ fontStyle: 'italic', fontSize }}>очищено</Text>
+          ? <Text type="secondary" style={{ fontSize }}>очищено</Text>
           : <span style={{ background: token.colorSuccessBg, color: token.colorSuccess, padding: compact ? '1px 6px' : '2px 7px', borderRadius: 4, wordBreak: 'break-word', whiteSpace: 'pre-wrap', display: 'inline-block', fontSize }}>{change.new}</span>
         }
       </div>
@@ -88,96 +102,142 @@ const HistoryItem = ({ record }) => {
   const userName = user?.full_name || 'Система';
   const roleLabel = user?.role_label ? ` (${user.role_label})` : '';
   const createdDate = dayjs(record.created_at);
-  const time = createdDate.format('DD.MM.YYYY HH:mm');
-  const weekNum = createdDate.isoWeek();
+  const timeShort = createdDate.format('HH:mm');
+  const fullDateTime = `${createdDate.format('DD.MM.YYYY HH:mm')} · Неделя ${createdDate.isoWeek()}`;
+  const fieldsLabel = formatFieldsCount(entries.length);
   const gridCols = isMobile ? '120px minmax(0, 1fr) 24px minmax(0, 1fr)' : '190px minmax(0, 1fr) 32px minmax(0, 1fr)';
 
-  const header = (
+  const statusTag = record.status_name_snapshot ? (
+    <Tag
+      color={getStageTagColor(record.status_name_snapshot)}
+      style={{
+        margin: 0,
+        fontSize: 11,
+        lineHeight: '18px',
+        padding: '0 6px',
+        border: 'none',
+        flexShrink: 0,
+      }}
+    >
+      {record.status_name_snapshot}
+    </Tag>
+  ) : null;
+
+  const header = isMobile ? (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, width: '100%', minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+        <span style={{ width: 6, height: 6, borderRadius: '50%', background: cfg.color, flexShrink: 0 }} />
+        <span style={{ fontSize: 13, fontWeight: 500, color: token.colorText }}>{cfg.label}</span>
+        {statusTag}
+        <span style={{ marginLeft: 'auto', fontSize: 12, color: token.colorTextTertiary, fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
+          {timeShort}
+        </span>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12, color: token.colorTextSecondary }}>
+        {record.candidate_name_snapshot && (
+          <span style={{ color: token.colorText, fontWeight: 500 }}>{record.candidate_name_snapshot}</span>
+        )}
+        <span>{userName}</span>
+        {fieldsLabel && (
+          <span style={{ marginLeft: 'auto', color: token.colorTextTertiary, fontVariantNumeric: 'tabular-nums' }}>
+            {fieldsLabel}
+          </span>
+        )}
+      </div>
+    </div>
+  ) : (
     <div style={{
-      display: 'flex',
+      display: 'grid',
+      gridTemplateColumns: '44px 148px minmax(0, 1fr) 168px 56px',
+      columnGap: 12,
       alignItems: 'center',
-      justifyContent: 'space-between',
-      flexWrap: 'wrap',
-      rowGap: 4,
-      columnGap: 8,
       width: '100%',
       minWidth: 0,
-      lineHeight: '22px',
+      lineHeight: '20px',
     }}>
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        flexWrap: 'wrap',
-        gap: 6,
-        minWidth: 0,
-        flex: '1 1 auto',
-      }}>
-        <Tag
-          color={cfg.tagColor}
-          style={{ margin: 0, flexShrink: 0, fontSize: 12, padding: '1px 6px', lineHeight: '20px' }}
-        >
-          {cfg.icon}&nbsp;{cfg.label}
-        </Tag>
+      <Tooltip title={fullDateTime}>
+        <span style={{
+          fontSize: 12,
+          color: token.colorTextTertiary,
+          fontVariantNumeric: 'tabular-nums',
+          whiteSpace: 'nowrap',
+        }}>
+          {timeShort}
+        </span>
+      </Tooltip>
 
-        <Text style={{ fontSize: 13, fontWeight: 500, wordBreak: 'break-word' }}>
-          <UserOutlined style={{ marginRight: 4, color: token.colorTextSecondary }} />
-          {userName}<Text type="secondary" style={{ fontSize: 12 }}>{roleLabel}</Text>
-        </Text>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+        <span style={{
+          width: 6,
+          height: 6,
+          borderRadius: '50%',
+          background: cfg.color,
+          flexShrink: 0,
+        }} />
+        <span style={{
+          fontSize: 13,
+          fontWeight: 500,
+          color: token.colorText,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+        }}>
+          {cfg.label}
+        </span>
+      </div>
 
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden' }}>
         {record.candidate_name_snapshot && (
-          <Tag style={{ margin: 0, fontSize: 11, lineHeight: '18px', maxWidth: '100%', whiteSpace: 'normal' }}>
-            {record.candidate_name_snapshot}
-          </Tag>
+          <Tooltip title={record.candidate_name_snapshot}>
+            <span style={{
+              fontSize: 13,
+              color: token.colorText,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              minWidth: 0,
+            }}>
+              {record.candidate_name_snapshot}
+            </span>
+          </Tooltip>
         )}
-
-        {record.status_name_snapshot && (
-          <Tag
-            color={getStageTagColor(record.status_name_snapshot)}
-            style={{ margin: 0, fontSize: 11, lineHeight: '18px', maxWidth: '100%', whiteSpace: 'normal' }}
-          >
-            {record.status_name_snapshot}
-          </Tag>
+        {statusTag}
+        {!record.candidate_name_snapshot && !statusTag && (
+          <span style={{ fontSize: 12, color: token.colorTextQuaternary }}>—</span>
         )}
       </div>
 
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        flexWrap: 'wrap',
-        gap: 8,
-        marginLeft: 'auto',
-        flexShrink: 0,
+      <Tooltip title={roleLabel ? `${userName}${roleLabel}` : userName}>
+        <span style={{
+          fontSize: 12,
+          color: token.colorTextSecondary,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+          display: 'block',
+        }}>
+          {userName}
+        </span>
+      </Tooltip>
+
+      <span style={{
+        fontSize: 12,
+        color: token.colorTextTertiary,
+        textAlign: 'right',
+        fontVariantNumeric: 'tabular-nums',
         whiteSpace: 'nowrap',
+        display: 'block',
       }}>
-        <Tag
-          color="default"
-          style={{ margin: 0, flexShrink: 0, fontSize: 12, padding: '1px 6px', lineHeight: '20px' }}
-        >
-          Неделя {weekNum}
-        </Tag>
-
-        <Text type="secondary" style={{ fontSize: 12, flexShrink: 0 }}>
-          <ClockCircleOutlined style={{ marginRight: 4 }} />{time}
-        </Text>
-
-        {entries.length > 0 && (
-          <Text type="secondary" style={{ fontSize: 12, flexShrink: 0 }}>
-            {entries.length} {entries.length === 1 ? 'поле' : entries.length < 5 ? 'поля' : 'полей'}
-          </Text>
-        )}
-      </div>
+        {fieldsLabel}
+      </span>
     </div>
   );
 
   if (entries.length === 0) {
     return (
       <div style={{
-        padding: '6px 10px',
-        borderLeft: `3px solid ${cfg.color}`,
-        borderRadius: 4,
-        background: token.colorFillAlter,
-        marginBottom: 3,
-        overflow: 'hidden',
+        padding: isMobile ? '8px' : '8px 8px 8px 28px',
+        borderBottom: '1px solid var(--border-color)',
       }}>
         {header}
       </div>
@@ -188,46 +248,35 @@ const HistoryItem = ({ record }) => {
     <Collapse
       ghost
       size="small"
-      styles={{
-        header: { alignItems: 'center', width: '100%' },
-        title: { minWidth: 0, flex: '1 1 0%', overflow: 'hidden' },
-      }}
+      className="vhd-collapse"
       expandIcon={({ isActive }) => (
-        <RightOutlined style={{ fontSize: 11, color: token.colorTextSecondary, transform: isActive ? 'rotate(90deg)' : 'none', transition: 'transform .2s' }} />
+        <RightOutlined style={{ fontSize: 10, color: token.colorTextTertiary, transform: isActive ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s ease' }} />
       )}
-      style={{ marginBottom: 3 }}
     >
-      <Panel
-        key="1"
-        header={header}
-        style={{
-          borderLeft: `3px solid ${cfg.color}`,
-          borderRadius: 4,
+      <Panel key="1" header={header}>
+        <div style={{
+          padding: '8px 12px',
+          borderRadius: 6,
           background: token.colorFillAlter,
-          padding: 0,
-          overflow: 'hidden',
-        }}
-      >
-        <div style={{ padding: '4px 8px 6px 8px' }}>
-          {entries.length > 0 && (
-            <div style={{
-              display: 'grid',
-              gridTemplateColumns: gridCols,
-              gap: 12,
-              alignItems: 'center',
-              padding: '6px 0',
-              marginBottom: 4,
-              borderBottom: `1px solid ${token.colorBorderSecondary}`,
-              fontSize: 12,
-              color: token.colorTextSecondary,
-              fontWeight: 600,
-            }}>
-              <span>Поле</span>
-              <span>Было</span>
-              <span style={{ textAlign: 'center', userSelect: 'none' }}>→</span>
-              <span>Стало</span>
-            </div>
-          )}
+          border: `1px solid ${token.colorBorderSecondary}`,
+        }}>
+          <div style={{
+            display: 'grid',
+            gridTemplateColumns: gridCols,
+            gap: 12,
+            alignItems: 'center',
+            paddingBottom: 6,
+            marginBottom: 4,
+            borderBottom: `1px solid ${token.colorBorderSecondary}`,
+            fontSize: 12,
+            color: token.colorTextSecondary,
+            fontWeight: 500,
+          }}>
+            <span>Поле</span>
+            <span>Было</span>
+            <span style={{ textAlign: 'center', userSelect: 'none' }}>→</span>
+            <span>Стало</span>
+          </div>
           {entries.map(([field, change]) => (
             <DiffRow key={field} fieldName={field} change={change} isMobile={isMobile} />
           ))}
@@ -345,48 +394,37 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose, onCandidateChanged }) =>
   const countCreate = records.filter(r => r.action_type === 'CREATE').length;
   const countRejection = records.filter(isOfferRejectionRecord).length;
 
+  const tabLabel = (label, count) => (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+      <span>{label}</span>
+      {count > 0 && (
+        <span style={{ fontSize: 12, color: token.colorTextTertiary, fontVariantNumeric: 'tabular-nums' }}>
+          {count}
+        </span>
+      )}
+    </span>
+  );
+
   const tabItems = [
-    {
-      key: 'CANDIDATES',
-      label: (
-        <span><TeamOutlined /> Кандидаты {countCandidates > 0 && <Tag color="blue" style={{ marginLeft: 4, borderRadius: 10, fontSize: 11 }}>{countCandidates}</Tag>}</span>
-      ),
-    },
-    {
-      key: 'ALL',
-      label: (
-        <span>Все {countAll > 0 && <Tag style={{ marginLeft: 4, borderRadius: 10, fontSize: 11 }}>{countAll}</Tag>}</span>
-      ),
-    },
-    {
-      key: 'UPDATE',
-      label: (
-        <span><EditOutlined /> Изменение {countUpdate > 0 && <Tag color="processing" style={{ marginLeft: 4, borderRadius: 10, fontSize: 11 }}>{countUpdate}</Tag>}</span>
-      ),
-    },
-    {
-      key: 'REPORT',
-      label: (
-        <span><FileTextOutlined /> Отчёт {countReport > 0 && <Tag color="cyan" style={{ marginLeft: 4, borderRadius: 10, fontSize: 11 }}>{countReport}</Tag>}</span>
-      ),
-    },
-    {
-      key: 'CREATE',
-      label: (
-        <span><PlusCircleOutlined /> Создание {countCreate > 0 && <Tag color="success" style={{ marginLeft: 4, borderRadius: 10, fontSize: 11 }}>{countCreate}</Tag>}</span>
-      ),
-    },
-    {
-      key: 'OFFER_REJECTION',
-      label: (
-        <span><CloseCircleOutlined /> Причина отказа от оффера {countRejection > 0 && <Tag color="volcano" style={{ marginLeft: 4, borderRadius: 10, fontSize: 11 }}>{countRejection}</Tag>}</span>
-      ),
-    },
+    { key: 'CANDIDATES', label: tabLabel('Кандидаты', countCandidates) },
+    { key: 'ALL', label: tabLabel('Все', countAll) },
+    { key: 'UPDATE', label: tabLabel('Изменения', countUpdate) },
+    { key: 'REPORT', label: tabLabel('Отчёты', countReport) },
+    { key: 'CREATE', label: tabLabel('Создание', countCreate) },
+    { key: 'OFFER_REJECTION', label: tabLabel('Отказы от оффера', countRejection) },
   ];
 
   const grouped = filteredRecords.reduce((acc, r) => {
-    const day = dayjs(r.created_at).format('D MMMM YYYY');
-    (acc[day] = acc[day] || []).push(r);
+    const d = dayjs(r.created_at);
+    const dayKey = d.format('YYYY-MM-DD');
+    if (!acc[dayKey]) {
+      acc[dayKey] = {
+        label: d.format('D MMMM YYYY'),
+        weekNum: d.isoWeek(),
+        items: [],
+      };
+    }
+    acc[dayKey].items.push(r);
     return acc;
   }, {});
 
@@ -402,8 +440,8 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose, onCandidateChanged }) =>
   return (
     <Drawer
       title={
-        <Space>
-          <ClockCircleOutlined style={{ color: token.colorPrimary }} />
+        <Space size={8}>
+          <ClockCircleOutlined style={{ color: token.colorTextSecondary }} />
           <span>История изменений</span>
           {vacancy && (
             <Text type="secondary" style={{ fontSize: 13, fontWeight: 400 }}>
@@ -432,35 +470,48 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose, onCandidateChanged }) =>
             </Button>
           )}
           <Tooltip title="Обновить">
-            <Button icon={<ReloadOutlined />} size="small" loading={loading}
-              onClick={() => fetchHistory(dateRange)} />
+            <Button
+              icon={<ReloadOutlined />}
+              size="small"
+              loading={loading}
+              onClick={() => fetchHistory(dateRange)}
+            />
           </Tooltip>
         </Space>
       }
     >
       <div style={{
-        marginBottom: 12, padding: '8px 12px',
-        background: token.colorFillAlter, borderRadius: 6, border: `1px solid ${token.colorBorderSecondary}`,
-        display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
+        marginBottom: 12,
+        padding: '8px 12px',
+        background: token.colorFillAlter,
+        borderRadius: 8,
+        border: `1px solid ${token.colorBorderSecondary}`,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        flexWrap: 'wrap',
       }}>
         <Input.Search
           size="small"
           allowClear
-          placeholder="Поиск..."
+          placeholder="Поиск"
           value={searchText}
           onChange={(e) => setSearchText(e.target.value)}
-          style={{ width: isMobile ? '100%' : 200 }}
+          style={{ width: isMobile ? '100%' : 220 }}
         />
-        <Text type="secondary" style={{ fontSize: 12 }}>Период:</Text>
         <RangePicker
-          value={dateRange} onChange={handleRange}
-          format="DD.MM.YYYY" placeholder={['Начало', 'Конец']}
-          getPopupContainer={() => document.body} allowClear size="small"
+          value={dateRange}
+          onChange={handleRange}
+          format="DD.MM.YYYY"
+          placeholder={['С даты', 'По дату']}
+          getPopupContainer={() => document.body}
+          allowClear
+          size="small"
         />
         {dateRange && <Button size="small" onClick={() => handleRange(null)}>Сбросить</Button>}
         {!loading && activeTab !== 'CANDIDATES' && filteredRecords.length > 0 && (
-          <Text type="secondary" style={{ fontSize: 12, marginLeft: 'auto' }}>
-            {filteredRecords.length} {filteredRecords.length === 1 ? 'запись' : filteredRecords.length < 5 ? 'записи' : 'записей'}
+          <Text type="secondary" style={{ fontSize: 12, marginLeft: 'auto', fontVariantNumeric: 'tabular-nums' }}>
+            {formatRecordsCount(filteredRecords.length)}
           </Text>
         )}
       </div>
@@ -470,7 +521,7 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose, onCandidateChanged }) =>
         onChange={setActiveTab}
         items={tabItems}
         size="small"
-        style={{ marginBottom: 12 }}
+        style={{ marginBottom: 8 }}
       />
 
       <Spin spinning={loading}>
@@ -494,23 +545,20 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose, onCandidateChanged }) =>
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <Text strong style={{ fontSize: 13 }}>{ev.candidate_name}</Text>
-                    <Tag color={getStageTagColor(ev.stage)} style={{ margin: 0 }}>{ev.stage}</Tag>
-                    <Tag style={{ margin: 0 }}>Нед. {ev.week_number}, {ev.year}</Tag>
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      {ev.event_date ? dayjs(ev.event_date).format('DD.MM.YYYY') : ''}
-                    </Text>
+                    <Tag color={getStageTagColor(ev.stage)} style={{ margin: 0, border: 'none' }}>{ev.stage}</Tag>
                     <div style={{ flex: 1 }} />
-                    <Space size={2}>
-                      <Button
-                        type="text"
-                        size="small"
-                        icon={<EditOutlined />}
-                        onClick={() => {
-                          setEditingCandidate(ev);
-                          setCandModalOpen(true);
-                        }}
-                      />
-                    </Space>
+                    <Text type="secondary" style={{ fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>
+                      Нед. {ev.week_number}, {ev.year} · {ev.event_date ? dayjs(ev.event_date).format('DD.MM.YYYY') : ''}
+                    </Text>
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<EditOutlined />}
+                      onClick={() => {
+                        setEditingCandidate(ev);
+                        setCandModalOpen(true);
+                      }}
+                    />
                   </div>
                   <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12 }}>
                     {ev.owner_recruiter_name && (
@@ -534,16 +582,27 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose, onCandidateChanged }) =>
           />
         ) : (
           <div>
-            {Object.entries(grouped).map(([day, items]) => (
-              <div key={day}>
+            {Object.entries(grouped).map(([dayKey, group], idx) => (
+              <div key={dayKey}>
                 <div style={{
-                  fontSize: 13, fontWeight: 600, color: token.colorTextSecondary,
-                  padding: '8px 0 4px', letterSpacing: 0.3,
-                  borderBottom: `1px solid ${token.colorBorderSecondary}`, marginBottom: 6,
+                  display: 'flex',
+                  alignItems: 'baseline',
+                  justifyContent: 'space-between',
+                  padding: idx === 0 ? '4px 8px 8px' : '20px 8px 8px',
+                  borderBottom: '1px solid var(--border-color)',
                 }}>
-                  {day}
+                  <span style={{ fontSize: 13, fontWeight: 600, color: token.colorText }}>
+                    {group.label}
+                  </span>
+                  <span style={{
+                    fontSize: 12,
+                    color: token.colorTextTertiary,
+                    fontVariantNumeric: 'tabular-nums',
+                  }}>
+                    Неделя {group.weekNum}
+                  </span>
                 </div>
-                {items.map((r) => <HistoryItem key={r.id} record={r} />)}
+                {group.items.map((r) => <HistoryItem key={r.id} record={r} />)}
               </div>
             ))}
           </div>
