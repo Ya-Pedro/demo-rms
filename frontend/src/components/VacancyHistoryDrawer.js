@@ -94,51 +94,78 @@ const HistoryItem = ({ record }) => {
 
   const header = (
     <div style={{
-      display: 'flex', alignItems: 'center', gap: 8,
-      width: '100%', minWidth: 0, lineHeight: '22px',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      flexWrap: 'wrap',
+      rowGap: 4,
+      columnGap: 8,
+      width: '100%',
+      minWidth: 0,
+      lineHeight: '22px',
     }}>
-      <Tag
-        color={cfg.tagColor}
-        style={{ margin: 0, flexShrink: 0, fontSize: 12, padding: '1px 6px', lineHeight: '20px' }}
-      >
-        {cfg.icon}&nbsp;{cfg.label}
-      </Tag>
-
-      <Text style={{ fontSize: 13, flexShrink: 0, fontWeight: 500 }}>
-        <UserOutlined style={{ marginRight: 4, color: token.colorTextSecondary }} />
-        {userName}<Text type="secondary" style={{ fontSize: 12 }}>{roleLabel}</Text>
-      </Text>
-
-      {record.candidate_name_snapshot && (
-        <Tag style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}>
-          {record.candidate_name_snapshot}
+      <div style={{
+        display: 'flex',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+        gap: 6,
+        minWidth: 0,
+        flex: '1 1 auto',
+      }}>
+        <Tag
+          color={cfg.tagColor}
+          style={{ margin: 0, flexShrink: 0, fontSize: 12, padding: '1px 6px', lineHeight: '20px' }}
+        >
+          {cfg.icon}&nbsp;{cfg.label}
         </Tag>
-      )}
 
-      {record.status_name_snapshot && (
-        <Tag color={getStageTagColor(record.status_name_snapshot)} style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}>
-          {record.status_name_snapshot}
-        </Tag>
-      )}
-
-      <div style={{ flex: 1 }} />
-
-      <Tag
-        color="default"
-        style={{ margin: 0, flexShrink: 0, fontSize: 12, padding: '1px 6px', lineHeight: '20px' }}
-      >
-        Неделя {weekNum}
-      </Tag>
-
-      <Text type="secondary" style={{ fontSize: 12, flexShrink: 0 }}>
-        <ClockCircleOutlined style={{ marginRight: 4 }} />{time}
-      </Text>
-
-      {entries.length > 0 && (
-        <Text type="secondary" style={{ fontSize: 12, flexShrink: 0 }}>
-          {entries.length} {entries.length === 1 ? 'поле' : entries.length < 5 ? 'поля' : 'полей'}
+        <Text style={{ fontSize: 13, fontWeight: 500, wordBreak: 'break-word' }}>
+          <UserOutlined style={{ marginRight: 4, color: token.colorTextSecondary }} />
+          {userName}<Text type="secondary" style={{ fontSize: 12 }}>{roleLabel}</Text>
         </Text>
-      )}
+
+        {record.candidate_name_snapshot && (
+          <Tag style={{ margin: 0, fontSize: 11, lineHeight: '18px', maxWidth: '100%', whiteSpace: 'normal' }}>
+            {record.candidate_name_snapshot}
+          </Tag>
+        )}
+
+        {record.status_name_snapshot && (
+          <Tag
+            color={getStageTagColor(record.status_name_snapshot)}
+            style={{ margin: 0, fontSize: 11, lineHeight: '18px', maxWidth: '100%', whiteSpace: 'normal' }}
+          >
+            {record.status_name_snapshot}
+          </Tag>
+        )}
+      </div>
+
+      <div style={{
+        display: 'flex',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+        gap: 8,
+        marginLeft: 'auto',
+        flexShrink: 0,
+        whiteSpace: 'nowrap',
+      }}>
+        <Tag
+          color="default"
+          style={{ margin: 0, flexShrink: 0, fontSize: 12, padding: '1px 6px', lineHeight: '20px' }}
+        >
+          Неделя {weekNum}
+        </Tag>
+
+        <Text type="secondary" style={{ fontSize: 12, flexShrink: 0 }}>
+          <ClockCircleOutlined style={{ marginRight: 4 }} />{time}
+        </Text>
+
+        {entries.length > 0 && (
+          <Text type="secondary" style={{ fontSize: 12, flexShrink: 0 }}>
+            {entries.length} {entries.length === 1 ? 'поле' : entries.length < 5 ? 'поля' : 'полей'}
+          </Text>
+        )}
+      </div>
     </div>
   );
 
@@ -150,6 +177,7 @@ const HistoryItem = ({ record }) => {
         borderRadius: 4,
         background: token.colorFillAlter,
         marginBottom: 3,
+        overflow: 'hidden',
       }}>
         {header}
       </div>
@@ -160,6 +188,10 @@ const HistoryItem = ({ record }) => {
     <Collapse
       ghost
       size="small"
+      styles={{
+        header: { alignItems: 'center', width: '100%' },
+        title: { minWidth: 0, flex: '1 1 0%', overflow: 'hidden' },
+      }}
       expandIcon={({ isActive }) => (
         <RightOutlined style={{ fontSize: 11, color: token.colorTextSecondary, transform: isActive ? 'rotate(90deg)' : 'none', transition: 'transform .2s' }} />
       )}
@@ -170,9 +202,10 @@ const HistoryItem = ({ record }) => {
         header={header}
         style={{
           borderLeft: `3px solid ${cfg.color}`,
-          borderRadius: '4px !important',
+          borderRadius: 4,
           background: token.colorFillAlter,
           padding: 0,
+          overflow: 'hidden',
         }}
       >
         <div style={{ padding: '4px 8px 6px 8px' }}>
