@@ -35,6 +35,7 @@ const API_BASE = BACKEND_URL ? `${BACKEND_URL}/api` : '/api';
 
 const STATUS_ROW_CLASS = {
   'Открыта':                  'vt-row--open',
+  'Преоффер':                 'vt-row--beige',
   'Согласование фин условий': 'vt-row--beige',
   'Проверка СБ':              'vt-row--beige',
   'Проверка сб':              'vt-row--beige',

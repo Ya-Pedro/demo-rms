@@ -165,11 +165,17 @@ async def create_report(
         ).scalars().all()
         if wk_evs:
             latest_by_c = {}
+            ever_offered = {}
             for ev in wk_evs:
                 n = normalize_candidate_name(ev.candidate_name)
-                latest_by_c[n.casefold() if n else f"__id_{ev.id}"] = ev
+                k = n.casefold() if n else f"__id_{ev.id}"
+                latest_by_c[k] = ev
+                if ev.is_offer or ev.stage in REPORT_OFFER_MADE_STAGES:
+                    ever_offered[k] = True
             report_dict['offer_made'] = sum(
-                1 for e in latest_by_c.values() if e.stage in REPORT_OFFER_MADE_STAGES
+                1
+                for k, e in latest_by_c.items()
+                if ever_offered.get(k) or e.is_offer or e.stage in REPORT_OFFER_MADE_STAGES
             )
             report_dict['offer_accepted'] = sum(
                 1 for e in latest_by_c.values() if e.stage in ACCEPTED_STAGES

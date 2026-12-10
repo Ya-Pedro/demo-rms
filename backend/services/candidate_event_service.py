@@ -54,6 +54,7 @@ HISTORY_ACTION_SORT_LABELS = {
     "UNDELEGATE": "Отзыв делегирования",
 }
 VACANCY_AUTO_SYNC_STAGES = {
+    "Преоффер",
     "Согласование фин условий",
     "Проверка СБ",
     "Оффер",
@@ -63,8 +64,9 @@ VACANCY_AUTO_SYNC_STAGES = {
 }
 ACCEPTED_STAGES = {"Оффер принят", "Подготовка документов", "Выход", "Закрыта"}
 REJECTED_STAGES = {"Отказ от оффера", "Отказ финалисту"}
-IN_PROGRESS_STAGES = {"Согласование фин условий", "Проверка СБ", "Оффер"}
+IN_PROGRESS_STAGES = {"Преоффер", "Согласование фин условий", "Проверка СБ", "Оффер"}
 ACTIVE_CANDIDATE_VACANCY_STATUSES = {
+    "Преоффер",
     "Согласование фин условий",
     "Проверка СБ",
     "Оффер",
@@ -76,7 +78,7 @@ VALID_CANDIDATE_STAGES = set(CANDIDATE_FINAL_STAGES)
 
 def normalize_candidate_stage(stage: Optional[str]) -> str:
     s = (stage or "").strip()
-    if s == "Отказ / снят":
+    if s in ("Отказ / снят", "Отказ кандидату"):
         return "Отказ финалисту"
     return s
 
@@ -86,43 +88,18 @@ def _apply_comment_to_vacancy(
     new_comment: Optional[str],
     old_comment: Optional[str] = None,
 ) -> None:
-    """Дописывает комментарий кандидата последним в поле comment вакансии и аккуратно обновляет при правке."""
+    """Перезаписывает поле comment вакансии актуальным комментарием кандидата (старая запись заменяется)."""
     new_clean = _parse_snap_str(new_comment)
     old_clean = _parse_snap_str(old_comment)
-    cur_raw = vacancy.comment or ""
+    cur_clean = _parse_snap_str(vacancy.comment)
 
     if old_clean and old_clean == new_clean:
         return
 
-    if old_clean:
-        lines = cur_raw.splitlines()
-        replaced = False
-        for idx in range(len(lines) - 1, -1, -1):
-            if lines[idx].strip() == old_clean:
-                if new_clean:
-                    lines[idx] = new_clean
-                else:
-                    lines.pop(idx)
-                replaced = True
-                break
-        if not replaced and old_clean in cur_raw:
-            pos = cur_raw.rfind(old_clean)
-            updated = cur_raw[:pos] + (new_clean or "") + cur_raw[pos + len(old_clean):]
-            lines = [ln for ln in updated.splitlines() if ln.strip()]
-            replaced = True
-        if replaced:
-            cleaned_lines = [ln for ln in lines if ln.strip()]
-            vacancy.comment = "\n".join(cleaned_lines) if cleaned_lines else None
-            return
-
     if new_clean:
-        cur_stripped = cur_raw.rstrip()
-        if not cur_stripped:
-            vacancy.comment = new_clean
-        else:
-            existing_lines = [ln.strip() for ln in cur_stripped.splitlines() if ln.strip()]
-            if not existing_lines or existing_lines[-1] != new_clean:
-                vacancy.comment = f"{cur_stripped}\n{new_clean}"
+        vacancy.comment = new_clean
+    elif old_clean and cur_clean == old_clean:
+        vacancy.comment = None
 
 _WEEK_LABEL_RE = re.compile(r"Неделя\s+(\d+)\s*,\s*(\d{4})")
 
@@ -847,8 +824,10 @@ class CandidateEventService:
             vacancy.source_id = None
             vacancy.salary_gross = None
             vacancy.close_date = None
-            if offer_rejection_reason:
+            if stage == "Отказ от оффера" and offer_rejection_reason:
                 vacancy.offer_rejection_reason = offer_rejection_reason
+            else:
+                vacancy.offer_rejection_reason = None
             return
 
         vacancy.candidate_name = candidate_name
@@ -921,7 +900,7 @@ class CandidateEventService:
         vacancy.close_date = None
         vacancy.offer_rejection_reason = (
             latest_remaining.offer_rejection_reason
-            if latest_remaining is not None and latest_remaining.stage in REJECTED_STAGES
+            if latest_remaining is not None and latest_remaining.stage == "Отказ от оффера"
             else None
         )
         cur_status_val = vacancy.status.value if vacancy.status else None
@@ -964,14 +943,20 @@ class CandidateEventService:
         )
 
         # Последнее состояние по каждому уникальному кандидату в этой неделе
+        # + признак, что кандидату на этой неделе уже делался (пре)оффер — при отказе финалисту 1 в offer_made сохраняется.
         latest_by_cand: dict[str, VacancyCandidateEvent] = {}
+        cand_ever_offered: dict[str, bool] = {}
         for ev in week_events:
             norm_name = normalize_candidate_name(ev.candidate_name)
             key = norm_name.casefold() if norm_name else f"__id_{ev.id}"
             latest_by_cand[key] = ev
+            if ev.is_offer or ev.stage in REPORT_OFFER_MADE_STAGES:
+                cand_ever_offered[key] = True
 
         week_offers = sum(
-            1 for e in latest_by_cand.values() if e.stage in REPORT_OFFER_MADE_STAGES
+            1
+            for key, e in latest_by_cand.items()
+            if cand_ever_offered.get(key) or e.is_offer or e.stage in REPORT_OFFER_MADE_STAGES
         )
         week_accepted = sum(
             1 for e in latest_by_cand.values() if e.stage in ACCEPTED_STAGES
@@ -980,7 +965,7 @@ class CandidateEventService:
             dict.fromkeys(
                 e.offer_rejection_reason.strip()
                 for e in latest_by_cand.values()
-                if e.stage in REJECTED_STAGES
+                if e.stage == "Отказ от оффера"
                 and e.offer_rejection_reason
                 and e.offer_rejection_reason.strip()
             )
@@ -1403,7 +1388,7 @@ class CandidateEventService:
                 )
             event.stage = new_stage
             if "is_offer" not in update_data:
-                event.is_offer = new_stage in OFFER_STAGES
+                event.is_offer = bool(event.is_offer) or (new_stage in REPORT_OFFER_MADE_STAGES)
 
         if "is_offer" in update_data and update_data["is_offer"] is not None:
             event.is_offer = bool(update_data["is_offer"])

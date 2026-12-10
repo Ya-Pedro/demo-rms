@@ -19,8 +19,9 @@ import { api } from '../App';
 const { Text } = Typography;
 
 export const CANDIDATE_STAGE_OPTIONS = [
-  { value: 'Согласование фин условий', label: 'Согласование фин условий' },
+  { value: 'Преоффер', label: 'Преоффер' },
   { value: 'Проверка СБ', label: 'Проверка СБ' },
+  { value: 'Согласование фин условий', label: 'Согласование фин условий' },
   { value: 'Оффер', label: 'Оффер' },
   { value: 'Оффер принят', label: 'Оффер принят' },
   { value: 'Отказ от оффера', label: 'Отказ от оффера' },
@@ -39,6 +40,8 @@ export const getStageTagColor = (stage) => {
       return 'green';
     case 'Оффер':
       return 'blue';
+    case 'Преоффер':
+      return 'cyan';
     case 'Согласование фин условий':
     case 'Проверка СБ':
       return 'gold';
@@ -51,13 +54,14 @@ export const getStageTagColor = (stage) => {
   }
 };
 
-const parseReasonArray = (val) => {
-  if (!val) return [];
-  if (Array.isArray(val)) return val.filter(Boolean);
-  return String(val)
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+const parseSingleReason = (val) => {
+  if (!val) return undefined;
+  if (Array.isArray(val)) {
+    const first = val.find((item) => item && String(item).trim());
+    return first ? String(first).trim() : undefined;
+  }
+  const s = String(val).trim();
+  return s || undefined;
 };
 
 const CandidateEventModal = ({
@@ -70,6 +74,7 @@ const CandidateEventModal = ({
   recruitersOptions = [],
   sourcesOptions = [],
   rejectionReasonsOptions = [],
+  finalistRejectionReasonsOptions = [],
   stagesOptions = CANDIDATE_STAGE_OPTIONS,
   currentUser = null,
   defaultEventDate = null,
@@ -86,17 +91,24 @@ const CandidateEventModal = ({
 
   const isEdit = Boolean(initialEvent?.id);
   const isRecruiter = currentUser?.role === 'recruiter';
-  const isRejectionStage = (st) =>
-    st === 'Отказ от оффера' || st === 'Отказ финалисту' || st === 'Отказ / снят';
+  const isOfferRejectionStage = (st) => st === 'Отказ от оффера';
+  const isFinalistRejectionStage = (st) =>
+    st === 'Отказ финалисту' || st === 'Отказ / снят' || st === 'Отказ кандидату';
+  const isRejectionStage = (st) => isOfferRejectionStage(st) || isFinalistRejectionStage(st);
   const showRejectionReason = isRejectionStage(selectedStage);
+  const isFinalistRejection = isFinalistRejectionStage(selectedStage);
 
   const stageItems = (stagesOptions || CANDIDATE_STAGE_OPTIONS).map((s) =>
     typeof s === 'string' ? { value: s, label: s } : s
   );
 
-  const reasonItems = (rejectionReasonsOptions || []).map((r) =>
+  const offerReasonItems = (rejectionReasonsOptions || []).map((r) =>
     typeof r === 'string' ? { value: r, label: r } : r
   );
+  const finalistReasonItems = (finalistRejectionReasonsOptions || []).map((r) =>
+    typeof r === 'string' ? { value: r, label: r } : r
+  );
+  const activeReasonItems = isFinalistRejection ? finalistReasonItems : offerReasonItems;
 
   const editableVacancySelectOptions = (vacanciesOptions || [])
     .filter((v) => {
@@ -125,8 +137,11 @@ const CandidateEventModal = ({
         source_id: initialEvent.source_id,
         salary_gross: initialEvent.salary_gross,
         owner_recruiter_id: initialEvent.owner_recruiter_id,
-        stage: initialEvent.stage === 'Отказ / снят' ? 'Отказ финалисту' : initialEvent.stage,
-        offer_rejection_reason: parseReasonArray(initialEvent.offer_rejection_reason),
+        stage:
+          initialEvent.stage === 'Отказ / снят' || initialEvent.stage === 'Отказ кандидату'
+            ? 'Отказ финалисту'
+            : initialEvent.stage,
+        offer_rejection_reason: parseSingleReason(initialEvent.offer_rejection_reason),
         exit_date: initialEvent.exit_date ? dayjs(initialEvent.exit_date) : null,
         comment: initialEvent.comment,
       });
@@ -138,7 +153,7 @@ const CandidateEventModal = ({
       currentUser?.role === 'recruiter'
         ? currentUser.id
         : v?.recruiter_id || currentUser?.id || undefined;
-    const presetReasons = parseReasonArray(defaultRejectionReasons);
+    const presetReason = parseSingleReason(defaultRejectionReasons);
 
     form.setFieldsValue({
       vacancy_id: v?.id,
@@ -149,8 +164,8 @@ const CandidateEventModal = ({
       source_id: fromReport ? undefined : (v?.source_id || undefined),
       salary_gross: fromReport ? undefined : (v?.salary_gross || undefined),
       owner_recruiter_id: defaultOwner,
-      stage: presetReasons.length > 0 ? 'Отказ от оффера' : 'Оффер',
-      offer_rejection_reason: presetReasons,
+      stage: presetReason ? 'Отказ от оффера' : 'Оффер',
+      offer_rejection_reason: presetReason,
       exit_date: null,
       comment: '',
     });
@@ -193,7 +208,7 @@ const CandidateEventModal = ({
       setSaving(true);
 
       const isRejection = isRejectionStage(values.stage);
-      const reasons = isRejection ? parseReasonArray(values.offer_rejection_reason) : [];
+      const singleReason = isRejection ? parseSingleReason(values.offer_rejection_reason) : undefined;
       const payload = {
         candidate_name: values.candidate_name?.trim(),
         candidate_company: values.candidate_company?.trim() || null,
@@ -203,7 +218,7 @@ const CandidateEventModal = ({
         salary_gross: values.salary_gross ?? null,
         ...(isRecruiter ? {} : { owner_recruiter_id: values.owner_recruiter_id ?? null }),
         stage: values.stage,
-        offer_rejection_reason: reasons.length > 0 ? reasons.join(', ') : null,
+        offer_rejection_reason: singleReason || null,
         exit_date: values.exit_date ? values.exit_date.format('YYYY-MM-DD') : null,
         comment: values.comment?.trim() || null,
         sync_vacancy_card: true,
@@ -294,8 +309,8 @@ const CandidateEventModal = ({
         layout="vertical"
         size="middle"
         onValuesChange={(changed) => {
-          if ('stage' in changed && !isRejectionStage(changed.stage)) {
-            form.setFieldValue('offer_rejection_reason', []);
+          if ('stage' in changed) {
+            form.setFieldValue('offer_rejection_reason', undefined);
           }
         }}
       >
@@ -360,14 +375,16 @@ const CandidateEventModal = ({
         </Row>
 
         {showRejectionReason && (
-          <Form.Item name="offer_rejection_reason" label="Причина отказа">
+          <Form.Item
+            name="offer_rejection_reason"
+            label={isFinalistRejection ? 'Причина отказа финалисту' : 'Причина отказа от оффера'}
+          >
             <Select
-              mode="tags"
               allowClear
               showSearch
               optionFilterProp="label"
-              placeholder="Выберите или введите причину"
-              options={reasonItems}
+              placeholder="Выберите причину"
+              options={activeReasonItems}
             />
           </Form.Item>
         )}

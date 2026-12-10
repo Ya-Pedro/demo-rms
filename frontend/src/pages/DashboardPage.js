@@ -36,6 +36,12 @@ export const OFFER_REJECTION_REASONS = [
   { value: 'Отказ без объяснения причин', label: 'Отказ без объяснения причин' },
 ];
 
+export const FINALIST_REJECTION_REASONS = [
+  { value: 'Не прошел проверку СБ', label: 'Не прошел проверку СБ' },
+  { value: 'Выбрали другого кандидата', label: 'Выбрали другого кандидата' },
+  { value: 'Отмена потребности', label: 'Отмена потребности' },
+];
+
 const generateWeekOptions = () => {
   const options = [];
   const currentWeek = dayjs().isoWeek();
@@ -284,7 +290,8 @@ const DashboardPage = () => {
       const types = [
         'specialist_level', 'vacancy_status', 'it_role', 'project',
         'source', 'employment_type', 'replacement_type', 'feasibility',
-        'block', 'admin_manager', 'internal_transfer', 'offer_rejection_reason'
+        'block', 'admin_manager', 'internal_transfer',
+        'offer_rejection_reason', 'finalist_rejection_reason'
       ];
       const responses = await Promise.all(
         types.map(t => api.get(`/dictionaries/by-type/${t}`).catch(() => ({ data: [] })))
@@ -316,6 +323,15 @@ const DashboardPage = () => {
     if (fromDict.length > 0) return fromDict;
     return OFFER_REJECTION_REASONS;
   }, [dictionaries.offer_rejection_reason]);
+
+  const finalistRejectionReasonOptions = useMemo(() => {
+    const fromDict = (dictionaries.finalist_rejection_reason || []).map((d) => ({
+      value: d.value,
+      label: d.value,
+    }));
+    if (fromDict.length > 0) return fromDict;
+    return FINALIST_REJECTION_REASONS;
+  }, [dictionaries.finalist_rejection_reason]);
 
   const handleCreate = () => {
     setEditingVacancy(null);
@@ -353,15 +369,13 @@ const DashboardPage = () => {
     statusChangedManualRef.current = false;
     form.resetFields();
 
-    let rejectionReasons = [];
+    let rejectionReason = undefined;
     if (record.offer_rejection_reason) {
       if (Array.isArray(record.offer_rejection_reason)) {
-        rejectionReasons = record.offer_rejection_reason;
+        rejectionReason = record.offer_rejection_reason.find(Boolean) || undefined;
       } else {
-        rejectionReasons = String(record.offer_rejection_reason)
-          .split(',')
-          .map(s => s.trim())
-          .filter(Boolean);
+        const cleaned = String(record.offer_rejection_reason).trim();
+        rejectionReason = cleaned || undefined;
       }
     }
 
@@ -382,7 +396,7 @@ const DashboardPage = () => {
       interviews_plan:    record.interviews_plan    || 0,
       offer_made:         record.offer_made         || 0,
       offer_accepted:     record.offer_accepted     || record.offer_accepted_cnt || 0,
-      offer_rejection_reason: rejectionReasons,
+      offer_rejection_reason: rejectionReason,
       comment:            record.comment || '',
       feasibility_id:     record.feasibility_id || record.feasibility?.id || (
         (dictionaries.feasibility || []).find(d => 
@@ -435,9 +449,7 @@ const DashboardPage = () => {
       }
 
       if (Array.isArray(payload.offer_rejection_reason)) {
-        payload.offer_rejection_reason = payload.offer_rejection_reason.length > 0
-          ? payload.offer_rejection_reason.join(', ')
-          : null;
+        payload.offer_rejection_reason = payload.offer_rejection_reason.find(Boolean) || null;
       } else if (payload.offer_rejection_reason === undefined || payload.offer_rejection_reason === '') {
         payload.offer_rejection_reason = null;
       }
@@ -1160,10 +1172,9 @@ const DashboardPage = () => {
               <Col span={24}>
                 <HighlightFormItem editing={!!editingVacancy} name="offer_rejection_reason" label="Причина отказа от Оффера">
                   <Select
-                    mode="multiple"
                     allowClear
                     showSearch
-                    placeholder="Выберите причину(ы) отказа от оффера"
+                    placeholder="Выберите причину отказа от оффера"
                     options={rejectionReasonOptions}
                     filterOption={(input, option) =>
                       (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
@@ -1364,6 +1375,7 @@ const DashboardPage = () => {
         recruitersOptions={users}
         sourcesOptions={(dictionaries.source || []).map((d) => ({ id: d.id, value: d.value }))}
         rejectionReasonsOptions={rejectionReasonOptions}
+        finalistRejectionReasonsOptions={finalistRejectionReasonOptions}
         currentUser={user}
         defaultEventDate={candModalState.defaultEventDate}
         defaultRejectionReasons={candModalState.defaultRejectionReasons}

@@ -165,6 +165,7 @@ const EventsPage = () => {
     sources: [],
     statuses: [],
     rejection_reasons: [],
+    finalist_rejection_reasons: [],
   });
 
   // Candidates state
@@ -1382,7 +1383,12 @@ const EventsPage = () => {
                   setCandPage(1);
                   setCandFilters((prev) => ({ ...prev, rejection_reason: val }));
                 }}
-                options={(options.rejection_reasons || []).map((r) => ({ value: r, label: r }))}
+                options={Array.from(
+                  new Set([
+                    ...(options.rejection_reasons || []),
+                    ...(options.finalist_rejection_reasons || []),
+                  ])
+                ).map((r) => ({ value: r, label: r }))}
               />
               <RangePicker
                 format="DD.MM.YYYY"
@@ -1601,6 +1607,7 @@ const EventsPage = () => {
         recruitersOptions={options.recruiters || []}
         sourcesOptions={options.sources || []}
         rejectionReasonsOptions={options.rejection_reasons || []}
+        finalistRejectionReasonsOptions={options.finalist_rejection_reasons || []}
         stagesOptions={options.stages || []}
         currentUser={user}
       />

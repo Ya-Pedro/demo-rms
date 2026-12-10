@@ -76,6 +76,7 @@ const getPopupContainer = () => document.body;
 // Цвета применяются ко всей строке <tr> через rowClassName.
 const STATUS_ROW_CLASS = {
   'Открыта':                  'vt-row--open',
+  'Преоффер':                 'vt-row--beige',
   'Согласование фин условий': 'vt-row--beige',
   'Проверка СБ':              'vt-row--beige',
   'Проверка сб':              'vt-row--beige', // fallback на случай разного регистра

@@ -14,7 +14,7 @@ import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 
 from database import get_db
-from models import Vacancy, WeeklyReport, Dictionary, DictionaryType, User, UserRole, VacancyHistory, VacancyDelegation
+from models import Vacancy, WeeklyReport, Dictionary, DictionaryType, User, UserRole, VacancyHistory, VacancyDelegation, VacancyCandidateEvent
 from auth import get_current_user
 from services.working_days_service import calculate_net_working_days
 from fastapi_cache.decorator import cache
@@ -341,6 +341,7 @@ def _calculate_recruiter_load(
         "Открыта",
         "Оффер",
         "Подготовка документов",
+        "Преоффер",
         "Проверка СБ",
         "Согласование фин условий",
     ]
@@ -377,6 +378,7 @@ def _calculate_recruiter_load(
                     "open": 0,
                     "offer": 0,
                     "docs_prep": 0,
+                    "preoffer": 0,
                     "security_check": 0,
                     "fin_approval": 0,
                     "new_this_week": 0,
@@ -395,6 +397,8 @@ def _calculate_recruiter_load(
                 entry["offer"] += 1
             elif s_name == "Подготовка документов":
                 entry["docs_prep"] += 1
+            elif s_name == "Преоффер":
+                entry["preoffer"] += 1
             elif s_name == "Проверка СБ":
                 entry["security_check"] += 1
             elif s_name == "Согласование фин условий":
@@ -411,6 +415,7 @@ def _calculate_recruiter_load(
         "open": sum(r["open"] for r in recruiter_load_matrix),
         "offer": sum(r["offer"] for r in recruiter_load_matrix),
         "docs_prep": sum(r["docs_prep"] for r in recruiter_load_matrix),
+        "preoffer": sum(r["preoffer"] for r in recruiter_load_matrix),
         "security_check": sum(r["security_check"] for r in recruiter_load_matrix),
         "fin_approval": sum(r["fin_approval"] for r in recruiter_load_matrix),
         "new_this_week": sum(r["new_this_week"] for r in recruiter_load_matrix),
@@ -439,8 +444,8 @@ def generate_recruiter_load_excel(matrix: list[dict], totals: dict) -> BytesIO:
     ws.title = "Загрузка рекрутеров"
     ws.views.sheetView[0].showGridLines = True
 
-    # 1. Заголовок таблицы (A1:I1)
-    ws.merge_cells("A1:I1")
+    # 1. Заголовок таблицы (A1:J1)
+    ws.merge_cells("A1:J1")
     t_cell = ws["A1"]
     t_cell.value = "Всего активных вакансий в работе у рекрутера"
     t_cell.font = Font(name="Calibri", size=13, bold=True, color="FFFFFF")
@@ -455,6 +460,7 @@ def generate_recruiter_load_excel(matrix: list[dict], totals: dict) -> BytesIO:
         "Открыта",
         "Оффер",
         "Подготовка документов",
+        "Преоффер",
         "Проверка СБ",
         "Согласование фин условий",
         "Новые вакансии за текущую отчетную неделю",
@@ -471,7 +477,7 @@ def generate_recruiter_load_excel(matrix: list[dict], totals: dict) -> BytesIO:
     ws.row_dimensions[2].height = 36
 
     max_total_open = totals.get("total_open", 100)
-    fields = ["exit", "open", "offer", "docs_prep", "security_check", "fin_approval", "new_this_week", "total_open"]
+    fields = ["exit", "open", "offer", "docs_prep", "preoffer", "security_check", "fin_approval", "new_this_week", "total_open"]
 
     for row_idx, r in enumerate(matrix, 3):
         ws.row_dimensions[row_idx].height = 20
@@ -515,7 +521,7 @@ def generate_recruiter_load_excel(matrix: list[dict], totals: dict) -> BytesIO:
             hex_tot = _get_recruiter_heatmap_hex(val, max_total_open)
             cell.fill = PatternFill(start_color=hex_tot, end_color=hex_tot, fill_type="solid")
 
-    col_widths = {1: 24, 2: 12, 3: 12, 4: 12, 5: 16, 6: 14, 7: 18, 8: 20, 9: 16}
+    col_widths = {1: 24, 2: 12, 3: 12, 4: 12, 5: 16, 6: 13, 7: 14, 8: 18, 9: 20, 10: 16}
     for col_idx, width in col_widths.items():
         ws.column_dimensions[openpyxl.utils.get_column_letter(col_idx)].width = width
 
@@ -1233,6 +1239,41 @@ async def get_dashboard_metrics(
         key=lambda x: -x["value"],
     )
 
+    # Причины отказа финалисту (отдельный справочник + события «Отказ финалисту» с учётом фильтров и периода)
+    finalist_rejection_map = await _dict_map(db, DictionaryType.FINALIST_REJECTION_REASON)
+    finalist_rej_cnt: dict[str, int] = {name: 0 for name in finalist_rejection_map.values()}
+    filtered_vac_ids = [v.id for v in vacs]
+    if filtered_vac_ids:
+        fin_ev_stmt = select(
+            VacancyCandidateEvent.offer_rejection_reason,
+            VacancyCandidateEvent.event_date,
+        ).where(
+            VacancyCandidateEvent.stage == "Отказ финалисту",
+            VacancyCandidateEvent.vacancy_id.in_(filtered_vac_ids),
+            VacancyCandidateEvent.offer_rejection_reason.isnot(None),
+        )
+        if dt_start:
+            fin_ev_stmt = fin_ev_stmt.where(VacancyCandidateEvent.event_date >= dt_start)
+        if dt_end:
+            fin_ev_stmt = fin_ev_stmt.where(VacancyCandidateEvent.event_date <= dt_end)
+        fin_ev_rows = (await db.execute(fin_ev_stmt)).all()
+        for raw_reason, _ in fin_ev_rows:
+            if not raw_reason or not raw_reason.strip():
+                continue
+            for item in raw_reason.split(','):
+                rsn = item.strip()
+                if rsn:
+                    finalist_rej_cnt[rsn] = finalist_rej_cnt.get(rsn, 0) + 1
+
+    total_finalist_rejections = sum(finalist_rej_cnt.values()) or 1
+    chart_finalist_rejections = sorted(
+        [
+            {"reason": k, "value": cnt, "pct": round(cnt / total_finalist_rejections * 100, 1)}
+            for k, cnt in finalist_rej_cnt.items()
+        ],
+        key=lambda x: -x["value"],
+    )
+
     # Конверсия принятия JO (кумулятивная по месяцам, кварталам, году)
     today_local = _local_today()
     target_year = (dt_end or dt_start).year if (dt_end or dt_start) else today_local.year
@@ -1453,7 +1494,8 @@ async def get_dashboard_metrics(
         "chart_replacement":       chart_replacement,
         "chart_employment":        chart_employment,
         "chart_salaries":          chart_salaries,
-        "chart_rejections":        chart_rejections,
+        "chart_rejections":          chart_rejections,
+        "chart_finalist_rejections": chart_finalist_rejections,
         "chart_jo_conversion":     chart_jo_conversion,
         "chart_avg_days_timeline": chart_avg_days_timeline,
         "chart_ivakhin_statuses":  chart_ivakhin_statuses,

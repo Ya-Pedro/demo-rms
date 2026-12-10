@@ -38,6 +38,7 @@ class DictionaryType(str, enum.Enum):
     INTERNAL_TRANSFER = "internal_transfer"                        
     CITY = "city"                                            
     OFFER_REJECTION_REASON = "offer_rejection_reason"                                            
+    FINALIST_REJECTION_REASON = "finalist_rejection_reason"
 
 class User(Base):
                                                          

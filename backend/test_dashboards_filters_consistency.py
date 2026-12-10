@@ -320,8 +320,9 @@ async def test_dashboards_consistency_and_all_filters():
             assert r_exp_rec.status_code == 200
             wb = openpyxl.load_workbook(BytesIO(r_exp_rec.content))
             ws = wb.active
-            # Last row total_open cell (col 9) must be 5 (4 unique + 1 co_recruiter, including pre-Nov vacancies!)
-            assert ws.cell(row=ws.max_row, column=9).value == 5
+            # Last row total_open cell (col 10, after adding Преоффер col 6) must be 5
+            assert ws.cell(row=2, column=6).value == "Преоффер"
+            assert ws.cell(row=ws.max_row, column=10).value == 5
 
             r_exp_ivk = await client.get("/api/dashboards/export/ivakhin-statuses", params=params_nov_dig, headers=headers)
             assert r_exp_ivk.status_code == 200

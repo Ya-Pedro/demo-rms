@@ -109,6 +109,7 @@ async def cross_ctx():
             Dictionary(id=7, type=DictionaryType.VACANCY_STATUS, value="Закрыта", sort_order=7),
             Dictionary(id=8, type=DictionaryType.VACANCY_STATUS, value="Hold", sort_order=8),
             Dictionary(id=9, type=DictionaryType.VACANCY_STATUS, value="Отмена", sort_order=9),
+            Dictionary(id=15, type=DictionaryType.VACANCY_STATUS, value="Преоффер", sort_order=2),
             Dictionary(id=10, type=DictionaryType.PROJECT, value="Альфа Система", sort_order=1),
             Dictionary(id=11, type=DictionaryType.PROJECT, value="Бета Платформа", sort_order=2),
             Dictionary(id=20, type=DictionaryType.BLOCK, value="ИТ Блок", sort_order=1),
@@ -118,6 +119,11 @@ async def cross_ctx():
             Dictionary(id=50, type=DictionaryType.SPECIALIST_LEVEL, value="Senior", sort_order=1),
             Dictionary(id=60, type=DictionaryType.IT_ROLE, value="Backend разработчик", sort_order=1),
             Dictionary(id=61, type=DictionaryType.IT_ROLE, value="QA инженер", sort_order=2),
+            Dictionary(id=70, type=DictionaryType.OFFER_REJECTION_REASON, value="Контроффер от текущего работодателя", sort_order=1),
+            Dictionary(id=71, type=DictionaryType.OFFER_REJECTION_REASON, value="Не устроила заработная плата / условия", sort_order=2),
+            Dictionary(id=80, type=DictionaryType.FINALIST_REJECTION_REASON, value="Не прошел проверку СБ", sort_order=1),
+            Dictionary(id=81, type=DictionaryType.FINALIST_REJECTION_REASON, value="Выбрали другого кандидата", sort_order=2),
+            Dictionary(id=82, type=DictionaryType.FINALIST_REJECTION_REASON, value="Отмена потребности", sort_order=3),
         ]
         seed_db.add_all(dicts)
         await seed_db.commit()
@@ -558,10 +564,10 @@ async def test_all_filters_search_timezone_and_exports_every_role(cross_ctx):
 
     # 1. Verify stat-tile parity: summary counters MUST equal matching table filters!
     all_cands = (await client.get("/api/events/candidates", headers=_hdr(1))).json()
-    assert all_cands["summary"] == {"total": 7, "offers": 4, "accepted": 2, "rejected": 2, "in_progress": 3}
+    assert all_cands["summary"] == {"total": 7, "offers": 5, "accepted": 2, "rejected": 2, "in_progress": 3}
 
     offers_only = (await client.get("/api/events/candidates?is_offer=true", headers=_hdr(1))).json()
-    assert offers_only["total"] == all_cands["summary"]["offers"] == 4
+    assert offers_only["total"] == all_cands["summary"]["offers"] == 5
 
     accepted_tile = (await client.get("/api/events/candidates?stage=Оффер принят&stage=Подготовка документов&stage=Выход", headers=_hdr(1))).json()
     assert accepted_tile["total"] == all_cands["summary"]["accepted"] == 2
@@ -647,7 +653,7 @@ async def test_all_filters_search_timezone_and_exports_every_role(cross_ctx):
     assert xlsx_c.status_code == 200
     wb_c = openpyxl.load_workbook(io.BytesIO(xlsx_c.content))
     ws_c = wb_c.active
-    assert ws_c.max_row == 5  # 1 header + 4 offers
+    assert ws_c.max_row == 6  # 1 header + 5 offers (incl. Согласование фин условий)
 
 
 @pytest.mark.asyncio
@@ -2016,7 +2022,8 @@ async def test_section3_report_automation_rejection_reset_comments_exit_date_and
     v_now = await _get_vac_row(v_main["id"])
     assert v_now["status"]["value"] == "Проверка СБ"
     assert v_now["close_date"] is None
-    assert v_now["comment"] == "Исходная заметка рекрутера\nПроходит СБ"
+    # Updated 3.5: candidate comment overwrites vacancy.comment (replaces previous text)
+    assert v_now["comment"] == "Проходит СБ"
     assert v_now["offer_made"] == 0 and v_now["offer_accepted"] == 0 and v_now["offer_accepted_cnt"] == 0
 
     # latest-candidate must be active for prefilling
@@ -2037,8 +2044,8 @@ async def test_section3_report_automation_rejection_reset_comments_exit_date_and
     v_now = await _get_vac_row(v_main["id"])
     assert v_now["status"]["value"] == "Согласование фин условий"
     assert v_now["offer_made"] == 1 and v_now["offer_accepted"] == 0 and v_now["offer_accepted_cnt"] == 0
-    # 3.5: Old candidate comment replaced in-place (not duplicated), recruiter note preserved!
-    assert v_now["comment"] == "Исходная заметка рекрутера\nСогласуем 300к"
+    # Updated 3.5: Old candidate comment overwritten by latest comment
+    assert v_now["comment"] == "Согласуем 300к"
 
     # Step C: Advance to 'Оффер' -> STILL offer_made=1, offer_accepted=0 (no duplication!)
     assert (await client.patch(f"/api/events/candidates/{c1['id']}", headers=_hdr(3), json={"stage": "Оффер"})).status_code == 200
@@ -2170,20 +2177,25 @@ async def test_section3_report_automation_rejection_reset_comments_exit_date_and
     assert wr_d["offer_made"] == 1 and wr_d["offer_accepted"] == 1
     assert (await client.get(f"/api/vacancies/{v_direct['id']}", headers=_hdr(3))).json()["close_date"] == "2027-02-01"
 
-    # Switch to legacy 'Отказ / снят' -> normalized to 'Отказ финалисту', BOTH offer_made & offer_accepted drop to 0, vacancy -> 'Открыта'!
+    # Switch to legacy 'Отказ / снят' -> normalized to 'Отказ финалисту':
+    # sticky offer_made STAYS 1 (offer was already made!), offer_accepted drops 1 -> 0, vacancy -> 'Открыта'!
     upd_rej_fin = await client.patch(
         f"/api/events/candidates/{c_dir['id']}",
         headers=_hdr(3),
-        json={"stage": "Отказ / снят", "offer_rejection_reason": "Не прошёл финал"},
+        json={"stage": "Отказ / снят", "offer_rejection_reason": "Отмена потребности"},
     )
     assert upd_rej_fin.status_code == 200
     assert upd_rej_fin.json()["stage"] == "Отказ финалисту"
+    assert upd_rej_fin.json()["is_offer"] is True
     wr_d = await _get_week_report(v_direct["id"])
-    assert wr_d["offer_made"] == 0 and wr_d["offer_accepted"] == 0
+    assert wr_d["offer_made"] == 1 and wr_d["offer_accepted"] == 0
+    # Finalist rejection reason must NOT pollute offer_rejection_reason on report or vacancy!
+    assert wr_d["offer_rejection_reason"] is None
     v_d_now = await _get_vac_row(v_direct["id"])
     assert v_d_now["status"]["value"] == "Открыта"
     assert v_d_now["candidate_name"] is None and v_d_now["close_date"] is None
-    assert v_d_now["offer_made"] == 0 and v_d_now["offer_accepted"] == 0 and v_d_now["offer_accepted_cnt"] == 0
+    assert v_d_now["offer_rejection_reason"] is None
+    assert v_d_now["offer_made"] == 1 and v_d_now["offer_accepted"] == 0 and v_d_now["offer_accepted_cnt"] == 0
     assert (await client.get(f"/api/events/vacancies/{v_direct['id']}/latest-candidate", headers=_hdr(3))).json()["is_active"] is False
 
     # --- 3.6 Transfer candidate (c_tr) from v_direct to v_target ---
@@ -2204,7 +2216,7 @@ async def test_section3_report_automation_rejection_reset_comments_exit_date_and
             },
         )
     ).json()
-    assert (await _get_week_report(v_direct["id"]))["offer_made"] == 1
+    assert (await _get_week_report(v_direct["id"]))["offer_made"] == 2
     assert (await _get_week_report(v_direct["id"]))["offer_accepted"] == 1
 
     # Transfer to Hold vacancy -> 403
@@ -2226,16 +2238,16 @@ async def test_section3_report_automation_rejection_reset_comments_exit_date_and
     assert tr_res.json()["vacancy_id"] == v_target["id"]
     assert tr_res.json()["vacancy_code"] == v_target["vacancy_id"]
 
-    # Old vacancy v_direct must be rolled back completely!
+    # Old vacancy v_direct rolls back c_tr (c_dir's sticky offer_made=1 remains!)
     wr_old = await _get_week_report(v_direct["id"])
-    assert wr_old["offer_made"] == 0 and wr_old["offer_accepted"] == 0
+    assert wr_old["offer_made"] == 1 and wr_old["offer_accepted"] == 0
     v_old_now = await _get_vac_row(v_direct["id"])
     assert v_old_now["status"]["value"] == "Открыта"
     assert v_old_now["candidate_name"] is None and v_old_now["close_date"] is None
-    assert v_old_now["offer_made"] == 0 and v_old_now["offer_accepted"] == 0 and v_old_now["offer_accepted_cnt"] == 0
+    assert v_old_now["offer_made"] == 1 and v_old_now["offer_accepted"] == 0 and v_old_now["offer_accepted_cnt"] == 0
     assert "Ошибочно добавлен не туда" not in (v_old_now["comment"] or "")
 
-    # New vacancy v_target must receive candidate, status, close_date, comment, and offer counters!
+    # New vacancy v_target must receive candidate, status, close_date, overwritten comment, and offer counters!
     wr_new = await _get_week_report(v_target["id"])
     assert wr_new["offer_made"] == 1 and wr_new["offer_accepted"] == 1
     v_tgt_now = await _get_vac_row(v_target["id"])
@@ -2244,7 +2256,7 @@ async def test_section3_report_automation_rejection_reset_comments_exit_date_and
     assert v_tgt_now["salary_gross"] == 350000
     assert v_tgt_now["city_text"] == "Москва"
     assert v_tgt_now["close_date"] == "2027-03-01"
-    assert v_tgt_now["comment"] == "Заметка целевой\nОшибочно добавлен не туда"
+    assert v_tgt_now["comment"] == "Ошибочно добавлен не туда"
     assert v_tgt_now["offer_made"] == 1 and v_tgt_now["offer_accepted"] == 1 and v_tgt_now["offer_accepted_cnt"] == 1
 
     # 3.5 Recruiter can freely edit/delete parts of vacancy.comment
@@ -2256,7 +2268,7 @@ async def test_section3_report_automation_rejection_reset_comments_exit_date_and
     # Dashboards funnel & status counts remain 100% consistent!
     dash = (await client.get("/api/dashboards/metrics", headers=_hdr(1))).json()
     fmap = _extract_funnel_map(dash)
-    assert fmap["Оффер сделан"] == 3  # v_main (2) + v_target (1) + v_direct (0)
+    assert fmap["Оффер сделан"] == 4  # v_main (2) + v_target (1) + v_direct (1 sticky)
     assert fmap["Оффер принят"] == 2  # v_main (1) + v_target (1) + v_direct (0)
     c6 = {x["status"]: x["value"] for x in dash["chart6_statuses"]}
     assert c6["Подготовка документов"] == 1
@@ -2350,3 +2362,223 @@ async def test_recruiter_rbac_owner_recruiter_hold_and_reassigned_vacancy(cross_
     assert (
         await client.patch(f"/api/events/candidates/{ev['id']}", headers=_hdr(4), json={"stage": "Выход"})
     ).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_preoffer_stage_order_sticky_offers_single_reason_and_finalist_rejection_chart(cross_ctx):
+    """Comprehensive verification of the new confirmed product rules:
+    1. Exact 10-stage order starting with 'Преоффер' + separate 'finalist_rejection_reasons' in /api/events/options.
+    2. 'Преоффер' syncs vacancy.status='Преоффер', sets offer_made=1, shows in Dashboards
+       (chart2_open_closed.open, chart6_statuses, recruiter_load_totals.preoffer, Excel export).
+    3. Sticky offer_made:
+       - Преоффер -> Проверка СБ -> Отказ финалисту keeps offer_made=1, offer_accepted=0.
+       - Выход -> Отказ финалисту keeps offer_made=1, drops offer_accepted 1->0.
+       - Проверка СБ (without Преоффер) -> Отказ финалисту stays offer_made=0, offer_accepted=0.
+    4. Single-select rejection reason (list input collapses to single reason).
+    5. Comment overwrite on vacancy (create/edit replaces old text, clear removes it).
+    6. Strict Dashboard separation: chart_rejections (Отказ от оффера) vs chart_finalist_rejections
+       (Отказ финалисту) with period & project filter support.
+    """
+    client: AsyncClient = cross_ctx["client"]
+
+    # 1. Options order & finalist_rejection_reasons
+    opts = (await client.get("/api/events/options", headers=_hdr(1))).json()
+    assert opts["stages"] == [
+        "Преоффер",
+        "Проверка СБ",
+        "Согласование фин условий",
+        "Оффер",
+        "Оффер принят",
+        "Отказ от оффера",
+        "Подготовка документов",
+        "Выход",
+        "Закрыта",
+        "Отказ финалисту",
+    ]
+    assert opts["finalist_rejection_reasons"] == [
+        "Не прошел проверку СБ",
+        "Выбрали другого кандидата",
+        "Отмена потребности",
+    ]
+
+    cur_week_info = (await client.get("/api/reports/current-week", headers=_hdr(3))).json()
+    cur_week, cur_year = cur_week_info["week_number"], cur_week_info["year"]
+
+    async def _get_vac_row(vac_id: int) -> dict:
+        items = (await client.get("/api/vacancies?limit=100", headers=_hdr(1))).json()["items"]
+        return next(x for x in items if x["id"] == vac_id)
+
+    async def _get_week_report(vac_id: int) -> dict:
+        reps = (await client.get(f"/api/reports/vacancy/{vac_id}", headers=_hdr(1))).json()["items"]
+        return next(r for r in reps if r["week_number"] == cur_week and r["year"] == cur_year)
+
+    # Create 4 vacancies for each scenario
+    v_pre_active = (await client.post("/api/vacancies", headers=_hdr(3), json={"position_name": "Preoffer Active", "quantity": 1, "status_id": 1, "project_id": 10, "recruiter_id": 3, "comment": "Старая заметка"})).json()
+    v_pre_sb_rej = (await client.post("/api/vacancies", headers=_hdr(3), json={"position_name": "Preoffer->SB->Fail", "quantity": 1, "status_id": 1, "project_id": 10, "recruiter_id": 3})).json()
+    v_sb_only    = (await client.post("/api/vacancies", headers=_hdr(3), json={"position_name": "SB Only->Fail", "quantity": 1, "status_id": 1, "project_id": 11, "recruiter_id": 3})).json()
+    v_offer_rej  = (await client.post("/api/vacancies", headers=_hdr(3), json={"position_name": "Offer Rejected", "quantity": 1, "status_id": 1, "project_id": 11, "recruiter_id": 3})).json()
+
+    # 2. Scenario A: Active Преоффер + comment overwrite
+    ev_pre = (
+        await client.post(
+            "/api/events/candidates",
+            headers=_hdr(3),
+            json={
+                "vacancy_id": v_pre_active["id"],
+                "candidate_name": "Антонов Антон",
+                "stage": "Преоффер",
+                "comment": "Озвучен преоффер 260к",
+                "report_week_number": cur_week,
+                "report_year": cur_year,
+            },
+        )
+    ).json()
+    assert ev_pre["stage"] == "Преоффер"
+    assert ev_pre["is_offer"] is True
+    v_a = await _get_vac_row(v_pre_active["id"])
+    assert v_a["status"]["value"] == "Преоффер"
+    assert v_a["offer_made"] == 1 and v_a["offer_accepted"] == 0
+    assert v_a["comment"] == "Озвучен преоффер 260к"  # overwritten, old deleted!
+
+    # Edit comment -> overwrites again; clear comment -> clears vacancy.comment
+    assert (await client.patch(f"/api/events/candidates/{ev_pre['id']}", headers=_hdr(3), json={"comment": "Обновленный преоффер"})).status_code == 200
+    assert (await _get_vac_row(v_pre_active["id"]))["comment"] == "Обновленный преоффер"
+    assert (await client.patch(f"/api/events/candidates/{ev_pre['id']}", headers=_hdr(3), json={"comment": ""})).status_code == 200
+    assert (await _get_vac_row(v_pre_active["id"]))["comment"] is None
+
+    # 3. Scenario B: Преоффер -> Проверка СБ -> Отказ финалисту (sticky offer_made stays 1!)
+    ev_b = (
+        await client.post(
+            "/api/events/candidates",
+            headers=_hdr(3),
+            json={
+                "vacancy_id": v_pre_sb_rej["id"],
+                "candidate_name": "Борисов Борис",
+                "stage": "Преоффер",
+                "report_week_number": cur_week,
+                "report_year": cur_year,
+            },
+        )
+    ).json()
+    assert ev_b["is_offer"] is True
+    assert (await _get_week_report(v_pre_sb_rej["id"]))["offer_made"] == 1
+
+    # Move to Проверка СБ -> is_offer & offer_made STAY True / 1!
+    upd_sb = (await client.patch(f"/api/events/candidates/{ev_b['id']}", headers=_hdr(3), json={"stage": "Проверка СБ"})).json()
+    assert upd_sb["stage"] == "Проверка СБ"
+    assert upd_sb["is_offer"] is True
+    assert (await _get_week_report(v_pre_sb_rej["id"]))["offer_made"] == 1
+    assert (await _get_vac_row(v_pre_sb_rej["id"]))["status"]["value"] == "Проверка СБ"
+
+    # Move to Отказ финалисту (also testing single-reason normalization when list sent)
+    upd_fail = (
+        await client.patch(
+            f"/api/events/candidates/{ev_b['id']}",
+            headers=_hdr(3),
+            json={
+                "stage": "Отказ финалисту",
+                "offer_rejection_reason": ["Не прошел проверку СБ", "Лишняя причина"],
+            },
+        )
+    ).json()
+    assert upd_fail["stage"] == "Отказ финалисту"
+    assert upd_fail["is_offer"] is True
+    assert upd_fail["offer_rejection_reason"] == "Не прошел проверку СБ"  # 1 candidate = 1 reason!
+    wr_b = await _get_week_report(v_pre_sb_rej["id"])
+    assert wr_b["offer_made"] == 1 and wr_b["offer_accepted"] == 0
+    assert wr_b["offer_rejection_reason"] is None  # not offer rejection!
+    v_b = await _get_vac_row(v_pre_sb_rej["id"])
+    assert v_b["status"]["value"] == "Открыта"
+    assert v_b["offer_made"] == 1 and v_b["offer_accepted"] == 0
+    assert v_b["offer_rejection_reason"] is None
+
+    # 4. Scenario C: Проверка СБ (NO Преоффер) -> Отказ финалисту -> offer_made MUST stay 0!
+    ev_c = (
+        await client.post(
+            "/api/events/candidates",
+            headers=_hdr(3),
+            json={
+                "vacancy_id": v_sb_only["id"],
+                "candidate_name": "Васильев Василий",
+                "stage": "Проверка СБ",
+                "report_week_number": cur_week,
+                "report_year": cur_year,
+            },
+        )
+    ).json()
+    assert ev_c["is_offer"] is False
+    upd_c = (
+        await client.patch(
+            f"/api/events/candidates/{ev_c['id']}",
+            headers=_hdr(3),
+            json={"stage": "Отказ финалисту", "offer_rejection_reason": "Выбрали другого кандидата"},
+        )
+    ).json()
+    assert upd_c["is_offer"] is False
+    wr_c = await _get_week_report(v_sb_only["id"])
+    assert wr_c["offer_made"] == 0 and wr_c["offer_accepted"] == 0
+
+    # 5. Scenario D: Отказ от оффера (separate from finalist rejections!)
+    ev_d = (
+        await client.post(
+            "/api/events/candidates",
+            headers=_hdr(3),
+            json={
+                "vacancy_id": v_offer_rej["id"],
+                "candidate_name": "Григорьев Григорий",
+                "stage": "Отказ от оффера",
+                "offer_rejection_reason": "Контроффер от текущего работодателя",
+                "report_week_number": cur_week,
+                "report_year": cur_year,
+            },
+        )
+    ).json()
+    assert ev_d["is_offer"] is True
+
+    # 6. Dashboards verification: Преоффер on charts + recruiter_load + Excel + separated rejection charts!
+    dash = (await client.get("/api/dashboards/metrics", headers=_hdr(1))).json()
+    assert dash["chart2_open_closed"]["open"] == 4
+    c6 = {x["status"]: x["value"] for x in dash["chart6_statuses"]}
+    assert c6["Преоффер"] == 1
+    assert c6["Открыта"] == 3
+    assert dash["recruiter_load_totals"]["preoffer"] == 1
+    assert dash["recruiter_load_totals"]["total_open"] == 4
+
+    # Recruiter load Excel export includes 'Преоффер' column!
+    xl_res = await client.get("/api/dashboards/export/recruiter-load", headers=_hdr(1))
+    assert xl_res.status_code == 200
+    wb_rl = openpyxl.load_workbook(io.BytesIO(xl_res.content))
+    ws_rl = wb_rl.active
+    rl_headers = [ws_rl.cell(2, c).value for c in range(1, ws_rl.max_column + 1)]
+    assert "Преоффер" in rl_headers
+    pre_col = rl_headers.index("Преоффер") + 1
+    assert ws_rl.cell(3, pre_col).value == 1
+
+    # Offer rejections chart has ONLY offer rejection, NOT finalist rejections
+    offer_rej_map = {x["reason"]: x["value"] for x in dash["chart_rejections"]}
+    assert offer_rej_map["Контроффер от текущего работодателя"] == 1
+    assert "Не прошел проверку СБ" not in offer_rej_map
+    assert "Выбрали другого кандидата" not in offer_rej_map
+
+    # Finalist rejections chart has ALL 3 dictionary reasons with exact counts, NO offer rejection!
+    fin_rej_map = {x["reason"]: x["value"] for x in dash["chart_finalist_rejections"]}
+    assert fin_rej_map == {
+        "Не прошел проверку СБ": 1,
+        "Выбрали другого кандидата": 1,
+        "Отмена потребности": 0,
+    }
+    assert "Контроффер от текущего работодателя" not in fin_rej_map
+
+    # Project filter narrows chart_finalist_rejections accurately!
+    dash_p10 = (await client.get("/api/dashboards/metrics?project_ids=10", headers=_hdr(1))).json()
+    fin_p10 = {x["reason"]: x["value"] for x in dash_p10["chart_finalist_rejections"]}
+    assert fin_p10 == {
+        "Не прошел проверку СБ": 1,
+        "Выбрали другого кандидата": 0,
+        "Отмена потребности": 0,
+    }
+
+    # Period filter excludes events outside the range!
+    dash_old = (await client.get("/api/dashboards/metrics?start_date=2020-01-01&end_date=2020-01-31", headers=_hdr(1))).json()
+    fin_old = {x["reason"]: x["value"] for x in dash_old["chart_finalist_rejections"]}
+    assert all(v == 0 for v in fin_old.values())

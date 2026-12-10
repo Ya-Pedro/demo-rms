@@ -18,6 +18,7 @@ const DICTIONARY_TYPES = [
   { value: 'admin_manager', label: 'Административный руководитель' },
   { value: 'internal_transfer', label: 'Внутренний перевод' },
   { value: 'offer_rejection_reason', label: 'Причина отказа от Оффера' },
+  { value: 'finalist_rejection_reason', label: 'Причина отказа финалисту' },
 ];
 
 const DictionaryPage = () => {

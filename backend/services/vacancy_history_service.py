@@ -487,7 +487,16 @@ class VacancyHistoryService:
             "Город": getattr(event, "city_text", None) or "—",
             "Источник найма": getattr(event, "source_name", None) or "—",
             "Зарплата (Gross)": str(event.salary_gross) if getattr(event, "salary_gross", None) is not None else "—",
-            "Причина отказа от оффера": getattr(event, "offer_rejection_reason", None) or "—",
+            "Причина отказа от оффера": (
+                (getattr(event, "offer_rejection_reason", None) or "—")
+                if getattr(event, "stage", None) == "Отказ от оффера"
+                else "—"
+            ),
+            "Причина отказа финалисту": (
+                (getattr(event, "offer_rejection_reason", None) or "—")
+                if getattr(event, "stage", None) == "Отказ финалисту"
+                else "—"
+            ),
             "Комментарий": getattr(event, "comment", None) or "—",
         }
 

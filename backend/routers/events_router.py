@@ -28,6 +28,7 @@ from services.candidate_event_service import (
     HistoryBackfillService,
 )
 from services.vacancy_snapshot_service import (
+    DEFAULT_FINALIST_REJECTION_REASONS,
     DEFAULT_OFFER_REJECTION_REASONS,
     to_local_date,
     to_local_datetime,
@@ -192,6 +193,12 @@ async def get_event_options(
     )
     dict_reasons = [d.value for d in dict_rows if d.type == DictionaryType.OFFER_REJECTION_REASON]
     reasons_merged = list(dict.fromkeys([*dict_reasons, *DEFAULT_OFFER_REJECTION_REASONS]))
+    dict_finalist_reasons = [
+        d.value for d in dict_rows if d.type == DictionaryType.FINALIST_REJECTION_REASON
+    ]
+    finalist_reasons_merged = list(
+        dict.fromkeys([*dict_finalist_reasons, *DEFAULT_FINALIST_REJECTION_REASONS])
+    )
     dict_admin_managers = [
         d.value for d in dict_rows if d.type == DictionaryType.ADMIN_MANAGER and d.value
     ]
@@ -359,6 +366,7 @@ async def get_event_options(
         "sources": sources,
         "statuses": statuses,
         "rejection_reasons": reasons_merged,
+        "finalist_rejection_reasons": finalist_reasons_merged,
     }
 
 

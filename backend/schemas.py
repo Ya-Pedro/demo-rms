@@ -519,7 +519,11 @@ class NoteUpdateRequest(BaseModel):
 
 def _normalize_reason_field(v):
     if isinstance(v, list):
-        return ", ".join(str(item).strip() for item in v if str(item).strip()) or None
+        for item in v:
+            s = str(item).strip()
+            if s:
+                return s
+        return None
     if isinstance(v, str):
         s = v.strip()
         return s if s else None
@@ -527,8 +531,9 @@ def _normalize_reason_field(v):
 
 
 CANDIDATE_FINAL_STAGES = [
-    "Согласование фин условий",
+    "Преоффер",
     "Проверка СБ",
+    "Согласование фин условий",
     "Оффер",
     "Оффер принят",
     "Отказ от оффера",
@@ -539,15 +544,7 @@ CANDIDATE_FINAL_STAGES = [
 ]
 
 OFFER_STAGES = {
-    "Оффер",
-    "Оффер принят",
-    "Отказ от оффера",
-    "Подготовка документов",
-    "Выход",
-    "Закрыта",
-}
-
-REPORT_OFFER_MADE_STAGES = {
+    "Преоффер",
     "Согласование фин условий",
     "Оффер",
     "Оффер принят",
@@ -556,6 +553,8 @@ REPORT_OFFER_MADE_STAGES = {
     "Выход",
     "Закрыта",
 }
+
+REPORT_OFFER_MADE_STAGES = OFFER_STAGES
 
 
 class CandidateEventCreate(BaseModel):

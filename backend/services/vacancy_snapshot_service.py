@@ -31,6 +31,12 @@ DEFAULT_OFFER_REJECTION_REASONS = [
     "Отказ без объяснения причин",
 ]
 
+DEFAULT_FINALIST_REJECTION_REASONS = [
+    "Не прошел проверку СБ",
+    "Выбрали другого кандидата",
+    "Отмена потребности",
+]
+
 _WEEK_LABEL_RE = re.compile(r"Неделя\s+(\d+)\s*,\s*(\d{4})")
 
 _EMPTY_DATE_KEYWORDS = {

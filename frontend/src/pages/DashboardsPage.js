@@ -43,7 +43,7 @@ const PALETTE = [
 
 const STATUS_COLOR = {
   'Открыта': '#1677ff', 'Закрыта': '#16a34a', 'Hold': '#d97706',
-  'Отмена': '#dc2626', 'Оффер': '#7c3aed', 'Выход': '#0d9488',
+  'Отмена': '#dc2626', 'Преоффер': '#0ea5e9', 'Оффер': '#7c3aed', 'Выход': '#0d9488',
   'Подготовка документов': '#ea580c', 'Проверка СБ': '#4f46e5',
   'Согласование фин условий': '#0891b2',
 };
@@ -105,7 +105,7 @@ const CHART_FORMULAS = {
   open_details: {
     title: 'Детализация «Открытых» вакансий',
     formula: 'Количество вакансий на каждом этапе подбора',
-    description: 'Распределение активных позиций по текущим этапам (Открыта, Проверка СБ, Оффер, Согласование фин условий, Подготовка документов, Выход)',
+    description: 'Распределение активных позиций по текущим этапам (Открыта, Преоффер, Проверка СБ, Согласование фин условий, Оффер, Подготовка документов, Выход)',
     rules: 'Исключены финальные статусы («Закрыта», «Hold», «Отмена»).',
   },
   statuses: {
@@ -127,10 +127,16 @@ const CHART_FORMULAS = {
     rules: 'Данные суммируются за выбранный период и рассчитывается % перехода.',
   },
   rejections: {
-    title: 'Причины отказа',
+    title: 'Причины отказа от оффера',
     formula: 'Количество отказов по каждой причине',
     description: 'Причины, по которым кандидаты отклонили оффер (уровень дохода, контроффер, локация и др.).',
-    rules: 'Отображаются все причины из справочника; при отсутствии отказов значение 0.',
+    rules: 'Отображаются все причины из справочника «Причина отказа от Оффера»; при отсутствии отказов значение 0.',
+  },
+  finalist_rejections: {
+    title: 'Причины отказа финалисту',
+    formula: 'Количество отказов финалистам по каждой причине',
+    description: 'Причины отказа финалистам со стороны компании (не прошёл проверку СБ, выбрали другого кандидата, отмена потребности и др.).',
+    rules: 'Отображаются все причины из справочника «Причина отказа финалисту» за выбранный период; при отсутствии отказов значение 0.',
   },
   companies: {
     title: 'Топ-15 компаний кандидатов',
@@ -163,8 +169,9 @@ const DASHBOARD_CARDS_MAP = {
   ivakhin_statuses: { id: 'ivakhin_statuses', title: 'Вакансии по статусам для Ивахина А', defaultSize: 24 },
   statuses_chart: { id: 'statuses_chart', title: 'Вакансии по статусам', defaultSize: 12 },
   open_details: { id: 'open_details', title: 'Детализация «Открытых» вакансий', defaultSize: 12 },
-  funnel: { id: 'funnel', title: 'Воронка найма', defaultSize: 14 },
-  rejections: { id: 'rejections', title: 'Причины отказа', defaultSize: 10 },
+  funnel: { id: 'funnel', title: 'Воронка найма', defaultSize: 24 },
+  rejections: { id: 'rejections', title: 'Причины отказа от оффера', defaultSize: 12 },
+  finalist_rejections: { id: 'finalist_rejections', title: 'Причины отказа финалисту', defaultSize: 12 },
   companies: { id: 'companies', title: 'Топ-15 компаний кандидатов', defaultSize: 24 },
   avg_days_role: { id: 'avg_days_role', title: 'Средний срок закрытия', defaultSize: 12 },
   levels: { id: 'levels', title: 'Распределение вакансий по уровню ИТ роли', defaultSize: 12 },
@@ -182,8 +189,9 @@ const DEFAULT_TAB_LAYOUTS = {
     { id: 'ivakhin_statuses', size: 24 },
     { id: 'statuses_chart', size: 12 },
     { id: 'open_details', size: 12 },
-    { id: 'funnel', size: 14 },
-    { id: 'rejections', size: 10 },
+    { id: 'funnel', size: 24 },
+    { id: 'rejections', size: 12 },
+    { id: 'finalist_rejections', size: 12 },
     { id: 'companies', size: 24 },
     { id: 'avg_days_role', size: 12 },
     { id: 'levels', size: 12 },
@@ -196,8 +204,9 @@ const DEFAULT_TAB_LAYOUTS = {
   ],
   funnel: [
     { id: 'jo_conversion', size: 24 },
-    { id: 'funnel', size: 14 },
-    { id: 'rejections', size: 10 },
+    { id: 'funnel', size: 24 },
+    { id: 'rejections', size: 12 },
+    { id: 'finalist_rejections', size: 12 },
     { id: 'companies', size: 24 },
   ],
   analytics: [
@@ -637,6 +646,14 @@ const RecruiterLoadCard = ({
       render: (v) => v || '',
     },
     {
+      title: 'Преоффер',
+      dataIndex: 'preoffer',
+      key: 'preoffer',
+      align: 'center',
+      width: 85,
+      render: (v) => v || '',
+    },
+    {
       title: 'Проверка СБ',
       dataIndex: 'security_check',
       key: 'security_check',
@@ -750,11 +767,12 @@ const RecruiterLoadCard = ({
                     <Table.Summary.Cell index={2} align="center"><Text strong>{totals?.open || ''}</Text></Table.Summary.Cell>
                     <Table.Summary.Cell index={3} align="center"><Text strong>{totals?.offer || ''}</Text></Table.Summary.Cell>
                     <Table.Summary.Cell index={4} align="center"><Text strong>{totals?.docs_prep || ''}</Text></Table.Summary.Cell>
-                    <Table.Summary.Cell index={5} align="center"><Text strong>{totals?.security_check || ''}</Text></Table.Summary.Cell>
-                    <Table.Summary.Cell index={6} align="center"><Text strong>{totals?.fin_approval || ''}</Text></Table.Summary.Cell>
-                    <Table.Summary.Cell index={7} align="center"><Text strong>{totals?.new_this_week || ''}</Text></Table.Summary.Cell>
+                    <Table.Summary.Cell index={5} align="center"><Text strong>{totals?.preoffer || ''}</Text></Table.Summary.Cell>
+                    <Table.Summary.Cell index={6} align="center"><Text strong>{totals?.security_check || ''}</Text></Table.Summary.Cell>
+                    <Table.Summary.Cell index={7} align="center"><Text strong>{totals?.fin_approval || ''}</Text></Table.Summary.Cell>
+                    <Table.Summary.Cell index={8} align="center"><Text strong>{totals?.new_this_week || ''}</Text></Table.Summary.Cell>
                     <Table.Summary.Cell
-                      index={8}
+                      index={9}
                       align="center"
                       style={{
                         background: getHeatmapBg(totals?.total_open || 0, maxTotal, isDarkMode),
@@ -1649,9 +1667,17 @@ const AvgDaysTimelineCard = ({ data, isMobile, onFormulaClick }) => {
   );
 };
 
-const RejectionReasonsCard = ({ data, isMobile, onFormulaClick }) => {
+const RejectionReasonsCard = ({
+  data,
+  isMobile,
+  onFormulaClick,
+  title = 'Причины отказа от оффера',
+  chartKey = 'rejections',
+  emptyText = 'Нет зарегистрированных отказов от оффера',
+  accentColor = null,
+}) => {
   const { isDarkMode } = React.useContext(ThemeContext);
-  const red = isDarkMode ? '#f85149' : '#dc2626';
+  const accent = accentColor || (isDarkMode ? '#f85149' : '#dc2626');
 
   const totalRejections = useMemo(() => (data || []).reduce((acc, d) => acc + (d.value || 0), 0), [data]);
 
@@ -1660,11 +1686,11 @@ const RejectionReasonsCard = ({ data, isMobile, onFormulaClick }) => {
       style={CS}
       bodyStyle={{ padding: '14px 20px' }}
       headStyle={CHS}
-      title={<><FileTextOutlined style={{ marginRight: 8, color: red }} />Причины отказа</>}
-      extra={<FormulaButton chartKey="rejections" onOpen={onFormulaClick} isMobile={isMobile} />}
+      title={<><FileTextOutlined style={{ marginRight: 8, color: accent }} />{title}</>}
+      extra={<FormulaButton chartKey={chartKey} onOpen={onFormulaClick} isMobile={isMobile} />}
     >
       {!data?.length ? (
-        <NoData text="Нет зарегистрированных отказов от оффера" />
+        <NoData text={emptyText} />
       ) : (
         <ResponsiveContainer width="100%" height={Math.max(260, data.length * 40 + 30)}>
           <BarChart data={data} layout="vertical" barSize={22} margin={{ top: 8, right: isMobile ? 36 : 85, bottom: 8, left: 8 }}>
@@ -1680,7 +1706,7 @@ const RejectionReasonsCard = ({ data, isMobile, onFormulaClick }) => {
                 return (
                   <div style={{ background: 'var(--card-bg)', border: `1px solid ${T.border}`, borderRadius: 8, padding: '8px 12px', fontSize: 12, boxShadow: '0 4px 12px rgba(0,0,0,.1)' }}>
                     <div style={{ fontWeight: 600, marginBottom: 3, color: T.text }}>{label}</div>
-                    <div style={{ color: T.sub }}>Количество отказов: <b style={{ color: red }}>{val} ({pct}%)</b></div>
+                    <div style={{ color: T.sub }}>Количество отказов: <b style={{ color: accent }}>{val} ({pct}%)</b></div>
                   </div>
                 );
               }}
@@ -1983,6 +2009,7 @@ export default function DashboardsPage() {
   const chartReplacement = data?.chart_replacement || [];
   const chartEmployment  = data?.chart_employment  || [];
   const chartRejections  = data?.chart_rejections  || [];
+  const chartFinalistRejections = data?.chart_finalist_rejections || [];
   const chartJoConv      = data?.chart_jo_conversion || { month: [], quarter: [], year: [] };
   const chartAvgDaysTimeline = data?.chart_avg_days_timeline || { month: [], quarter: [], year: [] };
   const chartSalaries    = data?.chart_salaries    || { p25: 0, p50: 0, p75: 0, count: 0 };
@@ -2179,6 +2206,20 @@ export default function DashboardsPage() {
         data={chartRejections}
         isMobile={isMobile}
         onFormulaClick={setActiveFormulaKey}
+        title="Причины отказа от оффера"
+        chartKey="rejections"
+        emptyText="Нет зарегистрированных отказов от оффера"
+      />
+    ),
+    finalist_rejections: () => (
+      <RejectionReasonsCard
+        data={chartFinalistRejections}
+        isMobile={isMobile}
+        onFormulaClick={setActiveFormulaKey}
+        title="Причины отказа финалисту"
+        chartKey="finalist_rejections"
+        emptyText="Нет зарегистрированных отказов финалисту"
+        accentColor={T.amber}
       />
     ),
     companies: () => (

@@ -231,6 +231,96 @@ def test_alembic_0017_migration_roundtrip():
             os.remove(db_path)
 
 
+def test_alembic_0020_migration_roundtrip():
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tf:
+        db_path = tf.name
+    old_db_url = os.environ.get("DATABASE_URL")
+    try:
+        conn = sqlite3.connect(db_path)
+        conn.executescript("""
+            CREATE TABLE users (id INTEGER PRIMARY KEY);
+            CREATE TABLE dictionaries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                type VARCHAR(64) NOT NULL,
+                value VARCHAR(255) NOT NULL,
+                description TEXT,
+                sort_order INTEGER DEFAULT 0,
+                is_active BOOLEAN DEFAULT 1,
+                created_at DATETIME,
+                updated_at DATETIME
+            );
+            INSERT INTO dictionaries (type, value, sort_order, is_active) VALUES ('VACANCY_STATUS', 'Открыта', 1, 1);
+            CREATE TABLE vacancies (id INTEGER PRIMARY KEY, status_id INTEGER);
+            CREATE TABLE vacancy_history (
+                id INTEGER PRIMARY KEY,
+                vacancy_id INTEGER,
+                user_id INTEGER,
+                action_type VARCHAR(20) NOT NULL,
+                changes TEXT,
+                vacancy_snapshot VARCHAR(500),
+                created_at DATETIME NOT NULL
+            );
+            CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY);
+            INSERT INTO alembic_version (version_num) VALUES ('0016_add_recommender_name');
+        """)
+        conn.close()
+
+        os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{db_path}"
+        cfg = AlembicConfig(os.path.join(BACKEND_DIR, "alembic.ini"))
+        cfg.set_main_option("script_location", os.path.join(BACKEND_DIR, "alembic"))
+
+        alembic_command.upgrade(cfg, "head")
+        conn = sqlite3.connect(db_path)
+        statuses = {
+            row[0]
+            for row in conn.execute(
+                "SELECT value FROM dictionaries WHERE type = 'VACANCY_STATUS'"
+            ).fetchall()
+        }
+        fin_reasons = [
+            row[0]
+            for row in conn.execute(
+                "SELECT value FROM dictionaries WHERE type = 'FINALIST_REJECTION_REASON' ORDER BY sort_order"
+            ).fetchall()
+        ]
+        assert "Преоффер" in statuses
+        assert fin_reasons == [
+            "Не прошел проверку СБ",
+            "Выбрали другого кандидата",
+            "Отмена потребности",
+        ]
+        conn.close()
+
+        alembic_command.downgrade(cfg, "0019_cand_exit_date_stage")
+        conn = sqlite3.connect(db_path)
+        statuses_down = {
+            row[0]
+            for row in conn.execute(
+                "SELECT value FROM dictionaries WHERE type = 'VACANCY_STATUS'"
+            ).fetchall()
+        }
+        fin_down = conn.execute(
+            "SELECT value FROM dictionaries WHERE type = 'FINALIST_REJECTION_REASON'"
+        ).fetchall()
+        assert "Преоффер" not in statuses_down
+        assert fin_down == []
+        conn.close()
+
+        alembic_command.upgrade(cfg, "head")
+        conn = sqlite3.connect(db_path)
+        assert conn.execute(
+            "SELECT COUNT(*) FROM dictionaries WHERE type = 'FINALIST_REJECTION_REASON'"
+        ).fetchone()[0] == 3
+        conn.close()
+    finally:
+        if old_db_url is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = old_db_url
+        if os.path.exists(db_path):
+            os.remove(db_path)
+
+
 @pytest.mark.asyncio
 async def test_multiple_offers_same_vacancy_and_week_preserved(test_ctx):
     client: AsyncClient = test_ctx["client"]
