@@ -26,6 +26,7 @@ from models import (
 from schemas import (
     CANDIDATE_FINAL_STAGES,
     OFFER_STAGES,
+    REPORT_OFFER_MADE_STAGES,
     CandidateEventCreate,
     CandidateEventUpdate,
 )
@@ -61,9 +62,67 @@ VACANCY_AUTO_SYNC_STAGES = {
     "Закрыта",
 }
 ACCEPTED_STAGES = {"Оффер принят", "Подготовка документов", "Выход", "Закрыта"}
-REJECTED_STAGES = {"Отказ от оффера", "Отказ / снят"}
+REJECTED_STAGES = {"Отказ от оффера", "Отказ финалисту"}
 IN_PROGRESS_STAGES = {"Согласование фин условий", "Проверка СБ", "Оффер"}
+ACTIVE_CANDIDATE_VACANCY_STATUSES = {
+    "Согласование фин условий",
+    "Проверка СБ",
+    "Оффер",
+    "Подготовка документов",
+    "Выход",
+}
 VALID_CANDIDATE_STAGES = set(CANDIDATE_FINAL_STAGES)
+
+
+def normalize_candidate_stage(stage: Optional[str]) -> str:
+    s = (stage or "").strip()
+    if s == "Отказ / снят":
+        return "Отказ финалисту"
+    return s
+
+
+def _apply_comment_to_vacancy(
+    vacancy: Vacancy,
+    new_comment: Optional[str],
+    old_comment: Optional[str] = None,
+) -> None:
+    """Дописывает комментарий кандидата последним в поле comment вакансии и аккуратно обновляет при правке."""
+    new_clean = _parse_snap_str(new_comment)
+    old_clean = _parse_snap_str(old_comment)
+    cur_raw = vacancy.comment or ""
+
+    if old_clean and old_clean == new_clean:
+        return
+
+    if old_clean:
+        lines = cur_raw.splitlines()
+        replaced = False
+        for idx in range(len(lines) - 1, -1, -1):
+            if lines[idx].strip() == old_clean:
+                if new_clean:
+                    lines[idx] = new_clean
+                else:
+                    lines.pop(idx)
+                replaced = True
+                break
+        if not replaced and old_clean in cur_raw:
+            pos = cur_raw.rfind(old_clean)
+            updated = cur_raw[:pos] + (new_clean or "") + cur_raw[pos + len(old_clean):]
+            lines = [ln for ln in updated.splitlines() if ln.strip()]
+            replaced = True
+        if replaced:
+            cleaned_lines = [ln for ln in lines if ln.strip()]
+            vacancy.comment = "\n".join(cleaned_lines) if cleaned_lines else None
+            return
+
+    if new_clean:
+        cur_stripped = cur_raw.rstrip()
+        if not cur_stripped:
+            vacancy.comment = new_clean
+        else:
+            existing_lines = [ln.strip() for ln in cur_stripped.splitlines() if ln.strip()]
+            if not existing_lines or existing_lines[-1] != new_clean:
+                vacancy.comment = f"{cur_stripped}\n{new_clean}"
 
 _WEEK_LABEL_RE = re.compile(r"Неделя\s+(\d+)\s*,\s*(\d{4})")
 
@@ -522,7 +581,8 @@ class CandidateEventService:
         only_with_rejection: bool = False,
     ):
         if stages:
-            stmt = stmt.where(VacancyCandidateEvent.stage.in_(stages))
+            norm_stages = [normalize_candidate_stage(s) for s in stages if s]
+            stmt = stmt.where(VacancyCandidateEvent.stage.in_(norm_stages))
         if is_offer is not None:
             stmt = stmt.where(VacancyCandidateEvent.is_offer == is_offer)
         if it_role_id is not None:
@@ -741,6 +801,16 @@ class CandidateEventService:
             )
         ).scalar_one_or_none()
 
+    async def _resolve_open_status_id(self) -> Optional[int]:
+        return (
+            await self.db.execute(
+                select(Dictionary.id).where(
+                    Dictionary.type == DictionaryType.VACANCY_STATUS,
+                    Dictionary.value == "Открыта",
+                )
+            )
+        ).scalar_one_or_none()
+
     async def _sync_vacancy_from_event_payload(
         self,
         vacancy: Vacancy,
@@ -752,11 +822,31 @@ class CandidateEventService:
         stage: str,
         offer_rejection_reason: Optional[str],
         event_date: date,
+        exit_date: Optional[date] = None,
         recommender_name: Optional[str] = None,
         city_text: Optional[str] = None,
         explicit_fields: Optional[set[str]] = None,
     ) -> None:
         exp = explicit_fields or set()
+
+        if stage in REJECTED_STAGES:
+            # При отказе от оффера или отказе финалисту вакансия возвращается в «Открыта»,
+            # а поля текущего активного кандидата на карточке очищаются (история остаётся в событиях).
+            open_status_id = await self._resolve_open_status_id()
+            if open_status_id and vacancy.status_id != open_status_id:
+                vacancy.status_id = open_status_id
+                vacancy.status_changed_at = local_today()
+            vacancy.candidate_name = None
+            vacancy.candidate_company = None
+            vacancy.recommender_name = None
+            vacancy.city_text = None
+            vacancy.source_id = None
+            vacancy.salary_gross = None
+            vacancy.close_date = None
+            if offer_rejection_reason:
+                vacancy.offer_rejection_reason = offer_rejection_reason
+            return
+
         vacancy.candidate_name = candidate_name
         if candidate_company is not None or "candidate_company" in exp:
             vacancy.candidate_company = candidate_company
@@ -769,41 +859,129 @@ class CandidateEventService:
         if city_text is not None or "city_text" in exp:
             vacancy.city_text = city_text
 
-        if stage in REJECTED_STAGES:
-            if offer_rejection_reason:
-                vacancy.offer_rejection_reason = offer_rejection_reason
-        elif stage in ("Оффер", "Оффер принят", "Подготовка документов", "Выход", "Закрыта"):
-            vacancy.offer_rejection_reason = None
+        vacancy.offer_rejection_reason = None
 
         status_dict_id = await self._resolve_status_dict_id(stage)
         if status_dict_id and vacancy.status_id != status_dict_id:
             vacancy.status_id = status_dict_id
             vacancy.status_changed_at = event_date
-        if stage == "Закрыта" and not vacancy.close_date:
+
+        if exit_date is not None:
+            vacancy.close_date = exit_date
+        elif "exit_date" in exp and stage != "Закрыта":
+            vacancy.close_date = None
+        elif stage == "Закрыта" and not vacancy.close_date:
             vacancy.close_date = event_date
+
+    async def _restore_vacancy_from_remaining_events(self, vacancy: Vacancy) -> None:
+        """Восстанавливает карточку вакансии после переноса кандидата на другую вакансию."""
+        latest_remaining = (
+            await self.db.execute(
+                select(VacancyCandidateEvent)
+                .where(VacancyCandidateEvent.vacancy_id == vacancy.id)
+                .order_by(VacancyCandidateEvent.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        if latest_remaining is not None and latest_remaining.stage not in REJECTED_STAGES:
+            await self._sync_vacancy_from_event_payload(
+                vacancy,
+                candidate_name=latest_remaining.candidate_name,
+                candidate_company=latest_remaining.candidate_company,
+                recommender_name=latest_remaining.recommender_name,
+                city_text=latest_remaining.city_text,
+                source_id=latest_remaining.source_id,
+                salary_gross=latest_remaining.salary_gross,
+                stage=latest_remaining.stage,
+                offer_rejection_reason=latest_remaining.offer_rejection_reason,
+                event_date=latest_remaining.event_date,
+                exit_date=latest_remaining.exit_date,
+                explicit_fields={
+                    "candidate_company",
+                    "recommender_name",
+                    "city_text",
+                    "source_id",
+                    "salary_gross",
+                    "exit_date",
+                },
+            )
+            return
+
+        vacancy.candidate_name = None
+        vacancy.candidate_company = None
+        vacancy.recommender_name = None
+        vacancy.city_text = None
+        vacancy.source_id = None
+        vacancy.salary_gross = None
+        vacancy.close_date = None
+        vacancy.offer_rejection_reason = (
+            latest_remaining.offer_rejection_reason
+            if latest_remaining is not None and latest_remaining.stage in REJECTED_STAGES
+            else None
+        )
+        cur_status_val = vacancy.status.value if vacancy.status else None
+        if cur_status_val in ACTIVE_CANDIDATE_VACANCY_STATUSES:
+            open_status_id = await self._resolve_open_status_id()
+            if open_status_id and vacancy.status_id != open_status_id:
+                vacancy.status_id = open_status_id
+                vacancy.status_changed_at = local_today()
 
     async def _sync_weekly_report_from_events(
         self,
         vacancy: Vacancy,
         week_number: int,
         year: int,
-        event: VacancyCandidateEvent,
+        event: Optional[VacancyCandidateEvent],
         current_user: User,
         *,
-        allow_clear_reason: bool = False,
+        allow_clear_reason: bool = True,
     ) -> None:
-        """Синхронизирует WeeklyReport и счетчики Vacancy из событий кандидатов без двойного учета."""
-        week_events = (
-            await self.db.execute(
-                select(VacancyCandidateEvent).where(
-                    VacancyCandidateEvent.vacancy_id == vacancy.id,
-                    VacancyCandidateEvent.week_number == week_number,
-                    VacancyCandidateEvent.year == year,
+        """
+        Автоматизирует и синхронизирует WeeklyReport (offer_made, offer_accepted, offer_rejection_reason)
+        и итоговые счётчики Vacancy из событий кандидатов:
+        - 1 уникальный кандидат в неделе = максимум 1 «Оффер сделан» и максимум 1 «Оффер принят» (без дублирования);
+        - при переводе кандидата в отказ или переносе на другую вакансию единица корректно списывается.
+        """
+        week_events = list(
+            (
+                await self.db.execute(
+                    select(VacancyCandidateEvent)
+                    .where(
+                        VacancyCandidateEvent.vacancy_id == vacancy.id,
+                        VacancyCandidateEvent.week_number == week_number,
+                        VacancyCandidateEvent.year == year,
+                    )
+                    .order_by(VacancyCandidateEvent.id.asc())
                 )
             )
-        ).scalars().all()
-        week_offers = sum(1 for e in week_events if (e.is_offer or e.stage in OFFER_STAGES))
-        week_accepted = sum(1 for e in week_events if e.stage in ACCEPTED_STAGES)
+            .scalars()
+            .all()
+        )
+
+        # Последнее состояние по каждому уникальному кандидату в этой неделе
+        latest_by_cand: dict[str, VacancyCandidateEvent] = {}
+        for ev in week_events:
+            norm_name = normalize_candidate_name(ev.candidate_name)
+            key = norm_name.casefold() if norm_name else f"__id_{ev.id}"
+            latest_by_cand[key] = ev
+
+        week_offers = sum(
+            1 for e in latest_by_cand.values() if e.stage in REPORT_OFFER_MADE_STAGES
+        )
+        week_accepted = sum(
+            1 for e in latest_by_cand.values() if e.stage in ACCEPTED_STAGES
+        )
+        rejected_reasons = list(
+            dict.fromkeys(
+                e.offer_rejection_reason.strip()
+                for e in latest_by_cand.values()
+                if e.stage in REJECTED_STAGES
+                and e.offer_rejection_reason
+                and e.offer_rejection_reason.strip()
+            )
+        )
+        week_rejection_reason = ", ".join(rejected_reasons) if rejected_reasons else None
 
         wr_rows = list(
             (
@@ -820,18 +998,17 @@ class CandidateEventService:
             .scalars()
             .all()
         )
-        cur_week_offers = sum(r.offer_made or 0 for r in wr_rows)
-        cur_week_accepted = sum(r.offer_accepted or 0 for r in wr_rows)
-        is_rejected = event.stage in REJECTED_STAGES and bool(event.offer_rejection_reason)
-        is_cleared_forward = event.stage in ("Оффер", "Оффер принят", "Подготовка документов", "Выход")
-        has_rejected_in_week = any(e.stage in REJECTED_STAGES for e in week_events)
 
         if not wr_rows:
-            if week_offers > 0 or week_accepted > 0 or is_rejected:
+            if week_offers > 0 or week_accepted > 0 or week_rejection_reason:
                 report_user_id = (
                     current_user.id
                     if current_user.role == UserRole.RECRUITER
-                    else (event.owner_recruiter_id or vacancy.recruiter_id or current_user.id)
+                    else (
+                        (event.owner_recruiter_id if event else None)
+                        or vacancy.recruiter_id
+                        or current_user.id
+                    )
                 )
                 self.db.add(
                     WeeklyReport(
@@ -845,13 +1022,13 @@ class CandidateEventService:
                         interviews_conducted=0,
                         offer_made=week_offers,
                         offer_accepted=week_accepted,
-                        offer_rejection_reason=event.offer_rejection_reason if is_rejected else None,
-                        comment=_parse_snap_str(event.comment),
+                        offer_rejection_reason=week_rejection_reason,
+                        comment=_parse_snap_str(event.comment) if event else None,
                         user_id=report_user_id,
                     )
                 )
         else:
-            preferred_uid = event.owner_recruiter_id or current_user.id
+            preferred_uid = (event.owner_recruiter_id if event else None) or current_user.id
             target_wr = next((r for r in wr_rows if r.user_id == preferred_uid), None)
             if target_wr is None:
                 target_wr = next((r for r in wr_rows if r.user_id == current_user.id), None)
@@ -860,19 +1037,44 @@ class CandidateEventService:
             if target_wr is None:
                 target_wr = wr_rows[0]
 
-            if week_offers > cur_week_offers:
-                target_wr.offer_made = (target_wr.offer_made or 0) + (week_offers - cur_week_offers)
-            if week_accepted > cur_week_accepted:
-                target_wr.offer_accepted = (target_wr.offer_accepted or 0) + (week_accepted - cur_week_accepted)
-            if is_rejected:
-                target_wr.offer_rejection_reason = event.offer_rejection_reason
-            elif (
-                is_cleared_forward
-                and allow_clear_reason
-                and not has_rejected_in_week
-                and max(cur_week_offers, week_offers) <= 1
-            ):
-                target_wr.offer_rejection_reason = None
+            if len(wr_rows) == 1:
+                target_wr.offer_made = week_offers
+                target_wr.offer_accepted = week_accepted
+            else:
+                other_rows = [r for r in wr_rows if r.id != target_wr.id]
+                other_made = sum(r.offer_made or 0 for r in other_rows)
+                if other_made <= week_offers:
+                    target_wr.offer_made = week_offers - other_made
+                else:
+                    target_wr.offer_made = 0
+                    excess = other_made - week_offers
+                    for r in reversed(other_rows):
+                        if excess <= 0:
+                            break
+                        cur_v = r.offer_made or 0
+                        dec = min(cur_v, excess)
+                        r.offer_made = cur_v - dec
+                        excess -= dec
+
+                other_acc = sum(r.offer_accepted or 0 for r in other_rows)
+                if other_acc <= week_accepted:
+                    target_wr.offer_accepted = week_accepted - other_acc
+                else:
+                    target_wr.offer_accepted = 0
+                    excess = other_acc - week_accepted
+                    for r in reversed(other_rows):
+                        if excess <= 0:
+                            break
+                        cur_v = r.offer_accepted or 0
+                        dec = min(cur_v, excess)
+                        r.offer_accepted = cur_v - dec
+                        excess -= dec
+
+            if week_rejection_reason:
+                target_wr.offer_rejection_reason = week_rejection_reason
+            elif allow_clear_reason:
+                for r in wr_rows:
+                    r.offer_rejection_reason = None
 
         await self.db.flush()
 
@@ -884,15 +1086,46 @@ class CandidateEventService:
                 ).where(WeeklyReport.vacancy_id == vacancy.id)
             )
         ).one()
-        vacancy.offer_made = max(vacancy.offer_made or 0, int(all_totals[0] or 0))
-        vacancy.offer_accepted_cnt = max(vacancy.offer_accepted_cnt or 0, int(all_totals[1] or 0))
+        vacancy.offer_made = max(0, int(all_totals[0] or 0))
+        vacancy.offer_accepted_cnt = max(0, int(all_totals[1] or 0))
+
+    async def get_latest_candidate_for_vacancy(
+        self,
+        vacancy_id: int,
+        current_user: User,
+    ) -> dict[str, Any]:
+        vacancy = await self.load_vacancy_full(vacancy_id)
+        if not vacancy:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Вакансия не найдена",
+            )
+        accessible_ids = await self.get_accessible_vacancy_ids(current_user)
+        if accessible_ids is not None and vacancy.id not in accessible_ids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Нет доступа к этой вакансии",
+            )
+        latest = (
+            await self.db.execute(
+                select(VacancyCandidateEvent)
+                .options(selectinload(VacancyCandidateEvent.vacancy).selectinload(Vacancy.it_role))
+                .where(VacancyCandidateEvent.vacancy_id == vacancy_id)
+                .order_by(VacancyCandidateEvent.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        return {
+            "event": latest,
+            "is_active": bool(latest is not None and latest.stage not in REJECTED_STAGES),
+        }
 
     async def create_event(
         self,
         payload: CandidateEventCreate,
         current_user: User,
     ) -> VacancyCandidateEvent:
-        stage = (payload.stage or "").strip()
+        stage = normalize_candidate_stage(payload.stage)
         if stage not in VALID_CANDIDATE_STAGES:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -960,8 +1193,24 @@ class CandidateEventService:
             else _parse_snap_str(vacancy.city_text)
         )
 
-        ev_date, week_num, yr = resolve_event_week(payload.event_date)
+        if payload.report_week_number and payload.report_year:
+            week_num = int(payload.report_week_number)
+            yr = int(payload.report_year)
+            if payload.event_date:
+                ev_date = payload.event_date
+            else:
+                today = local_today()
+                cur_iso = today.isocalendar()
+                if int(cur_iso[0]) == yr and int(cur_iso[1]) == week_num:
+                    ev_date = today
+                else:
+                    ev_date = _iso_week_monday(yr, week_num) + timedelta(days=4)
+        else:
+            ev_date, week_num, yr = resolve_event_week(payload.event_date)
+
+        exit_dt = payload.exit_date
         is_offer_val = infer_is_offer(stage, payload.is_offer)
+        comment_clean = _parse_snap_str(payload.comment)
 
         event = VacancyCandidateEvent(
             vacancy_id=vacancy.id,
@@ -991,9 +1240,10 @@ class CandidateEventService:
                 else None
             ),
             event_date=ev_date,
+            exit_date=exit_dt,
             week_number=week_num,
             year=yr,
-            comment=_parse_snap_str(payload.comment),
+            comment=comment_clean,
             created_by_id=current_user.id,
             created_by_name=current_user.full_name,
             is_migrated=False,
@@ -1012,7 +1262,9 @@ class CandidateEventService:
                 stage=stage,
                 offer_rejection_reason=event.offer_rejection_reason,
                 event_date=ev_date,
+                exit_date=exit_dt,
             )
+            _apply_comment_to_vacancy(vacancy, comment_clean, old_comment=None)
 
         await self.db.flush()
         if payload.sync_vacancy_card:
@@ -1059,9 +1311,33 @@ class CandidateEventService:
 
         from services.vacancy_history_service import VacancyHistoryService
         old_fields = VacancyHistoryService.build_candidate_event_fields(event)
+        old_vacancy_id = event.vacancy_id
+        old_week = event.week_number
+        old_year = event.year
+        old_comment = event.comment
+        old_vac_label = f"#{event.vacancy_code or event.vacancy_id} {event.position_name}" if event.vacancy_id else "—"
 
         update_data = payload.model_dump(exclude_unset=True)
-        sync_card = bool(update_data.pop("sync_vacancy_card", False))
+        sync_card = bool(update_data.pop("sync_vacancy_card", True))
+        target_vacancy_id = update_data.pop("vacancy_id", None)
+
+        old_vacancy = await self.load_vacancy_full(old_vacancy_id) if old_vacancy_id else None
+        transferred = target_vacancy_id is not None and target_vacancy_id != old_vacancy_id
+        new_vacancy = old_vacancy
+        if transferred:
+            new_vacancy = await self.load_vacancy_full(target_vacancy_id)
+            if not new_vacancy:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Целевая вакансия не найдена",
+                )
+            await self.ensure_vacancy_write_access(new_vacancy, current_user)
+            new_vac_status_val = new_vacancy.status.value if new_vacancy.status else None
+            if new_vac_status_val in ("Hold", "Отмена"):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Нельзя перенести кандидата в вакансию со статусом «{new_vac_status_val}»",
+                )
 
         if "candidate_name" in update_data:
             cand_name = normalize_candidate_name(update_data["candidate_name"])
@@ -1084,6 +1360,8 @@ class CandidateEventService:
             event.comment = _parse_snap_str(update_data["comment"])
         if "offer_rejection_reason" in update_data:
             event.offer_rejection_reason = _parse_snap_str(update_data["offer_rejection_reason"])
+        if "exit_date" in update_data:
+            event.exit_date = update_data["exit_date"]
 
         if "source_id" in update_data:
             event.source_id = update_data["source_id"]
@@ -1103,7 +1381,7 @@ class CandidateEventService:
             event.co_recruiter_name = await self._resolve_user_name(co_id)
 
         if "stage" in update_data and update_data["stage"] is not None:
-            new_stage = str(update_data["stage"]).strip()
+            new_stage = normalize_candidate_stage(update_data["stage"])
             if new_stage not in VALID_CANDIDATE_STAGES:
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1125,8 +1403,72 @@ class CandidateEventService:
             event.week_number = week_num
             event.year = yr
 
-        vacancy = await self.load_vacancy_full(event.vacancy_id) if event.vacancy_id else None
+        if transferred and new_vacancy is not None:
+            event.vacancy_id = new_vacancy.id
+            event.vacancy_code = new_vacancy.vacancy_id
+            event.position_name = new_vacancy.position_name
+            event.project_id = new_vacancy.project_id
+            event.project_name = new_vacancy.project.value if new_vacancy.project else None
+            event.block_id = new_vacancy.block_id
+            event.block_name = new_vacancy.block.value if new_vacancy.block else None
+            event.admin_manager_name = new_vacancy.admin_manager.value if new_vacancy.admin_manager else None
+            event.co_recruiter_id = new_vacancy.co_recruiter_id
+            event.co_recruiter_name = new_vacancy.co_recruiter.full_name if new_vacancy.co_recruiter else None
+
+        await self.db.flush()
+
+        # Если кандидат перенесён с другой вакансии — откатываем старую вакансию и её отчёт
+        if transferred and old_vacancy is not None:
+            _apply_comment_to_vacancy(old_vacancy, None, old_comment=old_comment)
+            await self._restore_vacancy_from_remaining_events(old_vacancy)
+            await self._sync_weekly_report_from_events(
+                old_vacancy,
+                old_week,
+                old_year,
+                None,
+                current_user,
+                allow_clear_reason=True,
+            )
+            await self.db.flush()
+
+            hist_old = VacancyHistoryService(self.db)
+            new_vac_label = f"#{new_vacancy.vacancy_id or new_vacancy.id} {new_vacancy.position_name}" if new_vacancy else "—"
+            old_snap = await hist_old._snapshot_kwargs(
+                old_vacancy.id,
+                vacancy=await self.load_vacancy_full(old_vacancy.id) or old_vacancy,
+                extra={"candidate_name": event.candidate_name, "event_id": event.id},
+            )
+            self.db.add(
+                VacancyHistory(
+                    vacancy_id=old_vacancy.id,
+                    user_id=current_user.id,
+                    action_type="CANDIDATE_EVENT",
+                    changes=json.dumps(
+                        {
+                            "Перенос кандидата": {
+                                "old": f"{event.candidate_name} ({old_vac_label})",
+                                "new": f"Перенесён в {new_vac_label}",
+                            }
+                        },
+                        ensure_ascii=False,
+                    ),
+                    vacancy_snapshot=old_vacancy.position_name,
+                    **old_snap,
+                )
+            )
+
+        vacancy = new_vacancy
         if sync_card and vacancy is not None:
+            explicit_sync = set(update_data.keys())
+            if transferred:
+                explicit_sync |= {
+                    "candidate_company",
+                    "recommender_name",
+                    "city_text",
+                    "source_id",
+                    "salary_gross",
+                    "exit_date",
+                }
             await self._sync_vacancy_from_event_payload(
                 vacancy,
                 candidate_name=event.candidate_name,
@@ -1138,11 +1480,25 @@ class CandidateEventService:
                 stage=event.stage,
                 offer_rejection_reason=event.offer_rejection_reason,
                 event_date=event.event_date,
-                explicit_fields=set(update_data.keys()),
+                exit_date=event.exit_date,
+                explicit_fields=explicit_sync,
             )
+            if transferred:
+                _apply_comment_to_vacancy(vacancy, event.comment, old_comment=None)
+            elif "comment" in update_data:
+                _apply_comment_to_vacancy(vacancy, event.comment, old_comment=old_comment)
 
         await self.db.flush()
         if sync_card and vacancy is not None:
+            if not transferred and (old_week != event.week_number or old_year != event.year):
+                await self._sync_weekly_report_from_events(
+                    vacancy,
+                    old_week,
+                    old_year,
+                    None,
+                    current_user,
+                    allow_clear_reason=True,
+                )
             await self._sync_weekly_report_from_events(
                 vacancy,
                 event.week_number,
@@ -1153,15 +1509,27 @@ class CandidateEventService:
             )
             await self.db.flush()
 
-        from services.vacancy_history_service import VacancyHistoryService
         hist = VacancyHistoryService(self.db)
-        await hist.record_candidate_event(
-            vacancy=vacancy,
-            event=event,
-            user=current_user,
-            is_update=True,
-            old_fields=old_fields,
-        )
+        vacancy_reloaded = await self.load_vacancy_full(vacancy.id) if vacancy else None
+        if transferred:
+            new_vac_label = f"#{vacancy.vacancy_id or vacancy.id} {vacancy.position_name}" if vacancy else "—"
+            old_fields["Вакансия"] = old_vac_label
+            await hist.record_candidate_event(
+                vacancy=vacancy_reloaded or vacancy,
+                event=event,
+                user=current_user,
+                is_update=True,
+                old_fields=old_fields,
+                extra_changes={"Вакансия": {"old": old_vac_label, "new": new_vac_label}},
+            )
+        else:
+            await hist.record_candidate_event(
+                vacancy=vacancy_reloaded or vacancy,
+                event=event,
+                user=current_user,
+                is_update=True,
+                old_fields=old_fields,
+            )
 
         await self.db.commit()
         reloaded = (

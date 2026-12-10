@@ -416,6 +416,21 @@ async def list_candidate_events(
     }
 
 
+@router.get("/vacancies/{vacancy_id}/latest-candidate")
+async def get_latest_vacancy_candidate(
+    vacancy_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    svc = CandidateEventService(db)
+    res = await svc.get_latest_candidate_for_vacancy(vacancy_id, current_user)
+    ev = res["event"]
+    return {
+        "event": CandidateEventResponse.model_validate(ev).model_dump(mode="json") if ev is not None else None,
+        "is_active": res["is_active"],
+    }
+
+
 @router.post("/candidates", response_model=CandidateEventResponse, status_code=status.HTTP_201_CREATED)
 async def create_candidate_event(
     payload: CandidateEventCreate,
@@ -489,6 +504,7 @@ async def export_candidate_events(
 
     columns = [
         ("Дата", 13),
+        ("Дата выхода", 13),
         ("Неделя", 12),
         ("ID вакансии", 14),
         ("Вакансия", 30),
@@ -516,6 +532,7 @@ async def export_candidate_events(
     for ev in result["items"]:
         rows.append([
             ev.event_date.strftime("%d.%m.%Y") if ev.event_date else "",
+            ev.exit_date.strftime("%d.%m.%Y") if ev.exit_date else "",
             f"Нед. {ev.week_number}, {ev.year}",
             ev.vacancy_code or f"#{ev.vacancy_id or ''}",
             ev.position_name,

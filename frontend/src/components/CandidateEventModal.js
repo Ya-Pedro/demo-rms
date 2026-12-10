@@ -6,7 +6,6 @@ import {
   InputNumber,
   Select,
   DatePicker,
-  Checkbox,
   Row,
   Col,
   Tag,
@@ -28,7 +27,7 @@ export const CANDIDATE_STAGE_OPTIONS = [
   { value: 'Подготовка документов', label: 'Подготовка документов' },
   { value: 'Выход', label: 'Выход' },
   { value: 'Закрыта', label: 'Закрыта' },
-  { value: 'Отказ / снят', label: 'Отказ / снят' },
+  { value: 'Отказ финалисту', label: 'Отказ финалисту' },
 ];
 
 export const getStageTagColor = (stage) => {
@@ -44,6 +43,7 @@ export const getStageTagColor = (stage) => {
     case 'Проверка СБ':
       return 'gold';
     case 'Отказ от оффера':
+    case 'Отказ финалисту':
     case 'Отказ / снят':
       return 'red';
     default:
@@ -74,6 +74,7 @@ const CandidateEventModal = ({
   currentUser = null,
   defaultEventDate = null,
   defaultRejectionReasons = null,
+  reportWeek = null,
   fromReport = false,
 }) => {
   const { token } = theme.useToken();
@@ -84,7 +85,8 @@ const CandidateEventModal = ({
   const selectedStage = Form.useWatch('stage', form);
 
   const isEdit = Boolean(initialEvent?.id);
-  const isRejectionStage = (st) => st === 'Отказ от оффера' || st === 'Отказ / снят';
+  const isRejectionStage = (st) =>
+    st === 'Отказ от оффера' || st === 'Отказ финалисту' || st === 'Отказ / снят';
   const showRejectionReason = isRejectionStage(selectedStage);
 
   const stageItems = (stagesOptions || CANDIDATE_STAGE_OPTIONS).map((s) =>
@@ -94,6 +96,21 @@ const CandidateEventModal = ({
   const reasonItems = (rejectionReasonsOptions || []).map((r) =>
     typeof r === 'string' ? { value: r, label: r } : r
   );
+
+  const editableVacancySelectOptions = (vacanciesOptions || [])
+    .filter((v) => {
+      if (isEdit && v.id === initialEvent?.vacancy_id) return true;
+      if (v.writable === false) return false;
+      if (v.status_name === 'Hold' || v.status_name === 'Отмена') return false;
+      return true;
+    })
+    .map((v) => ({
+      value: v.id,
+      label: `${v.vacancy_id ? `[${v.vacancy_id}] ` : ''}${v.position_name}${v.project_name ? ` — ${v.project_name}` : ''}`,
+    }));
+
+  const showVacancySelect =
+    (!presetVacancy && !isEdit) || (isEdit && editableVacancySelectOptions.length > 0);
 
   useEffect(() => {
     if (!open) return;
@@ -107,11 +124,10 @@ const CandidateEventModal = ({
         source_id: initialEvent.source_id,
         salary_gross: initialEvent.salary_gross,
         owner_recruiter_id: initialEvent.owner_recruiter_id,
-        stage: initialEvent.stage,
+        stage: initialEvent.stage === 'Отказ / снят' ? 'Отказ финалисту' : initialEvent.stage,
         offer_rejection_reason: parseReasonArray(initialEvent.offer_rejection_reason),
-        event_date: initialEvent.event_date ? dayjs(initialEvent.event_date) : dayjs(),
+        exit_date: initialEvent.exit_date ? dayjs(initialEvent.exit_date) : null,
         comment: initialEvent.comment,
-        sync_vacancy_card: Boolean(fromReport),
       });
       return;
     }
@@ -134,9 +150,8 @@ const CandidateEventModal = ({
       owner_recruiter_id: defaultOwner,
       stage: presetReasons.length > 0 ? 'Отказ от оффера' : 'Оффер',
       offer_rejection_reason: presetReasons,
-      event_date: defaultEventDate ? dayjs(defaultEventDate) : dayjs(),
+      exit_date: null,
       comment: '',
-      sync_vacancy_card: true,
     });
   }, [open, initialEvent, presetVacancy, currentUser, defaultEventDate, defaultRejectionReasons, fromReport, form]);
 
@@ -188,21 +203,33 @@ const CandidateEventModal = ({
         owner_recruiter_id: values.owner_recruiter_id ?? null,
         stage: values.stage,
         offer_rejection_reason: reasons.length > 0 ? reasons.join(', ') : null,
-        event_date: values.event_date ? values.event_date.format('YYYY-MM-DD') : null,
+        exit_date: values.exit_date ? values.exit_date.format('YYYY-MM-DD') : null,
         comment: values.comment?.trim() || null,
-        sync_vacancy_card: Boolean(values.sync_vacancy_card),
+        sync_vacancy_card: true,
       };
 
       let saved;
       if (isEdit) {
+        if (values.vacancy_id && values.vacancy_id !== initialEvent.vacancy_id) {
+          payload.vacancy_id = values.vacancy_id;
+        }
         const res = await api.patch(`/events/candidates/${initialEvent.id}`, payload);
         saved = res.data;
-        message.success('Запись обновлена');
+        message.success(
+          payload.vacancy_id ? 'Кандидат перенесён и обновлён' : 'Запись обновлена'
+        );
       } else {
-        const res = await api.post('/events/candidates', {
+        const createPayload = {
           vacancy_id: presetVacancy?.id ?? values.vacancy_id,
           ...payload,
-        });
+        };
+        if (reportWeek?.week && reportWeek?.year) {
+          createPayload.report_week_number = reportWeek.week;
+          createPayload.report_year = reportWeek.year;
+        } else if (defaultEventDate) {
+          createPayload.event_date = dayjs(defaultEventDate).format('YYYY-MM-DD');
+        }
+        const res = await api.post('/events/candidates', createPayload);
         saved = res.data;
         message.success('Кандидат зафиксирован');
       }
@@ -223,7 +250,7 @@ const CandidateEventModal = ({
 
   return (
     <Modal
-      title={isEdit ? 'Редактирование события' : 'Фиксация финалиста / оффера'}
+      title="Фиксация финалиста / оффера"
       open={open}
       onCancel={onCancel}
       onOk={handleOk}
@@ -233,7 +260,7 @@ const CandidateEventModal = ({
       width={620}
       destroyOnClose
     >
-      {(presetVacancy || isEdit) && (
+      {!showVacancySelect && (presetVacancy || isEdit) && (
         <div
           style={{
             marginBottom: 14,
@@ -271,7 +298,7 @@ const CandidateEventModal = ({
           }
         }}
       >
-        {!presetVacancy && !isEdit && (
+        {showVacancySelect && (
           <Form.Item
             name="vacancy_id"
             label="Вакансия"
@@ -282,12 +309,7 @@ const CandidateEventModal = ({
               optionFilterProp="label"
               placeholder="Выберите вакансию"
               onChange={handleVacancyChange}
-              options={(vacanciesOptions || [])
-                .filter((v) => v.writable !== false)
-                .map((v) => ({
-                  value: v.id,
-                  label: `${v.vacancy_id ? `[${v.vacancy_id}] ` : ''}${v.position_name}${v.project_name ? ` — ${v.project_name}` : ''}`,
-                }))}
+              options={editableVacancySelectOptions}
             />
           </Form.Item>
         )}
@@ -329,8 +351,8 @@ const CandidateEventModal = ({
             </Form.Item>
           </Col>
           <Col xs={24} sm={12}>
-            <Form.Item name="event_date" label="Дата события">
-              <DatePicker format="DD.MM.YYYY" style={{ width: '100%' }} allowClear={false} />
+            <Form.Item name="exit_date" label="Дата выхода">
+              <DatePicker format="DD.MM.YYYY" style={{ width: '100%' }} allowClear placeholder="Выберите дату выхода" />
             </Form.Item>
           </Col>
         </Row>
@@ -391,12 +413,8 @@ const CandidateEventModal = ({
           <Input placeholder="Откуда кандидат" />
         </Form.Item>
 
-        <Form.Item name="comment" label="Комментарий" style={{ marginBottom: 8 }}>
+        <Form.Item name="comment" label="Комментарий" style={{ marginBottom: 0 }}>
           <Input.TextArea rows={2} placeholder="Краткие детали по кандидату или офферу" />
-        </Form.Item>
-
-        <Form.Item name="sync_vacancy_card" valuePropName="checked" style={{ marginBottom: 0 }}>
-          <Checkbox>Обновить карточку вакансии текущим кандидатом и этапом</Checkbox>
         </Form.Item>
       </Form>
     </Modal>

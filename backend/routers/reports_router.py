@@ -140,6 +140,40 @@ async def create_report(
     report_dict['week_start'] = week_start
     report_dict['report_date'] = datetime.now()
     report_dict['user_id'] = current_user.id
+
+    # Если офферы не переданы явно, подтягиваем автоматические значения из событий кандидатов за неделю
+    if (
+        "offer_made" not in report_data.model_fields_set
+        and "offer_accepted" not in report_data.model_fields_set
+    ):
+        from models import VacancyCandidateEvent
+        from services.candidate_event_service import (
+            ACCEPTED_STAGES,
+            REPORT_OFFER_MADE_STAGES,
+            normalize_candidate_name,
+        )
+        wk_evs = (
+            await db.execute(
+                select(VacancyCandidateEvent)
+                .where(
+                    VacancyCandidateEvent.vacancy_id == vacancy.id,
+                    VacancyCandidateEvent.week_number == report_data.week_number,
+                    VacancyCandidateEvent.year == report_data.year,
+                )
+                .order_by(VacancyCandidateEvent.id.asc())
+            )
+        ).scalars().all()
+        if wk_evs:
+            latest_by_c = {}
+            for ev in wk_evs:
+                n = normalize_candidate_name(ev.candidate_name)
+                latest_by_c[n.casefold() if n else f"__id_{ev.id}"] = ev
+            report_dict['offer_made'] = sum(
+                1 for e in latest_by_c.values() if e.stage in REPORT_OFFER_MADE_STAGES
+            )
+            report_dict['offer_accepted'] = sum(
+                1 for e in latest_by_c.values() if e.stage in ACCEPTED_STAGES
+            )
     
     new_report = WeeklyReport(**report_dict)
     db.add(new_report)

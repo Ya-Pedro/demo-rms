@@ -371,6 +371,7 @@ class VacancyCandidateEvent(Base):
 
     # Даты и отчётная неделя
     event_date             = Column(Date, nullable=False, index=True)
+    exit_date              = Column(Date, nullable=True, comment="Дата выхода кандидата")
     week_number            = Column(Integer, nullable=False, index=True)
     year                   = Column(Integer, nullable=False, index=True)
 

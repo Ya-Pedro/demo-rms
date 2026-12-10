@@ -550,7 +550,7 @@ async def test_all_filters_search_timezone_and_exports_every_role(cross_ctx):
         {"vacancy_id": v_alpha["id"], "candidate_name": "Ирина Принят", "stage": "Оффер принят", "event_date": "2026-12-03", "owner_recruiter_id": 3},
         {"vacancy_id": v_beta["id"], "candidate_name": "Николай Выход", "stage": "Выход", "event_date": "2026-12-04", "owner_recruiter_id": 4},
         {"vacancy_id": v_beta["id"], "candidate_name": "Елена Отказ", "stage": "Отказ от оффера", "offer_rejection_reason": "Контроффер от текущего работодателя", "event_date": "2026-12-04", "owner_recruiter_id": 4},
-        {"vacancy_id": v_beta["id"], "candidate_name": "Павел Снят", "stage": "Отказ / снят", "offer_rejection_reason": "Зарплатные ожидания", "event_date": "2026-12-04", "owner_recruiter_id": 4},
+        {"vacancy_id": v_beta["id"], "candidate_name": "Павел Снят", "stage": "Отказ финалисту", "offer_rejection_reason": "Зарплатные ожидания", "event_date": "2026-12-04", "owner_recruiter_id": 4},
     ]
     for ev_payload in seed_events:
         r = await client.post("/api/events/candidates", headers=_hdr(1), json={**ev_payload, "sync_vacancy_card": False})
@@ -566,7 +566,7 @@ async def test_all_filters_search_timezone_and_exports_every_role(cross_ctx):
     accepted_tile = (await client.get("/api/events/candidates?stage=Оффер принят&stage=Подготовка документов&stage=Выход", headers=_hdr(1))).json()
     assert accepted_tile["total"] == all_cands["summary"]["accepted"] == 2
 
-    rejected_tile = (await client.get("/api/events/candidates?stage=Отказ от оффера&stage=Отказ / снят", headers=_hdr(1))).json()
+    rejected_tile = (await client.get("/api/events/candidates?stage=Отказ от оффера&stage=Отказ финалисту", headers=_hdr(1))).json()
     assert rejected_tile["total"] == all_cands["summary"]["rejected"] == 2
 
     # 2. Mixed-case Cyrillic search, rejection_reason, project_id, owner_recruiter_id, date range
@@ -1652,7 +1652,7 @@ async def test_events_both_tabs_column_sorting_and_export(cross_ctx):
         {
             "vacancy_id": v4["id"],
             "candidate_name": "Алексеев Иван",
-            "stage": "Отказ / снят",
+            "stage": "Отказ финалисту",
             "offer_rejection_reason": "Зарплата ниже ожиданий",
             "event_date": "2026-10-10",
             "comment": None,
@@ -1748,9 +1748,9 @@ async def test_events_both_tabs_column_sorting_and_export(cross_ctx):
 
     # 7. stage asc & desc
     c_stage_asc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "stage", "sort_order": "asc"})).json()["items"]
-    assert [x["stage"] for x in c_stage_asc] == ["Выход", "Отказ / снят", "Отказ от оффера", "Проверка СБ"]
+    assert [x["stage"] for x in c_stage_asc] == ["Выход", "Отказ от оффера", "Отказ финалисту", "Проверка СБ"]
     c_stage_desc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "stage", "sort_order": "desc"})).json()["items"]
-    assert [x["stage"] for x in c_stage_desc] == ["Проверка СБ", "Отказ от оффера", "Отказ / снят", "Выход"]
+    assert [x["stage"] for x in c_stage_desc] == ["Проверка СБ", "Отказ финалисту", "Отказ от оффера", "Выход"]
 
     # 8. offer_rejection_reason asc & desc (NULLS LAST!)
     c_rej_asc = (await client.get("/api/events/candidates", headers=_hdr(1), params={"sort_by": "offer_rejection_reason", "sort_order": "asc"})).json()["items"]
@@ -1907,3 +1907,359 @@ async def test_events_both_tabs_column_sorting_and_export(cross_ctx):
     assert len(exported_dts) == len(h_asc)
     parsed_dts = [datetime.strptime(s, "%d.%m.%Y %H:%M") for s in exported_dts]
     assert parsed_dts == sorted(parsed_dts)
+
+
+@pytest.mark.asyncio
+async def test_section3_report_automation_rejection_reset_comments_exit_date_and_transfer(cross_ctx):
+    """End-to-end verification of Section 3 (items 3.2 - 3.9):
+    - 3.2: Automated offer_made & offer_accepted without duplication, plus decrement on rejection.
+    - 3.4: Rejection (Отказ от оффера / Отказ финалисту) resets vacancy to Открыта & latest-candidate is_active=False;
+           active stages keep latest-candidate is_active=True for prefilled editing.
+    - 3.5: Candidate comment appends to vacancy.comment, updates cleanly in-place, recruiter can still edit freely.
+    - 3.6: Weekly finalists scoped strictly to added week; transferring candidate to another vacancy rolls back old
+           vacancy (status/card/counts/comment) and applies to new vacancy; blocked on Hold/Отмена or no write access.
+    - 3.7: sync_vacancy_card defaults to True on both create and update.
+    - 3.8: exit_date ('Дата выхода') is optional, writes to vacancy.close_date, does NOT shift candidate out of
+           selected report week; editing active Выход candidate to Отказ от оффера clears close_date & offer_accepted.
+    - 3.9: Stage 'Отказ финалисту' in options (legacy 'Отказ / снят' normalized).
+    """
+    client: AsyncClient = cross_ctx["client"]
+    today = local_today()
+    iso = today.isocalendar()
+    cur_week, cur_year = int(iso[1]), int(iso[0])
+    prev_week = max(1, cur_week - 1)
+
+    # 3.9: Check /api/events/options stages list
+    opts = (await client.get("/api/events/options", headers=_hdr(1))).json()
+    assert "Отказ финалисту" in opts["stages"]
+    assert "Отказ / снят" not in opts["stages"]
+
+    # Create vacancies for recruiter 3 (Анна) + a Hold vacancy + recruiter 6's vacancy
+    v_main = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(3),
+            json={
+                "vacancy_id": "3001",
+                "position_name": "Senior Python",
+                "quantity": 1,
+                "status_id": 1,
+                "project_id": 10,
+                "recruiter_id": 3,
+                "comment": "Исходная заметка рекрутера",
+            },
+        )
+    ).json()
+    v_direct = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(3),
+            json={"vacancy_id": "3002", "position_name": "Go Developer", "quantity": 1, "status_id": 1, "recruiter_id": 3},
+        )
+    ).json()
+    v_target = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(3),
+            json={"vacancy_id": "3003", "position_name": "Target Vacancy", "quantity": 1, "status_id": 1, "recruiter_id": 3, "comment": "Заметка целевой"},
+        )
+    ).json()
+    v_hold = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={"vacancy_id": "3004", "position_name": "Hold Vacancy", "quantity": 1, "status_id": 8, "recruiter_id": 3},
+        )
+    ).json()
+    v_other_rec = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(1),
+            json={"vacancy_id": "3005", "position_name": "Foreign Vacancy", "quantity": 1, "status_id": 1, "recruiter_id": 6},
+        )
+    ).json()
+
+    async def _get_week_report(vac_id: int, wk: int = cur_week, yr: int = cur_year):
+        reps = (await client.get(f"/api/reports/vacancy/{vac_id}", headers=_hdr(1))).json()["items"]
+        return next((r for r in reps if r["week_number"] == wk and r["year"] == yr), None)
+
+    async def _get_vac_row(vac_id: int):
+        items = (await client.get("/api/vacancies", headers=_hdr(1), params={"limit": 100})).json()["items"]
+        return next(x for x in items if x["id"] == vac_id)
+
+    # Initial latest-candidate is empty / inactive
+    lat0 = (await client.get(f"/api/events/vacancies/{v_main['id']}/latest-candidate", headers=_hdr(3))).json()
+    assert lat0 == {"event": None, "is_active": False}
+
+    # --- 3.2 + 3.4 + 3.5 + 3.7 + 3.8 Step-by-step stage lifecycle on v_main ---
+    # Step A: Add candidate on 'Проверка СБ' -> offer_made=0, offer_accepted=0, close_date=None, comment appended
+    c1 = (
+        await client.post(
+            "/api/events/candidates",
+            headers=_hdr(3),
+            json={
+                "vacancy_id": v_main["id"],
+                "candidate_name": "Смирнов Алексей",
+                "stage": "Проверка СБ",
+                "source_id": 30,
+                "salary_gross": 280000,
+                "city_text": "Казань",
+                "recommender_name": "Рекомендатель 1",
+                "comment": "Проходит СБ",
+                "report_week_number": cur_week,
+                "report_year": cur_year,
+            },
+        )
+    ).json()
+    assert c1["exit_date"] is None
+    assert c1["week_number"] == cur_week and c1["year"] == cur_year
+    v_now = await _get_vac_row(v_main["id"])
+    assert v_now["status"]["value"] == "Проверка СБ"
+    assert v_now["close_date"] is None
+    assert v_now["comment"] == "Исходная заметка рекрутера\nПроходит СБ"
+    assert v_now["offer_made"] == 0 and v_now["offer_accepted"] == 0 and v_now["offer_accepted_cnt"] == 0
+
+    # latest-candidate must be active for prefilling
+    lat1 = (await client.get(f"/api/events/vacancies/{v_main['id']}/latest-candidate", headers=_hdr(3))).json()
+    assert lat1["is_active"] is True
+    assert lat1["event"]["id"] == c1["id"]
+
+    # Step B: Advance same candidate to 'Согласование фин условий' -> offer_made=1, offer_accepted=0
+    assert (
+        await client.patch(
+            f"/api/events/candidates/{c1['id']}",
+            headers=_hdr(3),
+            json={"stage": "Согласование фин условий", "comment": "Согласуем 300к"},
+        )
+    ).status_code == 200
+    wr = await _get_week_report(v_main["id"])
+    assert wr["offer_made"] == 1 and wr["offer_accepted"] == 0
+    v_now = await _get_vac_row(v_main["id"])
+    assert v_now["status"]["value"] == "Согласование фин условий"
+    assert v_now["offer_made"] == 1 and v_now["offer_accepted"] == 0 and v_now["offer_accepted_cnt"] == 0
+    # 3.5: Old candidate comment replaced in-place (not duplicated), recruiter note preserved!
+    assert v_now["comment"] == "Исходная заметка рекрутера\nСогласуем 300к"
+
+    # Step C: Advance to 'Оффер' -> STILL offer_made=1, offer_accepted=0 (no duplication!)
+    assert (await client.patch(f"/api/events/candidates/{c1['id']}", headers=_hdr(3), json={"stage": "Оффер"})).status_code == 200
+    wr = await _get_week_report(v_main["id"])
+    assert wr["offer_made"] == 1 and wr["offer_accepted"] == 0
+
+    # Step D: Advance to 'Оффер принят' -> offer_made=1, offer_accepted=1
+    assert (await client.patch(f"/api/events/candidates/{c1['id']}", headers=_hdr(3), json={"stage": "Оффер принят"})).status_code == 200
+    wr = await _get_week_report(v_main["id"])
+    assert wr["offer_made"] == 1 and wr["offer_accepted"] == 1
+
+    # Step E: Advance to 'Подготовка документов' -> STILL offer_made=1, offer_accepted=1 (no duplication!)
+    assert (await client.patch(f"/api/events/candidates/{c1['id']}", headers=_hdr(3), json={"stage": "Подготовка документов"})).status_code == 200
+    wr = await _get_week_report(v_main["id"])
+    assert wr["offer_made"] == 1 and wr["offer_accepted"] == 1
+
+    # Step F: Advance to 'Выход' + set future exit_date ('Дата выхода') = 2027-01-20!
+    # Must write to vacancy.close_date WITHOUT moving event out of cur_week!
+    future_exit = "2027-01-20"
+    upd_exit = await client.patch(
+        f"/api/events/candidates/{c1['id']}",
+        headers=_hdr(3),
+        json={"stage": "Выход", "exit_date": future_exit},
+    )
+    assert upd_exit.status_code == 200
+    assert upd_exit.json()["exit_date"] == future_exit
+    assert upd_exit.json()["week_number"] == cur_week and upd_exit.json()["year"] == cur_year
+    wr = await _get_week_report(v_main["id"])
+    assert wr["offer_made"] == 1 and wr["offer_accepted"] == 1
+    v_now = (await client.get(f"/api/vacancies/{v_main['id']}", headers=_hdr(3))).json()
+    assert v_now["status"]["value"] == "Выход"
+    assert v_now["close_date"] == future_exit
+
+    # Saving report manual counters (PATCH without offer fields) must preserve offer_made=1, offer_accepted=1
+    assert (
+        await client.patch(
+            f"/api/reports/{wr['id']}",
+            headers=_hdr(3),
+            json={"resumes_sent": 7, "candidates_agreed": 3, "interviews_conducted": 2, "interviews_planned": 1},
+        )
+    ).status_code == 200
+    wr_after = await _get_week_report(v_main["id"])
+    assert wr_after["resumes_sent"] == 7
+    assert wr_after["offer_made"] == 1 and wr_after["offer_accepted"] == 1
+
+    # 3.8 Excel export includes 'Дата выхода'
+    exp_x = await client.get("/api/events/candidates/export", headers=_hdr(1), params={"vacancy_id": v_main["id"]})
+    assert exp_x.status_code == 200
+    wb_x = openpyxl.load_workbook(io.BytesIO(exp_x.content))
+    ws_x = wb_x.active
+    hdr_x = [ws_x.cell(1, col).value for col in range(1, ws_x.max_column + 1)]
+    assert "Дата выхода" in hdr_x
+    assert ws_x.cell(2, hdr_x.index("Дата выхода") + 1).value == "20.01.2027"
+
+    # 3.6 Weekly finalists list shows candidate ONLY in cur_week, NOT in prev_week
+    wk_cur_list = (await client.get("/api/events/candidates", headers=_hdr(3), params={"vacancy_id": v_main["id"], "week_number": cur_week, "year": cur_year})).json()["items"]
+    wk_prev_list = (await client.get("/api/events/candidates", headers=_hdr(3), params={"vacancy_id": v_main["id"], "week_number": prev_week, "year": cur_year})).json()["items"]
+    assert [x["id"] for x in wk_cur_list] == [c1["id"]]
+    assert wk_prev_list == []
+
+    # 3.8 #2: latest-candidate is STILL active (Выход), so recruiter can immediately switch to Отказ от оффера!
+    lat_exit = (await client.get(f"/api/events/vacancies/{v_main['id']}/latest-candidate", headers=_hdr(3))).json()
+    assert lat_exit["is_active"] is True and lat_exit["event"]["stage"] == "Выход"
+
+    # Step G: Switch to 'Отказ от оффера' -> offer_accepted MUST drop 1 -> 0, offer_made stays 1,
+    # vacancy resets to 'Открыта', active candidate fields & close_date cleared, latest-candidate is_active=False!
+    assert (
+        await client.patch(
+            f"/api/events/candidates/{c1['id']}",
+            headers=_hdr(3),
+            json={"stage": "Отказ от оффера", "offer_rejection_reason": "Контроффер"},
+        )
+    ).status_code == 200
+    wr = await _get_week_report(v_main["id"])
+    assert wr["offer_made"] == 1 and wr["offer_accepted"] == 0
+    assert wr["offer_rejection_reason"] == "Контроффер"
+    v_now = await _get_vac_row(v_main["id"])
+    assert v_now["status"]["value"] == "Открыта"
+    assert v_now["candidate_name"] is None
+    assert v_now["salary_gross"] is None
+    assert v_now["city_text"] is None
+    assert v_now["recommender_name"] is None
+    assert v_now["source_id"] is None
+    assert v_now["close_date"] is None
+    assert v_now["offer_made"] == 1 and v_now["offer_accepted"] == 0 and v_now["offer_accepted_cnt"] == 0
+    lat_rej = (await client.get(f"/api/events/vacancies/{v_main['id']}/latest-candidate", headers=_hdr(3))).json()
+    assert lat_rej["is_active"] is False
+
+    # Step H: Add 2nd candidate on same week jumping STRAIGHT to 'Подготовка документов' ->
+    # total for week becomes offer_made=2, offer_accepted=1!
+    c2 = (
+        await client.post(
+            "/api/events/candidates",
+            headers=_hdr(3),
+            json={
+                "vacancy_id": v_main["id"],
+                "candidate_name": "Кузнецов Дмитрий",
+                "stage": "Подготовка документов",
+                "salary_gross": 310000,
+                "report_week_number": cur_week,
+                "report_year": cur_year,
+            },
+        )
+    ).json()
+    wr = await _get_week_report(v_main["id"])
+    assert wr["offer_made"] == 2 and wr["offer_accepted"] == 1
+    v_now = await _get_vac_row(v_main["id"])
+    assert v_now["status"]["value"] == "Подготовка документов"
+    assert v_now["candidate_name"] == "Кузнецов Дмитрий"
+    assert v_now["offer_made"] == 2 and v_now["offer_accepted"] == 1 and v_now["offer_accepted_cnt"] == 1
+
+    # --- Direct jump to 'Выход' + switch to 'Отказ финалисту' (and legacy alias 'Отказ / снят') on v_direct ---
+    c_dir = (
+        await client.post(
+            "/api/events/candidates",
+            headers=_hdr(3),
+            json={
+                "vacancy_id": v_direct["id"],
+                "candidate_name": "Морозов Павел",
+                "stage": "Выход",
+                "exit_date": "2027-02-01",
+                "comment": "Выходит 1 февраля",
+                "report_week_number": cur_week,
+                "report_year": cur_year,
+            },
+        )
+    ).json()
+    wr_d = await _get_week_report(v_direct["id"])
+    assert wr_d["offer_made"] == 1 and wr_d["offer_accepted"] == 1
+    assert (await client.get(f"/api/vacancies/{v_direct['id']}", headers=_hdr(3))).json()["close_date"] == "2027-02-01"
+
+    # Switch to legacy 'Отказ / снят' -> normalized to 'Отказ финалисту', BOTH offer_made & offer_accepted drop to 0, vacancy -> 'Открыта'!
+    upd_rej_fin = await client.patch(
+        f"/api/events/candidates/{c_dir['id']}",
+        headers=_hdr(3),
+        json={"stage": "Отказ / снят", "offer_rejection_reason": "Не прошёл финал"},
+    )
+    assert upd_rej_fin.status_code == 200
+    assert upd_rej_fin.json()["stage"] == "Отказ финалисту"
+    wr_d = await _get_week_report(v_direct["id"])
+    assert wr_d["offer_made"] == 0 and wr_d["offer_accepted"] == 0
+    v_d_now = await _get_vac_row(v_direct["id"])
+    assert v_d_now["status"]["value"] == "Открыта"
+    assert v_d_now["candidate_name"] is None and v_d_now["close_date"] is None
+    assert v_d_now["offer_made"] == 0 and v_d_now["offer_accepted"] == 0 and v_d_now["offer_accepted_cnt"] == 0
+    assert (await client.get(f"/api/events/vacancies/{v_direct['id']}/latest-candidate", headers=_hdr(3))).json()["is_active"] is False
+
+    # --- 3.6 Transfer candidate (c_tr) from v_direct to v_target ---
+    c_tr = (
+        await client.post(
+            "/api/events/candidates",
+            headers=_hdr(3),
+            json={
+                "vacancy_id": v_direct["id"],
+                "candidate_name": "Переносимый Кандидат",
+                "stage": "Выход",
+                "salary_gross": 350000,
+                "city_text": "Москва",
+                "exit_date": "2027-03-01",
+                "comment": "Ошибочно добавлен не туда",
+                "report_week_number": cur_week,
+                "report_year": cur_year,
+            },
+        )
+    ).json()
+    assert (await _get_week_report(v_direct["id"]))["offer_made"] == 1
+    assert (await _get_week_report(v_direct["id"]))["offer_accepted"] == 1
+
+    # Transfer to Hold vacancy -> 403
+    assert (
+        await client.patch(f"/api/events/candidates/{c_tr['id']}", headers=_hdr(3), json={"vacancy_id": v_hold["id"]})
+    ).status_code == 403
+    # Transfer to inaccessible recruiter's vacancy -> 403
+    assert (
+        await client.patch(f"/api/events/candidates/{c_tr['id']}", headers=_hdr(3), json={"vacancy_id": v_other_rec["id"]})
+    ).status_code == 403
+
+    # Valid transfer to v_target!
+    tr_res = await client.patch(
+        f"/api/events/candidates/{c_tr['id']}",
+        headers=_hdr(3),
+        json={"vacancy_id": v_target["id"]},
+    )
+    assert tr_res.status_code == 200, tr_res.text
+    assert tr_res.json()["vacancy_id"] == v_target["id"]
+    assert tr_res.json()["vacancy_code"] == v_target["vacancy_id"]
+
+    # Old vacancy v_direct must be rolled back completely!
+    wr_old = await _get_week_report(v_direct["id"])
+    assert wr_old["offer_made"] == 0 and wr_old["offer_accepted"] == 0
+    v_old_now = await _get_vac_row(v_direct["id"])
+    assert v_old_now["status"]["value"] == "Открыта"
+    assert v_old_now["candidate_name"] is None and v_old_now["close_date"] is None
+    assert v_old_now["offer_made"] == 0 and v_old_now["offer_accepted"] == 0 and v_old_now["offer_accepted_cnt"] == 0
+    assert "Ошибочно добавлен не туда" not in (v_old_now["comment"] or "")
+
+    # New vacancy v_target must receive candidate, status, close_date, comment, and offer counters!
+    wr_new = await _get_week_report(v_target["id"])
+    assert wr_new["offer_made"] == 1 and wr_new["offer_accepted"] == 1
+    v_tgt_now = await _get_vac_row(v_target["id"])
+    assert v_tgt_now["status"]["value"] == "Выход"
+    assert v_tgt_now["candidate_name"] == "Переносимый Кандидат"
+    assert v_tgt_now["salary_gross"] == 350000
+    assert v_tgt_now["city_text"] == "Москва"
+    assert v_tgt_now["close_date"] == "2027-03-01"
+    assert v_tgt_now["comment"] == "Заметка целевой\nОшибочно добавлен не туда"
+    assert v_tgt_now["offer_made"] == 1 and v_tgt_now["offer_accepted"] == 1 and v_tgt_now["offer_accepted_cnt"] == 1
+
+    # 3.5 Recruiter can freely edit/delete parts of vacancy.comment
+    assert (
+        await client.patch(f"/api/vacancies/{v_target['id']}", headers=_hdr(3), json={"comment": "Только актуальная заметка"})
+    ).status_code == 200
+    assert (await client.get(f"/api/vacancies/{v_target['id']}", headers=_hdr(3))).json()["comment"] == "Только актуальная заметка"
+
+    # Dashboards funnel & status counts remain 100% consistent!
+    dash = (await client.get("/api/dashboards/metrics", headers=_hdr(1))).json()
+    fmap = _extract_funnel_map(dash)
+    assert fmap["Оффер сделан"] == 3  # v_main (2) + v_target (1) + v_direct (0)
+    assert fmap["Оффер принят"] == 2  # v_main (1) + v_target (1) + v_direct (0)
+    c6 = {x["status"]: x["value"] for x in dash["chart6_statuses"]}
+    assert c6["Подготовка документов"] == 1
+    assert c6["Выход"] == 1
+    assert c6["Открыта"] == 2  # v_direct (rolled back) + v_other_rec
+    assert c6["Hold"] == 1

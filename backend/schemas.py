@@ -535,10 +535,20 @@ CANDIDATE_FINAL_STAGES = [
     "Подготовка документов",
     "Выход",
     "Закрыта",
-    "Отказ / снят",
+    "Отказ финалисту",
 ]
 
 OFFER_STAGES = {
+    "Оффер",
+    "Оффер принят",
+    "Отказ от оффера",
+    "Подготовка документов",
+    "Выход",
+    "Закрыта",
+}
+
+REPORT_OFFER_MADE_STAGES = {
+    "Согласование фин условий",
     "Оффер",
     "Оффер принят",
     "Отказ от оффера",
@@ -562,6 +572,9 @@ class CandidateEventCreate(BaseModel):
     is_offer: Optional[bool] = None
     offer_rejection_reason: Optional[Union[str, List[str]]] = None
     event_date: Optional[date] = None
+    exit_date: Optional[date] = None
+    report_week_number: Optional[int] = None
+    report_year: Optional[int] = None
     comment: Optional[str] = None
     sync_vacancy_card: bool = True
 
@@ -572,6 +585,7 @@ class CandidateEventCreate(BaseModel):
 
 
 class CandidateEventUpdate(BaseModel):
+    vacancy_id: Optional[int] = None
     candidate_name: Optional[str] = None
     candidate_company: Optional[str] = None
     recommender_name: Optional[str] = None
@@ -584,8 +598,9 @@ class CandidateEventUpdate(BaseModel):
     is_offer: Optional[bool] = None
     offer_rejection_reason: Optional[Union[str, List[str]]] = None
     event_date: Optional[date] = None
+    exit_date: Optional[date] = None
     comment: Optional[str] = None
-    sync_vacancy_card: bool = False
+    sync_vacancy_card: bool = True
 
     @field_validator("offer_rejection_reason", mode="before")
     @classmethod
@@ -622,6 +637,7 @@ class CandidateEventResponse(BaseModel):
     is_offer: bool = False
     offer_rejection_reason: Optional[str] = None
     event_date: date
+    exit_date: Optional[date] = None
     week_number: int
     year: int
     comment: Optional[str] = None

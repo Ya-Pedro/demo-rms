@@ -198,12 +198,15 @@ const DashboardPage = () => {
 
   const [editingReportId, setEditingReportId] = useState(null);
   const [reportCandidateEvents, setReportCandidateEvents] = useState([]);
+  const [eventVacancies, setEventVacancies] = useState([]);
+  const [candPrefillLoading, setCandPrefillLoading] = useState(false);
   const [candModalState, setCandModalState] = useState({
     open: false,
     initialEvent: null,
     presetVacancy: null,
     defaultEventDate: null,
     defaultRejectionReasons: null,
+    reportWeek: null,
     fromReport: false,
   });
 
@@ -513,6 +516,55 @@ const DashboardPage = () => {
     }
   }, []);
 
+  const loadEventVacancies = useCallback(async () => {
+    try {
+      const res = await api.get('/events/options');
+      if (Array.isArray(res.data?.vacancies)) {
+        setEventVacancies(res.data.vacancies);
+      }
+    } catch {
+      // ignore options fetch failure
+    }
+  }, []);
+
+  const handleOpenAddCandidateFromReport = async () => {
+    if (!reportVacancy || !isReportEditable) return;
+    const periodVal = reportForm.getFieldValue('week_period') || '';
+    const [yr, wk] = periodVal.split('-').map(Number);
+    const curYr = dayjs().year();
+    const curWk = dayjs().isoWeek();
+    const defDate =
+      yr === curYr && wk === curWk
+        ? dayjs()
+        : yr && wk
+          ? dayjs().year(yr).isoWeek(wk).startOf('isoWeek').add(4, 'day')
+          : dayjs();
+    const reportWeekObj = yr && wk ? { week: wk, year: yr } : null;
+
+    setCandPrefillLoading(true);
+    let activeEvent = null;
+    try {
+      const res = await api.get(`/events/vacancies/${reportVacancy.id}/latest-candidate`);
+      if (res.data?.is_active && res.data?.event) {
+        activeEvent = res.data.event;
+      }
+    } catch {
+      // fallback to empty create form
+    } finally {
+      setCandPrefillLoading(false);
+    }
+
+    setCandModalState({
+      open: true,
+      initialEvent: activeEvent,
+      presetVacancy: reportVacancy,
+      defaultEventDate: defDate,
+      defaultRejectionReasons: null,
+      reportWeek: reportWeekObj,
+      fromReport: true,
+    });
+  };
+
   const handleReportClick = async (vacancy) => {
     setReportVacancy(vacancy);
     setEditingReportId(null);
@@ -521,6 +573,7 @@ const DashboardPage = () => {
     const weekPeriod = `${currentYear}-${currentWeek}`;
     setIsReportWeekEditable(checkWeekEditable(weekPeriod));
     loadReportCandidates(vacancy.id, currentWeek, currentYear);
+    loadEventVacancies();
 
     reportForm.resetFields();
     reportForm.setFieldsValue({
@@ -531,15 +584,8 @@ const DashboardPage = () => {
       interviews_conducted: 0,
       offer_made: 0,
       offer_accepted: 0,
-      offer_rejection_reason: null,
     });
     setReportModalVisible(true);
-
-    const parseRejectionReasons = (val) => {
-      if (!val) return [];
-      if (Array.isArray(val)) return val;
-      return String(val).split(',').map(s => s.trim()).filter(Boolean);
-    };
 
     try {
       const res = await api.get(`/reports/vacancy/${vacancy.id}`);
@@ -554,7 +600,6 @@ const DashboardPage = () => {
           interviews_conducted: existing.interviews_conducted || 0,
           offer_made: existing.offer_made || 0,
           offer_accepted: existing.offer_accepted || 0,
-          offer_rejection_reason: parseRejectionReasons(existing.offer_rejection_reason),
         });
       }
     } catch {
@@ -565,11 +610,6 @@ const DashboardPage = () => {
   const handleWeekPeriodChange = async (value) => {
     if (!reportVacancy || !value) return;
     setIsReportWeekEditable(checkWeekEditable(value));
-    const parseRejectionReasons = (val) => {
-      if (!val) return [];
-      if (Array.isArray(val)) return val;
-      return String(val).split(',').map(s => s.trim()).filter(Boolean);
-    };
     try {
       const [year, week] = value.split('-').map(Number);
       loadReportCandidates(reportVacancy.id, week, year);
@@ -585,7 +625,6 @@ const DashboardPage = () => {
           interviews_conducted: existing.interviews_conducted || 0,
           offer_made: existing.offer_made || 0,
           offer_accepted: existing.offer_accepted || 0,
-          offer_rejection_reason: parseRejectionReasons(existing.offer_rejection_reason),
         });
         message.info('Найден существующий отчёт за эту неделю — данные загружены для редактирования');
       } else {
@@ -597,7 +636,6 @@ const DashboardPage = () => {
           interviews_conducted: 0,
           offer_made: 0,
           offer_accepted: 0,
-          offer_rejection_reason: [],
         });
       }
     } catch {
@@ -619,30 +657,19 @@ const DashboardPage = () => {
       setReportLoading(true);
       
       const [year, week] = values.week_period.split('-').map(Number);
-      
-      const formatRejectionReasons = (val) => {
-        if (Array.isArray(val)) {
-          return val.length > 0 ? val.join(', ') : null;
-        }
-        return val || null;
-      };
 
+      // offer_made, offer_accepted и offer_rejection_reason рассчитываются автоматически из финалистов
       const payload = {
         resumes_sent: values.resumes_sent || 0,
         candidates_agreed: values.candidates_agreed || 0,
         interviews_planned: values.interviews_planned || 0,
         interviews_conducted: values.interviews_conducted || 0,
-        offer_made: values.offer_made || 0,
-        offer_accepted: values.offer_accepted || 0,
-        offer_rejection_reason: formatRejectionReasons(values.offer_rejection_reason),
       };
 
       if (editingReportId) {
-
         await api.patch(`/reports/${editingReportId}`, payload);
         message.success('Отчёт обновлён.');
       } else {
-
         await api.post('/reports', {
           vacancy_id: reportVacancy.id,
           week_number: week,
@@ -869,40 +896,14 @@ const DashboardPage = () => {
                       label={<span style={{ fontSize: 13 }}>Оффер сделан</span>}
                       style={{ marginBottom: 0 }}
                     >
-                      <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-offer-made" />
+                      <InputNumber min={0} disabled style={{ width: '100%' }} data-testid="report-offer-made" />
                     </Form.Item>
                     <Form.Item
                       name="offer_accepted"
                       label={<span style={{ fontSize: 13 }}>Оффер принят</span>}
                       style={{ marginBottom: 0 }}
                     >
-                      <InputNumber min={0} disabled={!isReportEditable} style={{ width: '100%' }} data-testid="report-offer-accepted" />
-                    </Form.Item>
-                  </div>
-
-                  <div
-                    style={{
-                      marginTop: 12,
-                      paddingTop: 12,
-                      borderTop: `1px solid ${token.colorBorderSecondary}`,
-                    }}
-                  >
-                    <Form.Item
-                      name="offer_rejection_reason"
-                      label={<span style={{ fontSize: 13 }}>Причина отказа от оффера</span>}
-                      style={{ marginBottom: 0 }}
-                    >
-                      <Select
-                        mode="multiple"
-                        disabled={!isReportEditable}
-                        allowClear
-                        showSearch
-                        placeholder="Не указана"
-                        options={rejectionReasonOptions}
-                        filterOption={(input, option) =>
-                          (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
-                        }
-                      />
+                      <InputNumber min={0} disabled style={{ width: '100%' }} data-testid="report-offer-accepted" />
                     </Form.Item>
                   </div>
                 </div>
@@ -946,28 +947,10 @@ const DashboardPage = () => {
                     {isReportEditable && (
                       <Button
                         size="small"
+                        loading={candPrefillLoading}
                         icon={<PlusOutlined style={{ fontSize: 12 }} />}
                         style={{ fontSize: 13, fontWeight: 500, height: 28, padding: '0 10px' }}
-                        onClick={() => {
-                          const periodVal = reportForm.getFieldValue('week_period') || '';
-                          const [yr, wk] = periodVal.split('-').map(Number);
-                          const curYr = dayjs().year();
-                          const curWk = dayjs().isoWeek();
-                          const defDate =
-                            yr === curYr && wk === curWk
-                              ? dayjs()
-                              : yr && wk
-                                ? dayjs().year(yr).isoWeek(wk).startOf('isoWeek').add(4, 'day')
-                                : dayjs();
-                          setCandModalState({
-                            open: true,
-                            initialEvent: null,
-                            presetVacancy: reportVacancy,
-                            defaultEventDate: defDate,
-                            defaultRejectionReasons: null,
-                            fromReport: true,
-                          });
-                        }}
+                        onClick={handleOpenAddCandidateFromReport}
                       >
                         Добавить кандидата
                       </Button>
@@ -983,12 +966,15 @@ const DashboardPage = () => {
                           tabIndex={isReportEditable ? 0 : undefined}
                           onClick={() => {
                             if (!isReportEditable) return;
+                            const periodVal = reportForm.getFieldValue('week_period') || '';
+                            const [yr, wk] = periodVal.split('-').map(Number);
                             setCandModalState({
                               open: true,
                               initialEvent: ev,
                               presetVacancy: reportVacancy,
                               defaultEventDate: null,
                               defaultRejectionReasons: null,
+                              reportWeek: yr && wk ? { week: wk, year: yr } : null,
                               fromReport: true,
                             });
                           }}
@@ -996,12 +982,15 @@ const DashboardPage = () => {
                             if (!isReportEditable) return;
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
+                              const periodVal = reportForm.getFieldValue('week_period') || '';
+                              const [yr, wk] = periodVal.split('-').map(Number);
                               setCandModalState({
                                 open: true,
                                 initialEvent: ev,
                                 presetVacancy: reportVacancy,
                                 defaultEventDate: null,
                                 defaultRejectionReasons: null,
+                                reportWeek: yr && wk ? { week: wk, year: yr } : null,
                                 fromReport: true,
                               });
                             }
@@ -1326,6 +1315,7 @@ const DashboardPage = () => {
             presetVacancy: null,
             defaultEventDate: null,
             defaultRejectionReasons: null,
+            reportWeek: null,
             fromReport: false,
           })
         }
@@ -1351,17 +1341,15 @@ const DashboardPage = () => {
               );
               if (existing) {
                 setEditingReportId(existing.id);
-                const parsedReasons = existing.offer_rejection_reason
-                  ? String(existing.offer_rejection_reason).split(',').map((s) => s.trim()).filter(Boolean)
-                  : [];
                 reportForm.setFieldsValue({
-                  resumes_sent: existing.resumes_sent || 0,
-                  candidates_agreed: existing.candidates_agreed || 0,
-                  interviews_planned: existing.interviews_planned || 0,
-                  interviews_conducted: existing.interviews_conducted || 0,
                   offer_made: existing.offer_made || 0,
                   offer_accepted: existing.offer_accepted || 0,
-                  offer_rejection_reason: parsedReasons,
+                });
+              } else {
+                setEditingReportId(null);
+                reportForm.setFieldsValue({
+                  offer_made: 0,
+                  offer_accepted: 0,
                 });
               }
             } catch {
@@ -1372,12 +1360,14 @@ const DashboardPage = () => {
         }}
         initialEvent={candModalState.initialEvent}
         presetVacancy={candModalState.presetVacancy}
+        vacanciesOptions={eventVacancies}
         recruitersOptions={users}
         sourcesOptions={(dictionaries.source || []).map((d) => ({ id: d.id, value: d.value }))}
         rejectionReasonsOptions={rejectionReasonOptions}
         currentUser={user}
         defaultEventDate={candModalState.defaultEventDate}
         defaultRejectionReasons={candModalState.defaultRejectionReasons}
+        reportWeek={candModalState.reportWeek}
         fromReport={candModalState.fromReport}
       />
     </div>

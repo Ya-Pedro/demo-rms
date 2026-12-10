@@ -478,6 +478,7 @@ class VacancyHistoryService:
             "Кандидат": getattr(event, "candidate_name", None) or "—",
             "Этап": getattr(event, "stage", None) or "—",
             "Дата события": event.event_date.strftime("%d.%m.%Y") if getattr(event, "event_date", None) else "—",
+            "Дата выхода": event.exit_date.strftime("%d.%m.%Y") if getattr(event, "exit_date", None) else "—",
             "Неделя": f"Неделя {event.week_number}, {event.year}",
             "Ответственный рекрутер": getattr(event, "owner_recruiter_name", None) or "—",
             "Дополнительный рекрутер": getattr(event, "co_recruiter_name", None) or "—",
@@ -498,6 +499,7 @@ class VacancyHistoryService:
         *,
         is_update: bool = False,
         old_fields: Optional[dict[str, str]] = None,
+        extra_changes: Optional[dict[str, dict[str, str]]] = None,
     ) -> None:
         after_fields = self.build_candidate_event_fields(event)
         if is_update:
@@ -507,6 +509,8 @@ class VacancyHistoryService:
                 for label, new_val in after_fields.items()
                 if before.get(label, "—") != new_val
             }
+            if extra_changes:
+                changes.update(extra_changes)
             if not changes:
                 return
         else:
@@ -515,6 +519,8 @@ class VacancyHistoryService:
                 for label, new_val in after_fields.items()
                 if new_val and new_val != "—"
             }
+            if extra_changes:
+                changes.update(extra_changes)
 
         snap_kwargs = await self._snapshot_kwargs(
             event.vacancy_id,

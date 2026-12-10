@@ -638,7 +638,7 @@ const EventsPage = () => {
   };
 
   const acceptedTileStages = ['Оффер принят', 'Подготовка документов', 'Выход', 'Закрыта'];
-  const rejectedTileStages = ['Отказ от оффера', 'Отказ / снят'];
+  const rejectedTileStages = ['Отказ от оффера', 'Отказ финалисту'];
   const isSameStages = (cur, target) =>
     cur.length === target.length && target.every((s) => cur.includes(s));
 

@@ -621,6 +621,7 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose, onCandidateChanged }) =>
         }}
         initialEvent={editingCandidate}
         presetVacancy={editingCandidate ? null : vacancy}
+        vacanciesOptions={eventOptions.vacancies || []}
         recruitersOptions={eventOptions.recruiters || []}
         sourcesOptions={eventOptions.sources || []}
         rejectionReasonsOptions={eventOptions.rejection_reasons || []}
