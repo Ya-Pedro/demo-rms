@@ -39,6 +39,7 @@ import { tokenStorage } from '../tokenStorage';
 import CandidateEventModal, { getStageTagColor } from '../components/CandidateEventModal';
 import VacancyHistoryDrawer, { DiffRow } from '../components/VacancyHistoryDrawer';
 import EventsTour, { getTourStorageKey } from '../components/EventsTour';
+import { ResizableHeaderCell, clampColWidth } from '../components/ColumnSettingsModal';
 import useIsMobile from '../hooks/useIsMobile';
 
 const { Text } = Typography;
@@ -83,17 +84,21 @@ const DEFAULT_VIEW_PREFS = {
       event_date: true,
       candidate_name: true,
       position_name: true,
+      it_role_name: true,
+      project_name: true,
+      admin_manager_name: true,
       stage: true,
       offer_rejection_reason: true,
       owner_recruiter_name: true,
       comment: true,
     },
+    widths: {},
     showSummaryCards: true,
     showWeekSubline: true,
     showCandidateMeta: true,
     showMigratedBadge: true,
     showVacancyCode: true,
-    showProjectSubline: true,
+    showBlockSubline: true,
     showCoRecruiter: true,
   },
   history: {
@@ -106,6 +111,7 @@ const DEFAULT_VIEW_PREFS = {
       recruiter_author: true,
       changes_parsed: true,
     },
+    widths: {},
     showVacancyCode: true,
     showProjectSubline: true,
     showAuthorSubline: true,
@@ -121,6 +127,9 @@ const mergeViewPrefs = (raw) => ({
       ...DEFAULT_VIEW_PREFS.candidates.columns,
       ...(raw?.candidates?.columns || {}),
     },
+    widths: {
+      ...(raw?.candidates?.widths || {}),
+    },
   },
   history: {
     ...DEFAULT_VIEW_PREFS.history,
@@ -128,6 +137,9 @@ const mergeViewPrefs = (raw) => ({
     columns: {
       ...DEFAULT_VIEW_PREFS.history.columns,
       ...(raw?.history?.columns || {}),
+    },
+    widths: {
+      ...(raw?.history?.widths || {}),
     },
   },
 });
@@ -139,6 +151,7 @@ const EventsPage = () => {
   const isAdmin = user?.role === 'admin' || user?.role === 'superadmin';
   const isRecruiter = user?.role === 'recruiter';
   const prefsStorageKey = `rms_events_prefs_u_${user?.id || 'anon'}`;
+  const widthsStorageKey = `rms_events_col_widths_u_${user?.id || 'anon'}`;
 
   const [activeTab, setActiveTab] = useState('candidates');
   const [options, setOptions] = useState({
@@ -223,6 +236,21 @@ const EventsPage = () => {
   const [prefsModalOpen, setPrefsModalOpen] = useState(false);
   const [draftPrefs, setDraftPrefs] = useState(() => mergeViewPrefs(null));
   const [prefsSaving, setPrefsSaving] = useState(false);
+  const [colWidths, setColWidths] = useState(() => {
+    try {
+      const saved = localStorage.getItem(widthsStorageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          candidates: parsed?.candidates || {},
+          history: parsed?.history || {},
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { candidates: {}, history: {} };
+  });
 
   // Recruiter tour
   const [tourOpen, setTourOpen] = useState(() => {
@@ -260,6 +288,12 @@ const EventsPage = () => {
         if (res.data && (res.data.candidates || res.data.history)) {
           const merged = mergeViewPrefs(res.data);
           setViewPrefs(merged);
+          if (merged.candidates.widths || merged.history.widths) {
+            setColWidths((prev) => ({
+              candidates: { ...(merged.candidates.widths || {}), ...(prev.candidates || {}) },
+              history: { ...(merged.history.widths || {}), ...(prev.history || {}) },
+            }));
+          }
           try {
             localStorage.setItem(prefsStorageKey, JSON.stringify(merged));
           } catch {
@@ -428,8 +462,32 @@ const EventsPage = () => {
     }
   }, [activeTab, fetchCandidates, fetchHistory]);
 
+  const handleResizeColumn = useCallback(
+    (tabKey, colKey, newWidth) => {
+      const clamped = clampColWidth(newWidth, 140);
+      setColWidths((prev) => {
+        const next = {
+          ...prev,
+          [tabKey]: { ...(prev[tabKey] || {}), [colKey]: clamped },
+        };
+        try {
+          localStorage.setItem(widthsStorageKey, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    },
+    [widthsStorageKey]
+  );
+
   const openPrefsModal = () => {
-    setDraftPrefs(mergeViewPrefs(viewPrefs));
+    setDraftPrefs(
+      mergeViewPrefs({
+        candidates: { ...viewPrefs.candidates, widths: { ...(colWidths.candidates || {}) } },
+        history: { ...viewPrefs.history, widths: { ...(colWidths.history || {}) } },
+      })
+    );
     setPrefsModalOpen(true);
   };
 
@@ -439,8 +497,14 @@ const EventsPage = () => {
     try {
       await api.put('/events/preferences', merged);
       setViewPrefs(merged);
+      const nextWidths = {
+        candidates: { ...(merged.candidates.widths || {}) },
+        history: { ...(merged.history.widths || {}) },
+      };
+      setColWidths(nextWidths);
       try {
         localStorage.setItem(prefsStorageKey, JSON.stringify(merged));
+        localStorage.setItem(widthsStorageKey, JSON.stringify(nextWidths));
       } catch {
         // ignore
       }
@@ -622,14 +686,14 @@ const EventsPage = () => {
       title: 'Дата',
       dataIndex: 'event_date',
       key: 'event_date',
-      width: 112,
+      width: 108,
       render: (val, r) => (
         <div>
-          <div style={{ fontWeight: 500, fontSize: 13 }}>
+          <div style={{ fontWeight: 500, fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>
             {val ? dayjs(val).format('DD.MM.YYYY') : '—'}
           </div>
           {candPrefs.showWeekSubline && (
-            <Text type="secondary" style={{ fontSize: 11 }}>
+            <Text type="secondary" style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>
               Нед. {r.week_number}, {r.year}
             </Text>
           )}
@@ -640,77 +704,103 @@ const EventsPage = () => {
       title: 'Кандидат',
       dataIndex: 'candidate_name',
       key: 'candidate_name',
-      width: 210,
+      width: 200,
+      render: (val, r) => {
+        const metaParts = candPrefs.showCandidateMeta
+          ? [r.candidate_company, r.salary_gross ? formatSalary(r.salary_gross) : null].filter(Boolean)
+          : [];
+        return (
+          <div>
+            <div style={{ fontWeight: 500, fontSize: 13 }}>{val}</div>
+            {(metaParts.length > 0 || (candPrefs.showMigratedBadge && r.is_migrated)) && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
+                {metaParts.length > 0 && (
+                  <Text type="secondary" style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>
+                    {metaParts.join(' · ')}
+                  </Text>
+                )}
+                {candPrefs.showMigratedBadge && r.is_migrated && (
+                  <Tag style={{ margin: 0, border: 'none', fontSize: 10, lineHeight: '16px', padding: '0 5px' }}>
+                    из истории
+                  </Tag>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      },
+    },
+    {
+      title: 'Вакансия',
+      dataIndex: 'position_name',
+      key: 'position_name',
+      width: 215,
       render: (val, r) => (
-        <div>
-          <div style={{ fontWeight: 600, fontSize: 13 }}>{val}</div>
-          {(candPrefs.showCandidateMeta || candPrefs.showMigratedBadge) && (
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
-              {candPrefs.showCandidateMeta && r.candidate_company && (
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  {r.candidate_company}
-                </Text>
-              )}
-              {candPrefs.showCandidateMeta && r.salary_gross && (
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  {formatSalary(r.salary_gross)}
-                </Text>
-              )}
-              {candPrefs.showMigratedBadge && r.is_migrated && (
-                <Tag style={{ margin: 0, fontSize: 10, lineHeight: '16px', padding: '0 4px' }}>
-                  из истории
-                </Tag>
-              )}
-            </div>
-          )}
+        <div style={{ fontWeight: 500, fontSize: 13 }}>
+          {candPrefs.showVacancyCode && r.vacancy_code ? (
+            <Text type="secondary" style={{ marginRight: 6, fontSize: 12, fontWeight: 400, fontVariantNumeric: 'tabular-nums' }}>
+              #{r.vacancy_code}
+            </Text>
+          ) : null}
+          {val}
         </div>
       ),
     },
     {
-      title: 'Вакансия и проект',
-      dataIndex: 'position_name',
-      key: 'position_name',
-      width: 230,
-      render: (val, r) => (
-        <div>
-          <div style={{ fontWeight: 500, fontSize: 13 }}>
-            {candPrefs.showVacancyCode && r.vacancy_code ? (
-              <Text type="secondary" style={{ marginRight: 6, fontSize: 12 }}>
-                #{r.vacancy_code}
-              </Text>
-            ) : null}
-            {val}
-          </div>
-          {candPrefs.showProjectSubline &&
-            (r.it_role_name || r.project_name || r.block_name || r.admin_manager_name) && (
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                {[
-                  r.it_role_name ? `ИТ роль: ${r.it_role_name}` : null,
-                  r.project_name,
-                  r.block_name,
-                  r.admin_manager_name ? `Адм. рук.: ${r.admin_manager_name}` : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
+      title: 'ИТ роль',
+      dataIndex: 'it_role_name',
+      key: 'it_role_name',
+      width: 185,
+      render: (val) =>
+        val ? <Text style={{ fontSize: 13 }}>{val}</Text> : <Text type="secondary">—</Text>,
+    },
+    {
+      title: 'Проект',
+      dataIndex: 'project_name',
+      key: 'project_name',
+      width: 170,
+      render: (val, r) => {
+        const mainText = val || r.block_name;
+        const showBlock =
+          candPrefs.showBlockSubline !== false &&
+          Boolean(val && r.block_name) &&
+          r.block_name.trim().toLowerCase() !== val.trim().toLowerCase();
+        if (!mainText) return <Text type="secondary">—</Text>;
+        return (
+          <div>
+            <div style={{ fontSize: 13 }}>{mainText}</div>
+            {showBlock && (
+              <Text type="secondary" style={{ fontSize: 11 }}>
+                {r.block_name}
               </Text>
             )}
-        </div>
-      ),
+          </div>
+        );
+      },
+    },
+    {
+      title: 'Адм. руководитель',
+      dataIndex: 'admin_manager_name',
+      key: 'admin_manager_name',
+      width: 185,
+      render: (val) =>
+        val ? <Text style={{ fontSize: 13 }}>{val}</Text> : <Text type="secondary">—</Text>,
     },
     {
       title: 'Этап',
       dataIndex: 'stage',
       key: 'stage',
-      width: 225,
+      width: 195,
       render: (val) => (
         <Tag
           color={getStageTagColor(val)}
           style={{
             margin: 0,
+            border: 'none',
             maxWidth: '100%',
             whiteSpace: 'normal',
             lineHeight: '18px',
-            paddingBlock: 2,
+            padding: '1px 8px',
           }}
         >
           {val}
@@ -721,7 +811,7 @@ const EventsPage = () => {
       title: 'Причина отказа',
       dataIndex: 'offer_rejection_reason',
       key: 'offer_rejection_reason',
-      width: 220,
+      width: 195,
       render: (val) =>
         val ? (
           <Text style={{ fontSize: 12, color: token.colorErrorText }}>{val}</Text>
@@ -749,6 +839,7 @@ const EventsPage = () => {
       title: 'Комментарий',
       dataIndex: 'comment',
       key: 'comment',
+      width: 190,
       ellipsis: { showTitle: false },
       render: (val) =>
         val ? (
@@ -762,7 +853,8 @@ const EventsPage = () => {
     {
       title: '',
       key: 'actions',
-      width: 72,
+      width: 68,
+      fixed: isMobile ? undefined : 'right',
       align: 'right',
       render: (_, r) => (
         <Space size={2}>
@@ -792,9 +884,29 @@ const EventsPage = () => {
     },
   ];
 
-  const candidateColumns = candidateColumnsAll.filter(
-    (col) => col.key === 'actions' || candPrefs.columns[col.key] !== false
+  const attachResize = (cols, tabKey) =>
+    cols.map((col) => {
+      if (!col.key || col.key === 'actions') return col;
+      const effectiveWidth = clampColWidth(colWidths[tabKey]?.[col.key], col.width || 140);
+      const prevOnHeaderCell = col.onHeaderCell;
+      return {
+        ...col,
+        width: effectiveWidth,
+        onHeaderCell: (column) => ({
+          ...(prevOnHeaderCell ? prevOnHeaderCell(column) : {}),
+          width: column.width,
+          onResize: (w) => handleResizeColumn(tabKey, col.key, w),
+        }),
+      };
+    });
+
+  const candidateColumns = attachResize(
+    candidateColumnsAll.filter(
+      (col) => col.key === 'actions' || candPrefs.columns[col.key] !== false
+    ),
+    'candidates'
   );
+  const candScrollX = candidateColumns.reduce((sum, c) => sum + (Number(c.width) || 140), 0);
 
   const historyColumnsAll = [
     {
@@ -816,7 +928,7 @@ const EventsPage = () => {
       render: (val) => {
         const meta = ACTION_META[val] || ACTION_META.UPDATE;
         return (
-          <Tag color={meta.color} icon={meta.icon} style={{ margin: 0 }}>
+          <Tag color={meta.color} icon={meta.icon} style={{ margin: 0, border: 'none' }}>
             {meta.label}
           </Tag>
         );
@@ -839,12 +951,8 @@ const EventsPage = () => {
               {val || '—'}
             </div>
             {histPrefs.showProjectSubline && (r.it_role_name || r.project_name || r.admin_manager_name) && (
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                {[
-                  r.it_role_name ? `ИТ роль: ${r.it_role_name}` : null,
-                  r.project_name,
-                  r.admin_manager_name ? `Адм. рук.: ${r.admin_manager_name}` : null,
-                ]
+              <Text type="secondary" style={{ fontSize: 11 }}>
+                {[r.it_role_name, r.project_name, r.admin_manager_name]
                   .filter(Boolean)
                   .join(' · ')}
               </Text>
@@ -875,10 +983,11 @@ const EventsPage = () => {
             color={getStageTagColor(val)}
             style={{
               margin: 0,
+              border: 'none',
               maxWidth: '100%',
               whiteSpace: 'normal',
               lineHeight: '18px',
-              paddingBlock: 2,
+              padding: '1px 8px',
             }}
           >
             {val}
@@ -970,9 +1079,13 @@ const EventsPage = () => {
     },
   ];
 
-  const historyColumns = historyColumnsAll.filter(
-    (col) => histPrefs.columns[col.key] !== false
+  const historyColumns = attachResize(
+    historyColumnsAll.filter(
+      (col) => histPrefs.columns[col.key] !== false
+    ),
+    'history'
   );
+  const histScrollX = historyColumns.reduce((sum, c) => sum + (Number(c.width) || 140), 0);
 
   const cardSurface = {
     background: 'var(--card-bg)',
@@ -1076,7 +1189,7 @@ const EventsPage = () => {
                   <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>
                     {tile.label}
                   </div>
-                  <div style={{ fontSize: 22, fontWeight: 600, color: tile.color, lineHeight: 1.2 }}>
+                  <div style={{ fontSize: 22, fontWeight: 600, color: tile.color, lineHeight: 1.2, fontVariantNumeric: 'tabular-nums' }}>
                     {tile.value}
                   </div>
                 </button>
@@ -1231,7 +1344,8 @@ const EventsPage = () => {
                 loading={candLoading}
                 dataSource={candRows}
                 columns={candidateColumns}
-                scroll={{ x: 1240 }}
+                components={{ header: { cell: ResizableHeaderCell } }}
+                scroll={{ x: candScrollX }}
                 pagination={{
                   current: candPage,
                   pageSize: candPageSize,
@@ -1397,7 +1511,8 @@ const EventsPage = () => {
               loading={histLoading}
               dataSource={histRows}
               columns={historyColumns}
-              scroll={{ x: 1520 }}
+              components={{ header: { cell: ResizableHeaderCell } }}
+              scroll={{ x: histScrollX }}
               pagination={{
                 current: histPage,
                 pageSize: histPageSize,
@@ -1595,7 +1710,10 @@ const EventsPage = () => {
                       {[
                         ['event_date', 'Дата'],
                         ['candidate_name', 'Кандидат'],
-                        ['position_name', 'Вакансия и проект'],
+                        ['position_name', 'Вакансия'],
+                        ['it_role_name', 'ИТ роль'],
+                        ['project_name', 'Проект'],
+                        ['admin_manager_name', 'Адм. руководитель'],
                         ['stage', 'Этап'],
                         ['offer_rejection_reason', 'Причина отказа'],
                         ['owner_recruiter_name', 'Ответственный'],
@@ -1627,10 +1745,10 @@ const EventsPage = () => {
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                       {[
                         ['showSummaryCards', 'Карточки сводки сверху'],
-                        ['showMigratedBadge', 'Метка «из истории» у перенесённых записей'],
-                        ['showProjectSubline', 'ИТ роль, проект и блок под названием вакансии'],
                         ['showVacancyCode', 'Код вакансии (#ID)'],
+                        ['showBlockSubline', 'Блок под проектом (если отличается)'],
                         ['showCandidateMeta', 'Компания и зарплата под кандидатом'],
+                        ['showMigratedBadge', 'Метка «из истории» у перенесённых записей'],
                         ['showWeekSubline', 'Неделя под датой'],
                         ['showCoRecruiter', 'Дополнительный рекрутер под ответственным'],
                       ].map(([k, label]) => (
@@ -1721,6 +1839,10 @@ const EventsPage = () => {
             },
           ]}
         />
+        <Divider style={{ margin: '12px 0 8px' }} />
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          Ширину любого столбца можно изменять перетаскиванием его правой границы в шапке таблицы.
+        </Text>
       </Modal>
 
       <EventsTour
