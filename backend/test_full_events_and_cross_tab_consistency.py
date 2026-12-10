@@ -2263,3 +2263,90 @@ async def test_section3_report_automation_rejection_reset_comments_exit_date_and
     assert c6["Выход"] == 1
     assert c6["Открыта"] == 2  # v_direct (rolled back) + v_other_rec
     assert c6["Hold"] == 1
+
+
+@pytest.mark.asyncio
+async def test_recruiter_rbac_owner_recruiter_hold_and_reassigned_vacancy(cross_ctx):
+    """Verify recruiter access restrictions on candidate events:
+    1. Recruiter cannot set or change owner_recruiter_id / co_recruiter_id on create or update (forced/preserved);
+       Admin CAN change owner_recruiter_id.
+    2. Editing a candidate event on a Hold / Отмена vacancy is blocked with HTTP 403.
+    3. After a vacancy is reassigned from Recruiter A to Recruiter B, Recruiter A retains read-only visibility
+       of their historical event but receives HTTP 403 on PATCH (cannot alter Recruiter B's vacancy).
+    """
+    client: AsyncClient = cross_ctx["client"]
+
+    v = (
+        await client.post(
+            "/api/vacancies",
+            headers=_hdr(3),
+            json={"position_name": "RBAC Vacancy", "quantity": 1, "status_id": 1, "recruiter_id": 3},
+        )
+    ).json()
+
+    # 1. Recruiter 3 tries to spoof owner_recruiter_id=4 and co_recruiter_id=6 on create -> server forces owner=3, co=None
+    c_res = await client.post(
+        "/api/events/candidates",
+        headers=_hdr(3),
+        json={
+            "vacancy_id": v["id"],
+            "candidate_name": "Тестовый Кандидат",
+            "stage": "Оффер",
+            "owner_recruiter_id": 4,
+            "co_recruiter_id": 6,
+        },
+    )
+    assert c_res.status_code == 201, c_res.text
+    ev = c_res.json()
+    assert ev["owner_recruiter_id"] == 3
+    assert ev["co_recruiter_id"] is None
+
+    # Recruiter 3 tries to change owner_recruiter_id=4 on PATCH -> ignored (stays 3), other fields update
+    u_rec = await client.patch(
+        f"/api/events/candidates/{ev['id']}",
+        headers=_hdr(3),
+        json={"owner_recruiter_id": 4, "co_recruiter_id": 6, "comment": "Правка рекрутера"},
+    )
+    assert u_rec.status_code == 200, u_rec.text
+    assert u_rec.json()["owner_recruiter_id"] == 3
+    assert u_rec.json()["co_recruiter_id"] is None
+    assert u_rec.json()["comment"] == "Правка рекрутера"
+
+    # Admin CAN change owner_recruiter_id
+    u_adm = await client.patch(
+        f"/api/events/candidates/{ev['id']}",
+        headers=_hdr(2),
+        json={"owner_recruiter_id": 4},
+    )
+    assert u_adm.status_code == 200
+    assert u_adm.json()["owner_recruiter_id"] == 4
+    # Restore to 3 for next assertions
+    assert (await client.patch(f"/api/events/candidates/{ev['id']}", headers=_hdr(2), json={"owner_recruiter_id": 3})).status_code == 200
+
+    # 2. Putting vacancy into Hold or Отмена blocks PATCH on existing candidate event with 403
+    assert (await client.patch(f"/api/vacancies/{v['id']}", headers=_hdr(1), json={"status_id": 8})).status_code == 200
+    assert (await client.patch(f"/api/events/candidates/{ev['id']}", headers=_hdr(3), json={"stage": "Выход"})).status_code == 403
+    assert (await client.patch(f"/api/events/candidates/{ev['id']}", headers=_hdr(1), json={"stage": "Выход"})).status_code == 403
+
+    assert (await client.patch(f"/api/vacancies/{v['id']}", headers=_hdr(1), json={"status_id": 9})).status_code == 200
+    assert (await client.patch(f"/api/events/candidates/{ev['id']}", headers=_hdr(3), json={"stage": "Выход"})).status_code == 403
+
+    # Reopen vacancy to Открыта (1)
+    assert (await client.patch(f"/api/vacancies/{v['id']}", headers=_hdr(1), json={"status_id": 1})).status_code == 200
+
+    # 3. Admin reassigns vacancy from Recruiter 3 -> Recruiter 4
+    assert (await client.patch(f"/api/vacancies/{v['id']}", headers=_hdr(1), json={"recruiter_id": 4})).status_code == 200
+
+    # Recruiter 3 still sees historical event in read list
+    rec3_list = (await client.get("/api/events/candidates", headers=_hdr(3))).json()["items"]
+    assert any(x["id"] == ev["id"] for x in rec3_list)
+
+    # Recruiter 3 CANNOT edit event on reassigned vacancy (403!)
+    assert (
+        await client.patch(f"/api/events/candidates/{ev['id']}", headers=_hdr(3), json={"stage": "Выход"})
+    ).status_code == 403
+
+    # New owner Recruiter 4 CAN edit it (200!)
+    assert (
+        await client.patch(f"/api/events/candidates/{ev['id']}", headers=_hdr(4), json={"stage": "Выход"})
+    ).status_code == 200

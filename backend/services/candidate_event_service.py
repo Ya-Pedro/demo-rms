@@ -527,19 +527,23 @@ class CandidateEventService:
     ) -> None:
         if self.is_admin(user):
             return
+        if event.vacancy_id:
+            accessible_ids = await self.get_accessible_vacancy_ids(user)
+            if accessible_ids and event.vacancy_id in accessible_ids:
+                return
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Нет прав на редактирование событий по этой вакансии",
+            )
         if (
             event.owner_recruiter_id == user.id
             or event.co_recruiter_id == user.id
             or event.created_by_id == user.id
         ):
             return
-        if event.vacancy_id:
-            accessible_ids = await self.get_accessible_vacancy_ids(user)
-            if accessible_ids and event.vacancy_id in accessible_ids:
-                return
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Нет прав на редактирование или удаление этой записи",
+            detail="Нет прав на редактирование этой записи",
         )
 
     def _apply_event_scope(
@@ -1153,21 +1157,19 @@ class CandidateEventService:
                 detail=f"Нельзя добавлять кандидата для вакансии в статусе «{vac_status_val}»",
             )
 
-        owner_rec_id = payload.owner_recruiter_id
-        if owner_rec_id is None:
-            owner_rec_id = (
-                current_user.id
-                if current_user.role == UserRole.RECRUITER
-                else vacancy.recruiter_id
-            )
+        if current_user.role == UserRole.RECRUITER:
+            # Рекрутер не может назначать другого ответственного или доп. рекрутера на событие
+            owner_rec_id = current_user.id
+            co_rec_id = vacancy.co_recruiter_id
+        else:
+            owner_rec_id = payload.owner_recruiter_id if payload.owner_recruiter_id is not None else vacancy.recruiter_id
+            co_rec_id = payload.co_recruiter_id if payload.co_recruiter_id is not None else vacancy.co_recruiter_id
         owner_rec_name = await self._resolve_user_name(owner_rec_id)
         if owner_rec_id is not None and owner_rec_name is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Ответственный рекрутер не найден",
             )
-
-        co_rec_id = payload.co_recruiter_id if payload.co_recruiter_id is not None else vacancy.co_recruiter_id
         co_rec_name = (
             await self._resolve_user_name(co_rec_id)
             if co_rec_id != vacancy.co_recruiter_id
@@ -1321,7 +1323,19 @@ class CandidateEventService:
         sync_card = bool(update_data.pop("sync_vacancy_card", True))
         target_vacancy_id = update_data.pop("vacancy_id", None)
 
+        if current_user.role == UserRole.RECRUITER:
+            # Рекрутер не может менять ответственного или доп. рекрутера на событии кандидата
+            update_data.pop("owner_recruiter_id", None)
+            update_data.pop("co_recruiter_id", None)
+
         old_vacancy = await self.load_vacancy_full(old_vacancy_id) if old_vacancy_id else None
+        if old_vacancy is not None:
+            old_vac_status_val = old_vacancy.status.value if old_vacancy.status else None
+            if old_vac_status_val in ("Hold", "Отмена"):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Нельзя редактировать кандидата для вакансии в статусе «{old_vac_status_val}»",
+                )
         transferred = target_vacancy_id is not None and target_vacancy_id != old_vacancy_id
         new_vacancy = old_vacancy
         if transferred:

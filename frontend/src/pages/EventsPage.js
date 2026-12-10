@@ -872,31 +872,38 @@ const EventsPage = () => {
       width: 68,
       fixed: isMobile ? undefined : 'right',
       align: 'right',
-      render: (_, r) => (
-        <Space size={2}>
-          {r.vacancy_id && (
-            <Tooltip title="История вакансии">
-              <Button
-                type="text"
-                size="small"
-                icon={<HistoryOutlined />}
-                onClick={() => openVacancyHistory(r.vacancy_id, r.vacancy_code, r.position_name)}
-              />
-            </Tooltip>
-          )}
-          <Tooltip title="Редактировать">
-            <Button
-              type="text"
-              size="small"
-              icon={<EditOutlined />}
-              onClick={() => {
-                setEditingEvent(r);
-                setModalOpen(true);
-              }}
-            />
-          </Tooltip>
-        </Space>
-      ),
+      render: (_, r) => {
+        const vacOpt = (options.vacancies || []).find((v) => v.id === r.vacancy_id);
+        const vacBlocked = vacOpt?.status_name === 'Hold' || vacOpt?.status_name === 'Отмена';
+        const canEditRow = !vacBlocked && (isAdmin || vacOpt?.writable !== false);
+        return (
+          <Space size={2}>
+            {r.vacancy_id && (
+              <Tooltip title="История вакансии">
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<HistoryOutlined />}
+                  onClick={() => openVacancyHistory(r.vacancy_id, r.vacancy_code, r.position_name)}
+                />
+              </Tooltip>
+            )}
+            {canEditRow && (
+              <Tooltip title="Редактировать">
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<EditOutlined />}
+                  onClick={() => {
+                    setEditingEvent(r);
+                    setModalOpen(true);
+                  }}
+                />
+              </Tooltip>
+            )}
+          </Space>
+        );
+      },
     },
   ];
 

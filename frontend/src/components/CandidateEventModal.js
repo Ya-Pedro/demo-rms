@@ -85,6 +85,7 @@ const CandidateEventModal = ({
   const selectedStage = Form.useWatch('stage', form);
 
   const isEdit = Boolean(initialEvent?.id);
+  const isRecruiter = currentUser?.role === 'recruiter';
   const isRejectionStage = (st) =>
     st === 'Отказ от оффера' || st === 'Отказ финалисту' || st === 'Отказ / снят';
   const showRejectionReason = isRejectionStage(selectedStage);
@@ -200,7 +201,7 @@ const CandidateEventModal = ({
         city_text: values.city_text?.trim() || null,
         source_id: values.source_id ?? null,
         salary_gross: values.salary_gross ?? null,
-        owner_recruiter_id: values.owner_recruiter_id ?? null,
+        ...(isRecruiter ? {} : { owner_recruiter_id: values.owner_recruiter_id ?? null }),
         stage: values.stage,
         offer_rejection_reason: reasons.length > 0 ? reasons.join(', ') : null,
         exit_date: values.exit_date ? values.exit_date.format('YYYY-MM-DD') : null,
@@ -339,10 +340,11 @@ const CandidateEventModal = ({
           <Col xs={24} sm={12}>
             <Form.Item name="owner_recruiter_id" label="Ответственный рекрутер">
               <Select
-                allowClear
+                allowClear={!isRecruiter}
+                disabled={isRecruiter}
                 showSearch
                 optionFilterProp="label"
-                placeholder="Выберите рекрутера"
+                placeholder={isRecruiter ? (currentUser?.full_name || 'Рекрутер') : 'Выберите рекрутера'}
                 options={recruitersOptions.map((r) => ({
                   value: r.id,
                   label: r.full_name,
