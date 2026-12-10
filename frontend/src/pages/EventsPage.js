@@ -1839,10 +1839,6 @@ const EventsPage = () => {
             },
           ]}
         />
-        <Divider style={{ margin: '12px 0 8px' }} />
-        <Text type="secondary" style={{ fontSize: 12 }}>
-          Ширину любого столбца можно изменять перетаскиванием его правой границы в шапке таблицы.
-        </Text>
       </Modal>
 
       <EventsTour
