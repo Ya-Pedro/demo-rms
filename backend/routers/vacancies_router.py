@@ -387,7 +387,11 @@ async def get_vacancy(
     service = VacancyService(db)
     vacancy = await service.get_vacancy_or_404(vacancy_id)
     await service.check_recruiter_access(vacancy, current_user)
-    return VacancyResponse(**vacancy_to_dict(vacancy))
+    period_conditions = service._build_period_conditions(None, None, None, None)
+    metrics_map = await service.repo.get_weekly_metrics(
+        [vacancy.id], period_conditions, current_user=current_user
+    )
+    return VacancyResponse(**vacancy_to_dict(vacancy, metrics_map.get(vacancy.id)))
 
 @router.patch("/{vacancy_id}", response_model=VacancyResponse)
 async def update_vacancy(

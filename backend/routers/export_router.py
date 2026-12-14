@@ -69,6 +69,7 @@ def build_vacancy_query_with_filters(
     sort_order: Optional[str] = "desc",
     filter_start: Optional[date] = None,
     filter_end: Optional[date] = None,
+    dialect_name: str = "postgresql",
 ):
 \
 \
@@ -91,7 +92,12 @@ def build_vacancy_query_with_filters(
     )
 
                                                                     
-    query = apply_vacancy_sorting(query, sort_field=sort_field, sort_order=sort_order)
+    query = apply_vacancy_sorting(
+        query,
+        sort_field=sort_field,
+        sort_order=sort_order,
+        dialect_name=dialect_name,
+    )
 
     return query
 
@@ -412,6 +418,9 @@ async def export_vacancies_smart(
     
     filters_to_apply = export_request.filters if export_request.apply_filters else None
     
+    dialect_obj = getattr(getattr(db, "bind", None), "dialect", None)
+    dialect_str = dialect_obj.name if dialect_obj else "postgresql"
+
     query = build_vacancy_query_with_filters(
         query=query,
         current_user=current_user,
@@ -421,6 +430,7 @@ async def export_vacancies_smart(
         sort_order=export_request.sort_order,
         filter_start=filter_start,
         filter_end=filter_end,
+        dialect_name=dialect_str,
     )
     
     result = await db.execute(query)

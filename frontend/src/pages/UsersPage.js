@@ -110,32 +110,39 @@ const UsersPage = () => {
       title: 'Действия',
       width: 120,
       align: 'center',
-      render: (_, record) => (
-        <Space size="small">
-          <Button
-            type="text"
-            size="small"
-            icon={<EditOutlined />}
-            onClick={() => handleEdit(record)}
-            data-testid={`edit-user-${record.id}`}
-          />
-          <Popconfirm
-            title="Удалить пользователя?"
-            description="Это действие нельзя отменить."
-            onConfirm={() => handleDelete(record.id)}
-            okText="Удалить"
-            cancelText="Отмена"
-          >
+      render: (_, record) => {
+        const cantTouchSuperadmin = !isSuperadmin && record.role === 'superadmin';
+        const isSelf = record.id === currentUser?.id;
+        return (
+          <Space size="small">
             <Button
               type="text"
               size="small"
-              danger
-              icon={<DeleteOutlined />}
-              data-testid={`delete-user-${record.id}`}
+              icon={<EditOutlined />}
+              disabled={cantTouchSuperadmin}
+              onClick={() => handleEdit(record)}
+              data-testid={`edit-user-${record.id}`}
             />
-          </Popconfirm>
-        </Space>
-      ),
+            <Popconfirm
+              title="Удалить пользователя?"
+              description="Это действие нельзя отменить."
+              onConfirm={() => handleDelete(record.id)}
+              okText="Удалить"
+              cancelText="Отмена"
+              disabled={cantTouchSuperadmin || isSelf}
+            >
+              <Button
+                type="text"
+                size="small"
+                danger
+                disabled={cantTouchSuperadmin || isSelf}
+                icon={<DeleteOutlined />}
+                data-testid={`delete-user-${record.id}`}
+              />
+            </Popconfirm>
+          </Space>
+        );
+      },
     },
   ];
 

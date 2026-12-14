@@ -11,7 +11,7 @@ from typing import Optional
 from urllib.parse import urlparse
 
 from database import get_db
-from models import User, UserRole
+from models import User, UserRole, Vacancy
 from schemas import UserCreate, UserCreateWithPassword, UserUpdate, UserResponse, UserListResponse, CompleteTourRequest
 from auth import get_current_user, get_current_active_admin, get_current_superadmin, get_password_hash, generate_random_password
 from email_service import send_registration_email, send_password_reset_email
@@ -259,6 +259,19 @@ async def delete_user(
             detail="Нет прав на удаление суперадминистратора"
         )
     
+    vac_cnt = (
+        await db.execute(
+            select(func.count(Vacancy.id)).where(
+                (Vacancy.recruiter_id == user_id) | (Vacancy.co_recruiter_id == user_id)
+            )
+        )
+    ).scalar() or 0
+    if vac_cnt > 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Нельзя удалить пользователя, у которого есть активные вакансии. Сначала передайте их другому рекрутеру."
+        )
+
     try:
         await db.delete(user)
         await db.commit()

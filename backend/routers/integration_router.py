@@ -264,8 +264,10 @@ async def get_integration_vacancies(
     export_timestamp = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
     items = [_serialize_vacancy_38_fields(v, export_timestamp) for v in vacancies]
 
+    spec_columns = [f["field"] for f in INTEGRATION_FIELDS_SPEC]
+
     if format == "csv":
-        df = pd.DataFrame(items)
+        df = pd.DataFrame(items, columns=spec_columns)
         output = BytesIO()
         output.write("\uFEFF".encode("utf-8")) # UTF-8 BOM for Excel
         df.to_csv(output, index=False, sep=";", encoding="utf-8")
@@ -278,7 +280,7 @@ async def get_integration_vacancies(
         )
 
     if format == "excel":
-        df = pd.DataFrame(items)
+        df = pd.DataFrame(items, columns=spec_columns)
         output = BytesIO()
         with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
             df.to_excel(writer, sheet_name="Вакансии", index=False)

@@ -1529,8 +1529,11 @@ async def export_recruiter_load(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if current_user.role not in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.RECRUITER):
-        raise HTTPException(status_code=403, detail="Доступ запрещен")
+    if current_user.role not in (UserRole.ADMIN, UserRole.SUPERADMIN):
+        raise HTTPException(
+            status_code=403,
+            detail="Доступ к дашбордам разрешен только администраторам и супер-администраторам",
+        )
 
     flt = _parse_dashboard_filters(
         start_date, end_date, it_role_ids, level_ids, admin_manager_ids,
@@ -1620,8 +1623,11 @@ async def export_ivakhin_statuses(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if current_user.role not in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.RECRUITER):
-        raise HTTPException(status_code=403, detail="Доступ запрещен")
+    if current_user.role not in (UserRole.ADMIN, UserRole.SUPERADMIN):
+        raise HTTPException(
+            status_code=403,
+            detail="Доступ к дашбордам разрешен только администраторам и супер-администраторам",
+        )
 
     flt = _parse_dashboard_filters(
         start_date, end_date, it_role_ids, level_ids, admin_manager_ids,

@@ -3,6 +3,7 @@
 \
    
 from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi_cache import FastAPICache
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from typing import Optional
@@ -13,6 +14,13 @@ from schemas import DictionaryCreate, DictionaryUpdate, DictionaryResponse, Dict
 from auth import get_current_user, get_current_active_admin
 
 router = APIRouter(prefix="/dictionaries", tags=["Справочники"])
+
+
+async def _clear_dashboards_cache() -> None:
+    try:
+        await FastAPICache.clear(namespace="dashboards")
+    except Exception:
+        pass
 
 @router.get("", response_model=DictionaryListResponse)
 async def get_dictionaries(
@@ -87,6 +95,7 @@ async def add_dictionary_value(
     db.add(item)
     await db.commit()
     await db.refresh(item)
+    await _clear_dashboards_cache()
     return item
 
 @router.post("", response_model=DictionaryResponse, status_code=status.HTTP_201_CREATED)
@@ -105,6 +114,7 @@ async def create_dictionary(
     db.add(item)
     await db.commit()
     await db.refresh(item)
+    await _clear_dashboards_cache()
     return item
 
 @router.get("/{item_id}", response_model=DictionaryResponse)
@@ -139,6 +149,7 @@ async def update_dictionary(
 
     await db.commit()
     await db.refresh(item)
+    await _clear_dashboards_cache()
     return item
 
 @router.delete("/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -162,3 +173,4 @@ async def delete_dictionary(
             status_code=409,
             detail="Невозможно удалить: это значение используется в одной или нескольких вакансиях. Сначала снимите его с вакансий или деактивируйте элемент через редактирование."
         )
+    await _clear_dashboards_cache()
