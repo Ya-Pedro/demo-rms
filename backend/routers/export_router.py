@@ -163,6 +163,7 @@ def build_excel_from_vacancies(
             "Оффер сделан":                   offer_made,
             "Оффер принят":                   offer_accepted,
             "Причина отказа от Оффера":       v.offer_rejection_reason or "",
+            "Причина отказа финалисту":       v.finalist_rejection_reason or "",
             "Город":                          v.city.value if v.city else (v.city_text or ""),
             "Источник найма":                 v.source.value if v.source else "",
             "Внутренний перевод":             v.internal_transfer.value if v.internal_transfer else "",
@@ -256,6 +257,10 @@ async def export_vacancies_excel(
     search_feasibility_text: Optional[str] = Query(None),
     search_recommender_name: Optional[str] = Query(None),
     recommender_name: Optional[str] = Query(None),
+    offer_rejection_reason: Optional[List[str]] = Query(None),
+    search_offer_rejection_reason: Optional[str] = Query(None),
+    finalist_rejection_reason: Optional[List[str]] = Query(None),
+    search_finalist_rejection_reason: Optional[str] = Query(None),
 ):
     query = select(Vacancy).options(
         selectinload(Vacancy.recruiter),
@@ -308,6 +313,10 @@ async def export_vacancies_excel(
         search_iqhr_link=search_iqhr_link,
         search_feasibility_text=search_feasibility_text,
         search_recommender_name=search_recommender_name or recommender_name,
+        offer_rejection_reason=offer_rejection_reason,
+        search_offer_rejection_reason=search_offer_rejection_reason,
+        finalist_rejection_reason=finalist_rejection_reason,
+        search_finalist_rejection_reason=search_finalist_rejection_reason,
     )
     query = query.order_by(Vacancy.id)
     result = await db.execute(query)

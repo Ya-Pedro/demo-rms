@@ -18,7 +18,7 @@ import ColumnSettingsModal, {
   buildOrderedColumns,
 } from '../components/ColumnSettingsModal';
 import useIsMobile from '../hooks/useIsMobile';
-import { OFFER_REJECTION_REASONS } from './DashboardPage';
+import { OFFER_REJECTION_REASONS, FINALIST_REJECTION_REASONS } from './DashboardPage';
 import {
   createDateFilterDropdown,
   createTextFilterDropdown,
@@ -185,7 +185,7 @@ const ReportsPage = () => {
         const types = [
           'specialist_level', 'vacancy_status', 'it_role', 'admin_manager',
           'project', 'source', 'internal_transfer', 'replacement_type',
-          'employment_type', 'block', 'offer_rejection_reason'
+          'employment_type', 'block', 'offer_rejection_reason', 'finalist_rejection_reason'
         ];
         const [dictResponses, usersResp] = await Promise.all([
           Promise.all(types.map(t => api.get(`/dictionaries/by-type/${t}`).catch(() => ({ data: [] })))),
@@ -620,6 +620,9 @@ const ReportsPage = () => {
     const rejectionFallback = (dictionaries.offer_rejection_reason && dictionaries.offer_rejection_reason.length > 0)
       ? dictionaries.offer_rejection_reason.map(r => ({ id: r.value, value: r.value }))
       : OFFER_REJECTION_REASONS.map(r => ({ id: r.value, value: r.label }));
+    const finalistRejectionFallback = (dictionaries.finalist_rejection_reason && dictionaries.finalist_rejection_reason.length > 0)
+      ? dictionaries.finalist_rejection_reason.map(r => ({ id: r.value, value: r.value }))
+      : FINALIST_REJECTION_REASONS.map(r => ({ id: r.value, value: r.label }));
     return [
       {
         title:'№', key:'_idx', width:70, fixed:'left', align:'center',
@@ -746,6 +749,20 @@ const ReportsPage = () => {
           facet: filterOptions?.offer_rejection_reason,
           fallbackItems: rejectionFallback,
           selectedValues: fi['offer_rejection_reason'],
+          emptyValue: '__empty__',
+        }),
+        filterSearch: true,
+        filterDropdownProps: { getPopupContainer },
+        render: v => v || '-',
+      },
+      {
+        title:'Причина отказа финалисту', dataIndex:'finalist_rejection_reason', key:'finalist_rejection_reason', width: 180, ellipsis: true,
+        ...mkSort('finalist_rejection_reason'),
+        filteredValue: fi['finalist_rejection_reason'] || null,
+        filters: buildFacetColumnFilters({
+          facet: filterOptions?.finalist_rejection_reason,
+          fallbackItems: finalistRejectionFallback,
+          selectedValues: fi['finalist_rejection_reason'],
           emptyValue: '__empty__',
         }),
         filterSearch: true,

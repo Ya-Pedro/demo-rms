@@ -70,8 +70,9 @@ FIELD_LABELS: dict[str, str] = {
     "offer_accepted_cnt":      "Оффер принят",
 
     # Причина отказа и комментарий
-    "offer_rejection_reason":  "Причина отказа от оффера",
-    "comment":                 "Комментарий",
+    "offer_rejection_reason":    "Причина отказа от оффера",
+    "finalist_rejection_reason": "Причина отказа финалисту",
+    "comment":                   "Комментарий",
 }
 
 SKIP_FIELDS = {

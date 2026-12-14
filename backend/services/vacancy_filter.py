@@ -80,6 +80,8 @@ def apply_vacancy_filters(
     search_feasibility_text: Optional[str] = None,
     search_offer_rejection_reason: Optional[str] = None,
     offer_rejection_reason: Optional[List[str]] = None,
+    search_finalist_rejection_reason: Optional[str] = None,
+    finalist_rejection_reason: Optional[List[str]] = None,
     search_comment: Optional[str] = None,
     search_recommender_name: Optional[str] = None,
     recommender_name: Optional[str] = None,
@@ -306,6 +308,32 @@ def apply_vacancy_filters(
             reason_conds.append(Vacancy.offer_rejection_reason.ilike(f"%{r_str}%"))
     if reason_conds:
         conditions.append(or_(*reason_conds))
+
+    raw_fin_reasons = []
+    if finalist_rejection_reason:
+        raw_fin_reasons.extend(finalist_rejection_reason)
+    elif kwargs.get("finalist_rejection_reason"):
+        extra_frej = kwargs.get("finalist_rejection_reason")
+        if isinstance(extra_frej, (list, tuple)):
+            raw_fin_reasons.extend(extra_frej)
+        elif extra_frej:
+            raw_fin_reasons.append(extra_frej)
+    elif search_finalist_rejection_reason:
+        raw_fin_reasons.append(search_finalist_rejection_reason)
+
+    fin_reason_conds = []
+    for rv in raw_fin_reasons:
+        if rv is None:
+            continue
+        r_str = str(rv).strip()
+        if not r_str:
+            continue
+        if _is_empty_kw(r_str) or r_str == "0":
+            fin_reason_conds.append(_empty_text_cond(Vacancy.finalist_rejection_reason))
+        else:
+            fin_reason_conds.append(Vacancy.finalist_rejection_reason.ilike(f"%{r_str}%"))
+    if fin_reason_conds:
+        conditions.append(or_(*fin_reason_conds))
 
     _num_specs = [
         (search_quantity, Vacancy.quantity, float, "none"),

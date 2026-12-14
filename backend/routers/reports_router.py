@@ -189,6 +189,8 @@ async def create_report(
     prev_comment = vacancy.comment
     if getattr(report_data, 'offer_rejection_reason', None):
         vacancy.offer_rejection_reason = report_data.offer_rejection_reason
+    if getattr(report_data, 'finalist_rejection_reason', None):
+        vacancy.finalist_rejection_reason = report_data.finalist_rejection_reason
     if getattr(report_data, 'comment', None):
         vacancy.comment = report_data.comment
 
@@ -354,6 +356,7 @@ def _apply_reports_sorting(agg_q, sort_field: Optional[str], sort_order: Optiona
         'feasibility_name':           (_hybrid_expr(Vacancy.feasibility_text, _dict_val(Vacancy.feasibility_id)), 'text'),
         'iqhr_link':                  (Vacancy.iqhr_link, 'text'),
         'offer_rejection_reason':     (Vacancy.offer_rejection_reason, 'text'),
+        'finalist_rejection_reason':  (Vacancy.finalist_rejection_reason, 'text'),
         'recruiter_name':             (_user_val(Vacancy.recruiter_id), 'text'),
         'co_recruiter_name':          (_user_val(Vacancy.co_recruiter_id), 'text'),
         'block_name':                 (_dict_val(Vacancy.block_id), 'text'),
@@ -409,7 +412,8 @@ _REPORT_FACET_SPECS = [
     ("block_name",             "dict",      "block_id"),
     ("recruiter_name",         "recruiter", "recruiter_id"),
     ("co_recruiter_name",      "user",      "co_recruiter_id"),
-    ("offer_rejection_reason", "rejection", "offer_rejection_reason"),
+    ("offer_rejection_reason",    "rejection",          "offer_rejection_reason"),
+    ("finalist_rejection_reason", "finalist_rejection", "finalist_rejection_reason"),
 ]
 
 
@@ -455,6 +459,9 @@ def _parse_reports_filter_spec(
     rej_vals = qp.getlist('offer_rejection_reason') or None
     eff_rej_list = rej_vals or ([get_str('search_offer_rejection_reason')] if get_str('search_offer_rejection_reason') else None)
 
+    fin_rej_vals = qp.getlist('finalist_rejection_reason') or None
+    eff_fin_rej_list = fin_rej_vals or ([get_str('search_finalist_rejection_reason')] if get_str('search_finalist_rejection_reason') else None)
+
     p_start, p_end = resolve_period_bounds(
         year=year,
         week_number=week_number,
@@ -485,7 +492,8 @@ def _parse_reports_filter_spec(
         "block_name":             get_list('block_name') or get_list('block_id'),
         "recruiter_name":         eff_rec_ids,
         "co_recruiter_name":      co_rec_ids or get_list('co_recruiter_id'),
-        "offer_rejection_reason": eff_rej_list,
+        "offer_rejection_reason":    eff_rej_list,
+        "finalist_rejection_reason": eff_fin_rej_list,
     }
 
     return {
@@ -500,6 +508,7 @@ def _parse_reports_filter_spec(
         "rec_ids": rec_ids,
         "co_rec_ids": co_rec_ids,
         "rej_vals": rej_vals,
+        "fin_rej_vals": fin_rej_vals,
         "rec_str": rec_str,
         "co_rec_str": co_rec_str,
         "search_feasibility_text": get_str('feasibility_name') or get_str('feasibility_text'),
@@ -514,7 +523,8 @@ def _parse_reports_filter_spec(
         "unit_id": get_str('unit_id'),
         "iqhr_link": get_str('iqhr_link'),
         "comment": get_str('comment'),
-        "search_offer_rejection_reason": get_str('search_offer_rejection_reason'),
+        "search_offer_rejection_reason":    get_str('search_offer_rejection_reason'),
+        "search_finalist_rejection_reason": get_str('search_finalist_rejection_reason'),
         "quantity": get_str('quantity'),
         "salary_gross": get_str('salary_gross'),
         "work_duration_days": get_str('work_duration_days'),
@@ -644,8 +654,10 @@ async def _build_reports_agg_query(
             "internal_transfer_id":          facets["internal_transfer_name"],
             "recruiter_id":                  fspec["rec_ids"],
             "co_recruiter_id":               fspec["co_rec_ids"],
-            "offer_rejection_reason":        fspec["rej_vals"],
-            "search_offer_rejection_reason": fspec["search_offer_rejection_reason"],
+            "offer_rejection_reason":           fspec["rej_vals"],
+            "search_offer_rejection_reason":    fspec["search_offer_rejection_reason"],
+            "finalist_rejection_reason":        fspec["fin_rej_vals"],
+            "search_finalist_rejection_reason": fspec["search_finalist_rejection_reason"],
         })
 
     _, vacancy_conditions = apply_vacancy_filters(
@@ -936,8 +948,8 @@ def _make_report_facet_matcher(fspec: dict, inactive_ids: set[int]):
             if kind == "recruiter":
                 if not row_matches_recruiter_filter(row.get("recruiter_id"), row.get("co_recruiter_id"), sel):
                     return False
-            elif kind == "rejection":
-                if not row_matches_rejection_filter(row.get("offer_rejection_reason"), sel):
+            elif kind in ("rejection", "finalist_rejection"):
+                if not row_matches_rejection_filter(row.get(attr), sel):
                     return False
             else:
                 if not row_matches_dict_filter(row.get(attr), sel):
@@ -1048,6 +1060,7 @@ def _snapshot_to_report_item(s: dict) -> dict:
         "feasibility_name":           s.get("feasibility_name"),
         "iqhr_link":                  s.get("iqhr_link"),
         "offer_rejection_reason":     s.get("offer_rejection_reason"),
+        "finalist_rejection_reason":  s.get("finalist_rejection_reason"),
         "block_name":                 s.get("block_name"),
         "work_duration_days":         s.get("work_duration_days"),
         "salary_gross":               s.get("salary_gross"),
@@ -1091,6 +1104,7 @@ def _snapshot_to_excel_row(s: dict) -> dict:
         "Оффер сделан":               s.get("total_offer_made", 0),
         "Оффер принят":               s.get("total_offer_accepted", 0),
         "Причина отказа от Оффера":   s.get("offer_rejection_reason") or "",
+        "Причина отказа финалисту":   s.get("finalist_rejection_reason") or "",
         "Город":                      s.get("city_name") or "",
         "Источник найма":             s.get("source_name") or "",
         "Внутренний перевод":         s.get("internal_transfer_name") or "",
@@ -1207,6 +1221,7 @@ async def get_report_filter_options(
             Vacancy.recruiter_id,
             Vacancy.co_recruiter_id,
             Vacancy.offer_rejection_reason,
+            Vacancy.finalist_rejection_reason,
             Vacancy.open_date,
             Vacancy.close_date,
             Vacancy.status_changed_at,
@@ -1471,6 +1486,8 @@ async def update_report(
     # If offer_rejection_reason or comment was updated, reflect on vacancy level as well
     if "offer_rejection_reason" in update_data and report.vacancy:
         report.vacancy.offer_rejection_reason = report.offer_rejection_reason
+    if "finalist_rejection_reason" in update_data and report.vacancy:
+        report.vacancy.finalist_rejection_reason = report.finalist_rejection_reason
     if "comment" in update_data and report.vacancy:
         report.vacancy.comment = report.comment
 

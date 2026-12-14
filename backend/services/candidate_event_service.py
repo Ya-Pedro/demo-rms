@@ -826,8 +826,13 @@ class CandidateEventService:
             vacancy.close_date = None
             if stage == "Отказ от оффера" and offer_rejection_reason:
                 vacancy.offer_rejection_reason = offer_rejection_reason
+                vacancy.finalist_rejection_reason = None
+            elif stage == "Отказ финалисту" and offer_rejection_reason:
+                vacancy.offer_rejection_reason = None
+                vacancy.finalist_rejection_reason = offer_rejection_reason
             else:
                 vacancy.offer_rejection_reason = None
+                vacancy.finalist_rejection_reason = None
             return
 
         vacancy.candidate_name = candidate_name
@@ -843,6 +848,7 @@ class CandidateEventService:
             vacancy.city_text = city_text
 
         vacancy.offer_rejection_reason = None
+        vacancy.finalist_rejection_reason = None
 
         status_dict_id = await self._resolve_status_dict_id(stage)
         if status_dict_id and vacancy.status_id != status_dict_id:
@@ -901,6 +907,11 @@ class CandidateEventService:
         vacancy.offer_rejection_reason = (
             latest_remaining.offer_rejection_reason
             if latest_remaining is not None and latest_remaining.stage == "Отказ от оффера"
+            else None
+        )
+        vacancy.finalist_rejection_reason = (
+            latest_remaining.offer_rejection_reason
+            if latest_remaining is not None and latest_remaining.stage == "Отказ финалисту"
             else None
         )
         cur_status_val = vacancy.status.value if vacancy.status else None
@@ -972,6 +983,19 @@ class CandidateEventService:
         )
         week_rejection_reason = ", ".join(rejected_reasons) if rejected_reasons else None
 
+        finalist_rejected_reasons = list(
+            dict.fromkeys(
+                e.offer_rejection_reason.strip()
+                for e in latest_by_cand.values()
+                if e.stage == "Отказ финалисту"
+                and e.offer_rejection_reason
+                and e.offer_rejection_reason.strip()
+            )
+        )
+        week_finalist_rejection_reason = (
+            ", ".join(finalist_rejected_reasons) if finalist_rejected_reasons else None
+        )
+
         wr_rows = list(
             (
                 await self.db.execute(
@@ -989,7 +1013,12 @@ class CandidateEventService:
         )
 
         if not wr_rows:
-            if week_offers > 0 or week_accepted > 0 or week_rejection_reason:
+            if (
+                week_offers > 0
+                or week_accepted > 0
+                or week_rejection_reason
+                or week_finalist_rejection_reason
+            ):
                 report_user_id = (
                     current_user.id
                     if current_user.role == UserRole.RECRUITER
@@ -1012,6 +1041,7 @@ class CandidateEventService:
                         offer_made=week_offers,
                         offer_accepted=week_accepted,
                         offer_rejection_reason=week_rejection_reason,
+                        finalist_rejection_reason=week_finalist_rejection_reason,
                         comment=_parse_snap_str(event.comment) if event else None,
                         user_id=report_user_id,
                     )
@@ -1064,6 +1094,12 @@ class CandidateEventService:
             elif allow_clear_reason:
                 for r in wr_rows:
                     r.offer_rejection_reason = None
+
+            if week_finalist_rejection_reason:
+                target_wr.finalist_rejection_reason = week_finalist_rejection_reason
+            elif allow_clear_reason:
+                for r in wr_rows:
+                    r.finalist_rejection_reason = None
 
         await self.db.flush()
 

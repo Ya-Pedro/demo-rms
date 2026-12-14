@@ -379,6 +379,16 @@ const DashboardPage = () => {
       }
     }
 
+    let finalistRejectionReason = undefined;
+    if (record.finalist_rejection_reason) {
+      if (Array.isArray(record.finalist_rejection_reason)) {
+        finalistRejectionReason = record.finalist_rejection_reason.find(Boolean) || undefined;
+      } else {
+        const cleaned = String(record.finalist_rejection_reason).trim();
+        finalistRejectionReason = cleaned || undefined;
+      }
+    }
+
     form.setFieldsValue({
       ...record,
       open_date: record.open_date ? dayjs(record.open_date) : null,
@@ -397,6 +407,7 @@ const DashboardPage = () => {
       offer_made:         record.offer_made         || 0,
       offer_accepted:     record.offer_accepted     || record.offer_accepted_cnt || 0,
       offer_rejection_reason: rejectionReason,
+      finalist_rejection_reason: finalistRejectionReason,
       comment:            record.comment || '',
       feasibility_id:     record.feasibility_id || record.feasibility?.id || (
         (dictionaries.feasibility || []).find(d => 
@@ -452,6 +463,12 @@ const DashboardPage = () => {
         payload.offer_rejection_reason = payload.offer_rejection_reason.find(Boolean) || null;
       } else if (payload.offer_rejection_reason === undefined || payload.offer_rejection_reason === '') {
         payload.offer_rejection_reason = null;
+      }
+
+      if (Array.isArray(payload.finalist_rejection_reason)) {
+        payload.finalist_rejection_reason = payload.finalist_rejection_reason.find(Boolean) || null;
+      } else if (payload.finalist_rejection_reason === undefined || payload.finalist_rejection_reason === '') {
+        payload.finalist_rejection_reason = null;
       }
 
       if (isRecruiter) {
@@ -1169,13 +1186,26 @@ const DashboardPage = () => {
               </Col>
             </Row>
             <Row gutter={16}>
-              <Col span={24}>
+              <Col span={isMobile ? 24 : 12}>
                 <HighlightFormItem editing={!!editingVacancy} name="offer_rejection_reason" label="Причина отказа от Оффера">
                   <Select
                     allowClear
                     showSearch
                     placeholder="Выберите причину отказа от оффера"
                     options={rejectionReasonOptions}
+                    filterOption={(input, option) =>
+                      (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
+                    }
+                  />
+                </HighlightFormItem>
+              </Col>
+              <Col span={isMobile ? 24 : 12}>
+                <HighlightFormItem editing={!!editingVacancy} name="finalist_rejection_reason" label="Причина отказа финалисту">
+                  <Select
+                    allowClear
+                    showSearch
+                    placeholder="Выберите причину отказа финалисту"
+                    options={finalistRejectionReasonOptions}
                     filterOption={(input, option) =>
                       (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
                     }

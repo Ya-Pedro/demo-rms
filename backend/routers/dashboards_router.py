@@ -1239,11 +1239,17 @@ async def get_dashboard_metrics(
         key=lambda x: -x["value"],
     )
 
-    # Причины отказа финалисту (отдельный справочник + события «Отказ финалисту» с учётом фильтров и периода)
+    # Причины отказа финалисту: учитываем ТОЛЬКО причины из справочника «Причина отказа финалисту»,
+    # чтобы старые причины отказа от оффера из прошлых записей (до появления справочника) не попадали в график.
     finalist_rejection_map = await _dict_map(db, DictionaryType.FINALIST_REJECTION_REASON)
     finalist_rej_cnt: dict[str, int] = {name: 0 for name in finalist_rejection_map.values()}
+    allowed_finalist_reasons: dict[str, str] = {
+        name.strip().casefold(): name
+        for name in finalist_rejection_map.values()
+        if name and name.strip()
+    }
     filtered_vac_ids = [v.id for v in vacs]
-    if filtered_vac_ids:
+    if filtered_vac_ids and allowed_finalist_reasons:
         fin_ev_stmt = select(
             VacancyCandidateEvent.offer_rejection_reason,
             VacancyCandidateEvent.event_date,
@@ -1262,8 +1268,11 @@ async def get_dashboard_metrics(
                 continue
             for item in raw_reason.split(','):
                 rsn = item.strip()
-                if rsn:
-                    finalist_rej_cnt[rsn] = finalist_rej_cnt.get(rsn, 0) + 1
+                if not rsn:
+                    continue
+                canonical = allowed_finalist_reasons.get(rsn.casefold())
+                if canonical is not None:
+                    finalist_rej_cnt[canonical] = finalist_rej_cnt.get(canonical, 0) + 1
 
     total_finalist_rejections = sum(finalist_rej_cnt.values()) or 1
     chart_finalist_rejections = sorted(

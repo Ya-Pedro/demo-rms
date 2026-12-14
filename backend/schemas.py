@@ -210,9 +210,10 @@ class VacancyBase(BaseModel):
     salary_gross: Optional[int] = None                          
     offer_accepted: int = 0
     offer_rejection_reason: Optional[Union[str, List[str]]] = None
+    finalist_rejection_reason: Optional[Union[str, List[str]]] = None
     comment: Optional[str] = None
 
-    @field_validator("offer_rejection_reason", mode="before")
+    @field_validator("offer_rejection_reason", "finalist_rejection_reason", mode="before")
     @classmethod
     def normalize_rejection_reason(cls, v):
         if isinstance(v, list):
@@ -242,9 +243,10 @@ class VacancyUpdate(BaseModel):
     offer_made: Optional[int] = None
     offer_accepted: Optional[int] = None
     offer_rejection_reason: Optional[Union[str, List[str]]] = None
+    finalist_rejection_reason: Optional[Union[str, List[str]]] = None
     comment: Optional[str] = None
 
-    @field_validator("offer_rejection_reason", mode="before")
+    @field_validator("offer_rejection_reason", "finalist_rejection_reason", mode="before")
     @classmethod
     def normalize_rejection_reason(cls, v):
         if isinstance(v, list):
@@ -322,6 +324,7 @@ class VacancyResponse(BaseModel):
     offer_accepted: int = 0
     offer_accepted_cnt: int = 0
     offer_rejection_reason: Optional[str] = None
+    finalist_rejection_reason: Optional[str] = None
     comment: Optional[str] = None
     city_id: Optional[int] = None
     city_text: Optional[str] = None
@@ -407,9 +410,10 @@ class WeeklyReportBase(BaseModel):
     offer_made: int = 0
     offer_accepted: int = 0
     offer_rejection_reason: Optional[Union[str, List[str]]] = None
+    finalist_rejection_reason: Optional[Union[str, List[str]]] = None
     comment: Optional[str] = None
 
-    @field_validator("offer_rejection_reason", mode="before")
+    @field_validator("offer_rejection_reason", "finalist_rejection_reason", mode="before")
     @classmethod
     def normalize_rejection_reason(cls, v):
         if isinstance(v, list):
@@ -431,9 +435,10 @@ class WeeklyReportUpdate(BaseModel):
     offer_made: Optional[int] = None
     offer_accepted: Optional[int] = None
     offer_rejection_reason: Optional[Union[str, List[str]]] = None
+    finalist_rejection_reason: Optional[Union[str, List[str]]] = None
     comment: Optional[str] = None
 
-    @field_validator("offer_rejection_reason", mode="before")
+    @field_validator("offer_rejection_reason", "finalist_rejection_reason", mode="before")
     @classmethod
     def normalize_rejection_reason(cls, v):
         if isinstance(v, list):
@@ -460,9 +465,10 @@ class WeeklyReportResponse(BaseModel):
     offer_made: int
     offer_accepted: int = 0
     offer_rejection_reason: Optional[Union[str, List[str]]] = None
+    finalist_rejection_reason: Optional[Union[str, List[str]]] = None
     comment: Optional[str] = None
 
-    @field_validator("offer_rejection_reason", mode="before")
+    @field_validator("offer_rejection_reason", "finalist_rejection_reason", mode="before")
     @classmethod
     def normalize_rejection_reason(cls, v):
         if isinstance(v, list):

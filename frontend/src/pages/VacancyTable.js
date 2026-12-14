@@ -45,7 +45,7 @@ import { api } from '../App';
 dayjs.extend(isoWeek);
 
 import DelegationModal from '../components/DelegationModal';
-import { OFFER_REJECTION_REASONS } from './DashboardPage';
+import { OFFER_REJECTION_REASONS, FINALIST_REJECTION_REASONS } from './DashboardPage';
 import {
   createDateFilterDropdown,
   createTextFilterDropdown,
@@ -739,6 +739,9 @@ const VacancyTable = ({
     const rejectionFallback = (dictionaries?.offer_rejection_reason && dictionaries.offer_rejection_reason.length > 0)
       ? dictionaries.offer_rejection_reason.map(r => ({ id: r.value, value: r.value }))
       : OFFER_REJECTION_REASONS.map(r => ({ id: r.value, value: r.label }));
+    const finalistRejectionFallback = (dictionaries?.finalist_rejection_reason && dictionaries.finalist_rejection_reason.length > 0)
+      ? dictionaries.finalist_rejection_reason.map(r => ({ id: r.value, value: r.value }))
+      : FINALIST_REJECTION_REASONS.map(r => ({ id: r.value, value: r.label }));
     const usersFallback = (users || []).map(u => ({ id: u.id, value: u.full_name }));
     return [
       {
@@ -898,6 +901,19 @@ const VacancyTable = ({
           facet: filterOptions?.offer_rejection_reason,
           fallbackItems: rejectionFallback,
           selectedValues: fi.offer_rejection_reason,
+          emptyValue: '__empty__',
+        }),
+        filterSearch: true,
+        filterDropdownProps: { getPopupContainer },
+        render: (v) => v || '-',
+      },
+      {
+        title: 'Причина отказа финалисту', dataIndex: 'finalist_rejection_reason', key: 'finalist_rejection_reason', ...mkSort('finalist_rejection_reason'), width: 180, ellipsis: true,
+        filteredValue: fi.finalist_rejection_reason || null,
+        filters: buildFacetColumnFilters({
+          facet: filterOptions?.finalist_rejection_reason,
+          fallbackItems: finalistRejectionFallback,
+          selectedValues: fi.finalist_rejection_reason,
           emptyValue: '__empty__',
         }),
         filterSearch: true,

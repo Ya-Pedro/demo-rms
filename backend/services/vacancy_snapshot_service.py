@@ -84,6 +84,7 @@ HIST_LABEL_TO_SPEC: dict[str, tuple[str, Any]] = {
     "Рекрутер":                      ("user", ("recruiter_id",    "recruiter_name")),
     "Дополнительный рекрутер":       ("user", ("co_recruiter_id", "co_recruiter_name")),
     "Причина отказа от оффера":      ("str",  "offer_rejection_reason"),
+    "Причина отказа финалисту":      ("str",  "finalist_rejection_reason"),
     "Комментарий":                   ("str",  "comment"),
 }
 
@@ -359,6 +360,7 @@ def _baseline_vacancy_dict(v: Vacancy, metrics_row: Any = None) -> dict[str, Any
         "_feasibility_dict_name":    feas_dict_val,
         "iqhr_link":                 v.iqhr_link,
         "offer_rejection_reason":    v.offer_rejection_reason,
+        "finalist_rejection_reason": v.finalist_rejection_reason,
         "recruiter_id":              v.recruiter_id,
         "recruiter_name":            v.recruiter.full_name if v.recruiter else None,
         "co_recruiter_id":           v.co_recruiter_id,
@@ -494,6 +496,7 @@ async def reconstruct_vacancy_snapshots(
                 WeeklyReport.week_number,
                 WeeklyReport.week_start,
                 WeeklyReport.offer_rejection_reason,
+                WeeklyReport.finalist_rejection_reason,
                 WeeklyReport.comment,
             )
             .where(WeeklyReport.vacancy_id.in_(vac_ids))
@@ -502,6 +505,7 @@ async def reconstruct_vacancy_snapshots(
     ).all()
 
     wr_by_vac_reason: dict[int, Optional[str]] = {}
+    wr_by_vac_fin_reason: dict[int, Optional[str]] = {}
     wr_by_vac_comment: dict[int, Optional[str]] = {}
     for wr in wr_rows:
         try:
@@ -512,6 +516,8 @@ async def reconstruct_vacancy_snapshots(
             continue
         if wr.vacancy_id not in wr_by_vac_reason and wr.offer_rejection_reason and wr.offer_rejection_reason.strip():
             wr_by_vac_reason[wr.vacancy_id] = wr.offer_rejection_reason.strip()
+        if wr.vacancy_id not in wr_by_vac_fin_reason and wr.finalist_rejection_reason and wr.finalist_rejection_reason.strip():
+            wr_by_vac_fin_reason[wr.vacancy_id] = wr.finalist_rejection_reason.strip()
         if wr.vacancy_id not in wr_by_vac_comment and wr.comment and wr.comment.strip():
             wr_by_vac_comment[wr.vacancy_id] = wr.comment.strip()
 
@@ -544,6 +550,8 @@ async def reconstruct_vacancy_snapshots(
                     raw_val = before_or_on[-1][5]
                 elif label == "Причина отказа от оффера":
                     raw_val = wr_by_vac_reason.get(v.id)
+                elif label == "Причина отказа финалисту":
+                    raw_val = wr_by_vac_fin_reason.get(v.id)
                 elif label == "Комментарий":
                     raw_val = wr_by_vac_comment.get(v.id)
 
@@ -842,6 +850,7 @@ def sort_snapshot_rows(
         "feasibility_name":           ("text", "feasibility_name"),
         "iqhr_link":                  ("text", "iqhr_link"),
         "offer_rejection_reason":     ("text", "offer_rejection_reason"),
+        "finalist_rejection_reason":  ("text", "finalist_rejection_reason"),
         "recruiter_name":             ("text", "recruiter_name"),
         "co_recruiter_name":          ("text", "co_recruiter_name"),
         "block_name":                 ("text", "block_name"),
@@ -916,10 +925,16 @@ def compute_faceted_options(
         if rej_dict_items
         else list(DEFAULT_OFFER_REJECTION_REASONS)
     )
+    fin_rej_dict_items = dict_ordered.get(DictionaryType.FINALIST_REJECTION_REASON.value, [])
+    known_fin_rej_values = (
+        [d["value"] for d in fin_rej_dict_items if d.get("value")]
+        if fin_rej_dict_items
+        else list(DEFAULT_FINALIST_REJECTION_REASONS)
+    )
 
     avail_ids: dict[str, set] = {out_k: set() for out_k, _, _ in field_specs}
     has_empty: dict[str, bool] = {out_k: False for out_k, _, _ in field_specs}
-    custom_reasons: dict[str, str] = {}
+    custom_reasons_by_key: dict[str, dict[str, str]] = {}
 
     for row in rows:
         for out_key, kind, target in field_specs:
@@ -959,21 +974,23 @@ def compute_faceted_options(
                 else:
                     has_empty[out_key] = True
 
-            elif kind == "rejection":
+            elif kind in ("rejection", "finalist_rejection"):
+                known_list = known_fin_rej_values if kind == "finalist_rejection" else known_rej_values
+                custom_map = custom_reasons_by_key.setdefault(out_key, {})
                 rtxt = (row.get(target) or "").strip()
                 if not rtxt:
                     has_empty[out_key] = True
                 else:
                     rtxt_low = rtxt.lower()
                     matched_any = False
-                    for known in known_rej_values:
+                    for known in known_list:
                         if known.lower() in rtxt_low:
                             avail_ids[out_key].add(known)
                             matched_any = True
                     if not matched_any:
                         for part in [p.strip() for p in rtxt.split(",") if p.strip()]:
-                            custom_reasons.setdefault(part.lower(), part)
-                            avail_ids[out_key].add(custom_reasons[part.lower()])
+                            custom_map.setdefault(part.lower(), part)
+                            avail_ids[out_key].add(custom_map[part.lower()])
 
     result: dict[str, dict[str, Any]] = {}
     excl_st = exclude_status_ids or set()
@@ -1006,10 +1023,11 @@ def compute_faceted_options(
                 for u in users_ordered
                 if u["id"] in allowed
             ]
-        elif kind == "rejection":
+        elif kind in ("rejection", "finalist_rejection"):
+            known_list = known_fin_rej_values if kind == "finalist_rejection" else known_rej_values
             seen_rej = set()
             items = []
-            for known in known_rej_values:
+            for known in known_list:
                 if known in allowed:
                     items.append({"id": known, "value": known})
                     seen_rej.add(known)

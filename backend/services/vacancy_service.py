@@ -77,6 +77,7 @@ def vacancy_to_dict(vacancy: Vacancy, metrics=None) -> dict:
         "offer_accepted": offer_accepted,
         "offer_accepted_cnt": vacancy.offer_accepted_cnt or 0,
         "offer_rejection_reason": vacancy.offer_rejection_reason,
+        "finalist_rejection_reason": vacancy.finalist_rejection_reason,
         "comment": vacancy.comment,
         "city_id": vacancy.city_id,
         "city_text": vacancy.city_text,
@@ -256,6 +257,8 @@ class VacancyService:
         }
         if "offer_rejection_reason" in vacancy_data:
             funnel["offer_rejection_reason"] = vacancy_data["offer_rejection_reason"]
+        if "finalist_rejection_reason" in vacancy_data:
+            funnel["finalist_rejection_reason"] = vacancy_data["finalist_rejection_reason"]
         if "comment" in vacancy_data:
             funnel["comment"] = vacancy_data["comment"]
 
@@ -414,6 +417,10 @@ class VacancyService:
             val = update_data["offer_rejection_reason"]
             funnel_updates["offer_rejection_reason"] = val
             vacancy.offer_rejection_reason = val
+        if "finalist_rejection_reason" in update_data:
+            val = update_data["finalist_rejection_reason"]
+            funnel_updates["finalist_rejection_reason"] = val
+            vacancy.finalist_rejection_reason = val
 
         if "feasibility_id" in update_data:
             fid = update_data["feasibility_id"]

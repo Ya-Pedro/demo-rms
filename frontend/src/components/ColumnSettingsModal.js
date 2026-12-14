@@ -71,6 +71,7 @@ export const buildOrderedColumns = ({
     });
   } else {
     const used = new Set();
+    const orderedItems = [];
     columnOrder.forEach((item) => {
       const col = rawColMap[item.key];
       if (!col) {
@@ -85,16 +86,27 @@ export const buildOrderedColumns = ({
         : savedEntry && 'fixed' in savedEntry
           ? (savedEntry.fixed || 'none')
           : undefined;
-      pushColumn(col, item.show, effectiveFixed, item.key);
+      orderedItems.push({ col, show: item.show, fixed: effectiveFixed, extraKey: item.key });
     });
 
-    settable.forEach((c) => {
-      if (!used.has(c.key)) {
-        const s = columnsStateMap[c.key];
-        const f = s && 'fixed' in s ? (s.fixed || 'none') : c.fixed;
-        pushColumn(c, s?.show, f);
+    settable.forEach((c, idx) => {
+      if (used.has(c.key)) return;
+      const s = columnsStateMap[c.key];
+      const f = s && 'fixed' in s ? (s.fixed || 'none') : c.fixed;
+      let insertAt = orderedItems.length;
+      for (let p = idx - 1; p >= 0; p--) {
+        const prevKey = settable[p].key;
+        const foundIdx = orderedItems.findIndex((it) => it.col.key === prevKey);
+        if (foundIdx !== -1) {
+          insertAt = foundIdx + 1;
+          break;
+        }
       }
+      orderedItems.splice(insertAt, 0, { col: c, show: s?.show, fixed: f, extraKey: undefined });
+      used.add(c.key);
     });
+
+    orderedItems.forEach((it) => pushColumn(it.col, it.show, it.fixed, it.extraKey));
   }
 
   return [...alwaysPinned, ...leftFixed, ...normal].map((col) => {
@@ -145,10 +157,20 @@ export const buildColumnSettingsOrderList = ({
       orderList.push(toItem(col, item.show, item.fixed, item.key));
     });
 
-    settable.forEach((col) => {
-      if (!used.has(col.key)) {
-        orderList.push(toItem(col, columnsStateMap[col.key]?.show, col.fixed));
+    settable.forEach((col, idx) => {
+      if (used.has(col.key)) return;
+      const newItem = toItem(col, columnsStateMap[col.key]?.show, col.fixed);
+      let insertAt = orderList.length;
+      for (let p = idx - 1; p >= 0; p--) {
+        const prevKey = settable[p].key;
+        const foundIdx = orderList.findIndex((it) => it.key === prevKey);
+        if (foundIdx !== -1) {
+          insertAt = foundIdx + 1;
+          break;
+        }
       }
+      orderList.splice(insertAt, 0, newItem);
+      used.add(col.key);
     });
   } else {
     settable.forEach((col) => {

@@ -74,7 +74,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from auth import get_password_hash
 from database import Base, get_db
-from models import DictionaryType, User, UserRole, Vacancy, WeeklyReport
+from models import DictionaryType, User, UserRole, Vacancy, VacancyCandidateEvent, WeeklyReport
 from server import app, rms_key_builder
 
 
@@ -791,6 +791,7 @@ async def test_entire_rms_system_from_zero_all_roles_and_modules(full_system_ctx
     assert v1_after_fin["offer_made"] == 1 and v1_after_fin["offer_accepted"] == 0
     assert v1_after_fin["candidate_name"] is None
     assert v1_after_fin["offer_rejection_reason"] is None
+    assert v1_after_fin["finalist_rejection_reason"] == "Не прошел проверку СБ"
     assert (await client.get(f"/api/events/vacancies/{v1['id']}/latest-candidate", headers=_auth_hdr(rec_a_tok))).json()["is_active"] is False
 
     # Scenario 5C: v1 gets 2nd candidate -> Оффер -> Оффер принят -> Отказ от оффера (1 reason)
@@ -949,6 +950,30 @@ async def test_entire_rms_system_from_zero_all_roles_and_modules(full_system_ctx
     )
     assert imp_prev.status_code == 200 and imp_prev.json().get("total_rows") == 9
 
+    # Verify finalist_rejection_reason column in Vacancies API, filters, facets, sort, and Excel export (immediately after Причина отказа от Оффера)
+    v_fin_filtered = (await client.get("/api/vacancies?finalist_rejection_reason=Выбрали другого кандидата", headers=_auth_hdr(sa_tok))).json()
+    assert v_fin_filtered["total"] == 1 and v_fin_filtered["items"][0]["id"] == v2["id"]
+    assert v_fin_filtered["items"][0]["finalist_rejection_reason"] == "Выбрали другого кандидата"
+    v_fin_empty = (await client.get("/api/vacancies?finalist_rejection_reason=__empty__", headers=_auth_hdr(sa_tok))).json()
+    assert v_fin_empty["total"] == 7  # all 9 except v2 and v8_transfer_src
+    assert (await client.get("/api/vacancies?sort_field=finalist_rejection_reason&sort_order=asc", headers=_auth_hdr(sa_tok))).status_code == 200
+    v_fo_all = (await client.get("/api/vacancies/filter-options", headers=_auth_hdr(sa_tok))).json()
+    assert v_fo_all["finalist_rejection_reason"]["has_empty"] is True
+    assert {x["value"] for x in v_fo_all["finalist_rejection_reason"]["items"]} == {"Выбрали другого кандидата", "Отмена потребности"}
+
+    ws_vac_xl = openpyxl.load_workbook(io.BytesIO(exp_get.content)).active
+    vac_xl_hdrs = [ws_vac_xl.cell(1, c).value for c in range(1, ws_vac_xl.max_column + 1)]
+    assert "Причина отказа от Оффера" in vac_xl_hdrs
+    assert "Причина отказа финалисту" in vac_xl_hdrs
+    assert vac_xl_hdrs.index("Причина отказа финалисту") == vac_xl_hdrs.index("Причина отказа от Оффера") + 1
+    vac_xl_by_vid = {
+        ws_vac_xl.cell(r, vac_xl_hdrs.index("ID вакансии") + 1).value: ws_vac_xl.cell(r, vac_xl_hdrs.index("Причина отказа финалисту") + 1).value
+        for r in range(2, ws_vac_xl.max_row + 1)
+    }
+    assert vac_xl_by_vid[v2["vacancy_id"]] == "Выбрали другого кандидата"
+    assert vac_xl_by_vid[v8_transfer_src["vacancy_id"]] == "Отмена потребности"
+    assert not vac_xl_by_vid[v1["vacancy_id"]]
+
     # =========================================================================
     # 6. REPORTS TAB (/api/reports/all, /filter-options, /all/export)
     # =========================================================================
@@ -972,11 +997,27 @@ async def test_entire_rms_system_from_zero_all_roles_and_modules(full_system_ctx
     assert (await client.get("/api/reports/all?vacancy_search=Python Lead", headers=_auth_hdr(sa_tok))).json()["total"] == 1
     rep_fo = (await client.get("/api/reports/filter-options", headers=_auth_hdr(sa_tok))).json()
     assert rep_fo["recruiter_name"]["has_empty"] is True
-    for r_sort in ("vacancy_ext_id", "vacancy_name", "status_name", "total_resumes_sent", "total_offer_made", "recruiter_name"):
+    for r_sort in ("vacancy_ext_id", "vacancy_name", "status_name", "total_resumes_sent", "total_offer_made", "recruiter_name", "finalist_rejection_reason"):
         assert (await client.get(f"/api/reports/all?sort_field={r_sort}&sort_order=desc", headers=_auth_hdr(sa_tok))).status_code == 200
+    assert rep_fo["finalist_rejection_reason"]["has_empty"] is True
+    assert {x["value"] for x in rep_fo["finalist_rejection_reason"]["items"]} == {"Выбрали другого кандидата", "Отмена потребности"}
+    rep_fin_filt = (await client.get("/api/reports/all?finalist_rejection_reason=Выбрали другого кандидата", headers=_auth_hdr(sa_tok))).json()
+    assert rep_fin_filt["total"] == 1 and rep_fin_filt["items"][0]["vacancy_id"] == v2["id"]
+    assert rep_fin_filt["items"][0]["finalist_rejection_reason"] == "Выбрали другого кандидата"
     rep_xl = await client.get("/api/reports/all/export", headers=_auth_hdr(sa_tok))
     assert rep_xl.status_code == 200
-    assert openpyxl.load_workbook(io.BytesIO(rep_xl.content)).active.max_row == 10
+    ws_rep_xl = openpyxl.load_workbook(io.BytesIO(rep_xl.content)).active
+    assert ws_rep_xl.max_row == 10
+    rep_xl_hdrs = [ws_rep_xl.cell(1, c).value for c in range(1, ws_rep_xl.max_column + 1)]
+    assert "Причина отказа от Оффера" in rep_xl_hdrs
+    assert "Причина отказа финалисту" in rep_xl_hdrs
+    assert rep_xl_hdrs.index("Причина отказа финалисту") == rep_xl_hdrs.index("Причина отказа от Оффера") + 1
+    rep_xl_by_vid = {
+        ws_rep_xl.cell(r, rep_xl_hdrs.index("ID вакансии") + 1).value: ws_rep_xl.cell(r, rep_xl_hdrs.index("Причина отказа финалисту") + 1).value
+        for r in range(2, ws_rep_xl.max_row + 1)
+    }
+    assert rep_xl_by_vid[v2["vacancy_id"]] == "Выбрали другого кандидата"
+    assert rep_xl_by_vid[v8_transfer_src["vacancy_id"]] == "Отмена потребности"
 
     # =========================================================================
     # 7. DASHBOARDS TAB: RBAC, 100% FILTER PARITY WITH VACANCIES, EVERY CHART
@@ -1080,6 +1121,34 @@ async def test_entire_rms_system_from_zero_all_roles_and_modules(full_system_ctx
         "Выбрали другого кандидата": 1,
         "Отмена потребности": 1,
     }
+
+    # Verify legacy/old OFFER_REJECTION_REASON values on past «Отказ финалисту» events are EXCLUDED from chart_finalist_rejections!
+    async with sf() as s:
+        legacy_ev = VacancyCandidateEvent(
+            vacancy_id=v2["id"],
+            position_name=v2["position_name"],
+            candidate_name="Старый Кандидат До Справочника",
+            stage="Отказ финалисту",
+            offer_rejection_reason="Контроффер от текущего работодателя",
+            event_date=today,
+            week_number=cur_week,
+            year=cur_year,
+            is_offer=False,
+        )
+        s.add(legacy_ev)
+        await s.commit()
+        legacy_ev_id = legacy_ev.id
+    await FastAPICache.clear(namespace="dashboards")
+    dash_with_legacy = (await client.get("/api/dashboards/metrics", headers=_auth_hdr(sa_tok))).json()
+    fin_rej_after_legacy = {x["reason"]: x["value"] for x in dash_with_legacy["chart_finalist_rejections"]}
+    assert "Контроффер от текущего работодателя" not in fin_rej_after_legacy
+    assert fin_rej_after_legacy == fin_rej_map
+    async with sf() as s:
+        ev_del = await s.get(VacancyCandidateEvent, legacy_ev_id)
+        if ev_del:
+            await s.delete(ev_del)
+            await s.commit()
+    await FastAPICache.clear(namespace="dashboards")
 
     # Dashboard Excel exports
     rl_xl = await client.get("/api/dashboards/export/recruiter-load", headers=_auth_hdr(sa_tok))

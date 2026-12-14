@@ -69,6 +69,8 @@ async def get_vacancies(
     search_offer_accepted: Optional[str] = Query(None),
     search_offer_rejection_reason: Optional[str] = Query(None),
     offer_rejection_reason: Optional[List[str]] = Query(None),
+    search_finalist_rejection_reason: Optional[str] = Query(None),
+    finalist_rejection_reason: Optional[List[str]] = Query(None),
     search_comment: Optional[str] = Query(None),
     search_recommender_name: Optional[str] = Query(None),
     recommender_name: Optional[str] = Query(None),
@@ -216,7 +218,8 @@ _VACANCY_FACET_SPECS = [
     ("feasibility_id",         "feasibility", "feasibility_id"),
     ("recruiter_id",           "recruiter",   "recruiter_id"),
     ("co_recruiter_id",        "user",        "co_recruiter_id"),
-    ("offer_rejection_reason", "rejection",   "offer_rejection_reason"),
+    ("offer_rejection_reason",    "rejection",          "offer_rejection_reason"),
+    ("finalist_rejection_reason", "finalist_rejection", "finalist_rejection_reason"),
 ]
 
 _VACANCY_FIXED_STR_PARAMS = (
@@ -314,12 +317,17 @@ async def get_vacancy_filter_options(
     active_facets: Dict[str, Any] = {
         key: _get_int_list(key)
         for key, kind, _ in _VACANCY_FACET_SPECS
-        if kind != "rejection"
+        if kind not in ("rejection", "finalist_rejection")
     }
     rej_vals = qp.getlist("offer_rejection_reason")
     if not rej_vals and _get_str("search_offer_rejection_reason"):
         rej_vals = [_get_str("search_offer_rejection_reason")]
     active_facets["offer_rejection_reason"] = rej_vals or None
+
+    fin_rej_vals = qp.getlist("finalist_rejection_reason")
+    if not fin_rej_vals and _get_str("search_finalist_rejection_reason"):
+        fin_rej_vals = [_get_str("search_finalist_rejection_reason")]
+    active_facets["finalist_rejection_reason"] = fin_rej_vals or None
 
     base_q = select(
         Vacancy.id,
@@ -338,6 +346,7 @@ async def get_vacancy_filter_options(
         Vacancy.recruiter_id,
         Vacancy.co_recruiter_id,
         Vacancy.offer_rejection_reason,
+        Vacancy.finalist_rejection_reason,
     )
     base_q, _ = apply_vacancy_filters(base_q, current_user, **fixed_params)
     rows = [dict(r._mapping) for r in (await db.execute(base_q)).all()]
@@ -363,6 +372,9 @@ async def get_vacancy_filter_options(
                     return False
             elif fkey == "offer_rejection_reason":
                 if not row_matches_rejection_filter(row["offer_rejection_reason"], sel):
+                    return False
+            elif fkey == "finalist_rejection_reason":
+                if not row_matches_rejection_filter(row["finalist_rejection_reason"], sel):
                     return False
             else:
                 if not row_matches_dict_filter(row[fkey], sel):
@@ -516,6 +528,12 @@ COLUMN_DEFINITIONS = [
         "field": "offer_rejection_reason",
         "display": "Причина отказа от Оффера",
         "aliases": ["причина отказа от оффера", "причина отказа от оффер", "причина отказа", "offer_rejection_reason"],
+        "type": "string",
+    },
+    {
+        "field": "finalist_rejection_reason",
+        "display": "Причина отказа финалисту",
+        "aliases": ["причина отказа финалисту", "причина отказа кандидату", "finalist_rejection_reason"],
         "type": "string",
     },
     # Воронка
@@ -1239,7 +1257,7 @@ async def import_vacancies(
                 raw_str = str(raw_val).strip()
                 if field in ("candidate_name", "candidate_company", "ex_employee_name", "comment"):
                     data[field] = raw_str
-                elif field in ("position_name", "offer_rejection_reason"):
+                elif field in ("position_name", "offer_rejection_reason", "finalist_rejection_reason"):
                     data[field] = raw_str[:255]
                 elif field == "unit_id":
                     data[field] = raw_str[:50]
@@ -1281,6 +1299,8 @@ async def import_vacancies(
                         wr_data["comment"] = data["comment"]
                     if "offer_rejection_reason" in data:
                         wr_data["offer_rejection_reason"] = data["offer_rejection_reason"]
+                    if "finalist_rejection_reason" in data:
+                        wr_data["finalist_rejection_reason"] = data["finalist_rejection_reason"]
 
                     wr = (await db.execute(select(WeeklyReport).where(
                         WeeklyReport.vacancy_id == vacancy_obj.id,

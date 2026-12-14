@@ -43,7 +43,7 @@ DICT_SORT_COLUMNS = (
 USER_SORT_COLUMNS = ('recruiter_id', 'co_recruiter_id')
 
 TEXT_SORT_COLUMNS = {
-    'position_name', 'candidate_name', 'comment', 'offer_rejection_reason',
+    'position_name', 'candidate_name', 'comment', 'offer_rejection_reason', 'finalist_rejection_reason',
     'recommender_name', 'candidate_company', 'ex_employee_name', 'unit_id', 'iqhr_link',
 }
 
