@@ -916,21 +916,23 @@ const ClosedByRecruiterCard = ({
       .sort((a, b) => b.value - a.value || a.recruiter.localeCompare(b.recruiter, 'ru'));
   }, [visibleRows, isQuarterMode, qIdx]);
 
-  const qBg = isDarkMode ? 'rgba(16, 185, 129, 0.14)' : '#ecfdf5';
-  const totalBg = isDarkMode ? 'rgba(16, 185, 129, 0.24)' : '#d1fae5';
-  const qText = isDarkMode ? '#34d399' : '#047857';
+  const qBg = isDarkMode ? 'rgba(64, 150, 255, 0.10)' : '#f0f5ff';
+  const totalBg = isDarkMode ? 'rgba(64, 150, 255, 0.20)' : '#e6f4ff';
+  const qText = isDarkMode ? '#69b1ff' : '#1677ff';
+  const totalText = isDarkMode ? '#91caff' : '#0958d9';
   const zeroText = isDarkMode ? '#4b5563' : '#cbd5e1';
 
-  const renderCount = (v, isSummary = false) => {
+  const renderCount = (v, isSummary = false, isGrand = false) => {
+    const activeColor = isGrand ? totalText : qText;
     if (!v) {
       return (
-        <span style={{ color: isSummary ? qText : zeroText, fontWeight: isSummary ? 700 : 400 }}>
+        <span style={{ color: isSummary ? activeColor : zeroText, fontWeight: isSummary ? 700 : 400 }}>
           0
         </span>
       );
     }
     return (
-      <span style={{ fontWeight: isSummary ? 700 : 500, color: isSummary ? qText : T.text }}>
+      <span style={{ fontWeight: isSummary ? 700 : 500, color: isSummary ? activeColor : T.text }}>
         {v}
       </span>
     );
@@ -966,7 +968,7 @@ const ClosedByRecruiterCard = ({
         align: 'center',
         width: 95,
         onCell: () => ({ style: { background: totalBg } }),
-        render: (_, record) => renderCount(record.quarters?.[qIdx] || 0, true),
+        render: (_, record) => renderCount(record.quarters?.[qIdx] || 0, true, true),
       });
       return base;
     }
@@ -998,7 +1000,7 @@ const ClosedByRecruiterCard = ({
       align: 'center',
       width: 78,
       onCell: () => ({ style: { background: totalBg } }),
-      render: (_, record) => renderCount(record.total || 0, true),
+      render: (_, record) => renderCount(record.total || 0, true, true),
     });
 
     return base;
@@ -1021,7 +1023,7 @@ const ClosedByRecruiterCard = ({
       headStyle={CHS}
       title={
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <CheckOutlined style={{ color: T.green }} />
+          <CheckOutlined style={{ color: T.blue }} />
           <span>Закрытые вакансии по рекрутерам</span>
         </div>
       }
@@ -1074,12 +1076,12 @@ const ClosedByRecruiterCard = ({
         ) : (
           <div>
             <div style={{
-              background: isDarkMode ? '#0d4a44' : '#0f766e',
+              background: isDarkMode ? '#113565' : '#1677ff',
               color: '#ffffff',
               fontWeight: 600,
-              fontSize: 15,
+              fontSize: 16,
               textAlign: 'center',
-              padding: '10px 16px',
+              padding: '12px 16px',
               borderRadius: '6px 6px 0 0',
             }}>
               {bannerTitle}
@@ -1109,9 +1111,9 @@ const ClosedByRecruiterCard = ({
                         <Table.Summary.Cell
                           index={4}
                           align="center"
-                          style={{ background: totalBg, borderBottom: `3px double ${qText}` }}
+                          style={{ background: totalBg, borderBottom: `3px double ${totalText}` }}
                         >
-                          <Text strong style={{ color: qText, fontSize: 13 }}>
+                          <Text strong style={{ color: totalText, fontSize: 13 }}>
                             {rawTotals.quarters?.[qIdx] || 0}
                           </Text>
                         </Table.Summary.Cell>
@@ -1140,9 +1142,9 @@ const ClosedByRecruiterCard = ({
                         <Table.Summary.Cell
                           index={17}
                           align="center"
-                          style={{ background: totalBg, borderBottom: `3px double ${qText}` }}
+                          style={{ background: totalBg, borderBottom: `3px double ${totalText}` }}
                         >
-                          <Text strong style={{ color: qText, fontSize: 13 }}>
+                          <Text strong style={{ color: totalText, fontSize: 13 }}>
                             {rawTotals.total || 0}
                           </Text>
                         </Table.Summary.Cell>
@@ -1202,14 +1204,15 @@ const ClosedByRecruiterCard = ({
                       <div style={{ fontWeight: 600, marginBottom: 4 }}>{label}</div>
                       <div style={{ color: T.sub }}>
                         Закрыто ({isQuarterMode ? `${qIdx + 1}Q ${activeYear}` : activeYear}):{' '}
-                        <b style={{ color: T.green }}>{item.value}</b>
+                        <b style={{ color: T.blue }}>{item.value}</b>
                       </div>
                       <div style={{ color: T.muted, fontSize: 11, marginTop: 3 }}>{breakdown}</div>
                     </div>
                   );
                 }}
               />
-              <Bar dataKey="value" fill="#10b981" radius={[0, 5, 5, 0]}>
+              <Bar dataKey="value" radius={[0, 5, 5, 0]}>
+                {barData.map((_, i) => <BCell key={i} fill={PALETTE[i % PALETTE.length]} />)}
                 <LabelList
                   dataKey="value"
                   position="right"

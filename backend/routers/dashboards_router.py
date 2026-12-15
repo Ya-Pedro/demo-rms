@@ -696,7 +696,7 @@ def generate_closed_by_recruiter_excel(
     t_cell = ws["A1"]
     t_cell.value = title_text
     t_cell.font = Font(name="Calibri", size=13, bold=True, color="FFFFFF")
-    t_cell.fill = PatternFill(start_color="0F766E", end_color="0F766E", fill_type="solid")
+    t_cell.fill = PatternFill(start_color="1677FF", end_color="1677FF", fill_type="solid")
     t_cell.alignment = Alignment(horizontal="center", vertical="center")
     ws.row_dimensions[1].height = 28
 
@@ -708,15 +708,15 @@ def generate_closed_by_recruiter_excel(
         left=thin_side,
         right=thin_side,
     )
-    q_fill = PatternFill(start_color="D1FAE5", end_color="D1FAE5", fill_type="solid")
-    yr_fill = PatternFill(start_color="A7F3D0", end_color="A7F3D0", fill_type="solid")
+    q_fill = PatternFill(start_color="F0F5FF", end_color="F0F5FF", fill_type="solid")
+    yr_fill = PatternFill(start_color="DBEAFE", end_color="DBEAFE", fill_type="solid")
 
     for col_idx, h in enumerate(headers, 1):
         c = ws.cell(row=2, column=col_idx, value=h)
         c.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
         c.fill = PatternFill(
-            start_color="059669" if col_idx in summary_col_indices else "475569",
-            end_color="059669" if col_idx in summary_col_indices else "475569",
+            start_color="1677FF" if col_idx in summary_col_indices else "595959",
+            end_color="1677FF" if col_idx in summary_col_indices else "595959",
             fill_type="solid",
         )
         c.alignment = Alignment(horizontal="center" if col_idx > 1 else "left", vertical="center", wrap_text=True)
