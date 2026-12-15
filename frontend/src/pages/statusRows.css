@@ -109,6 +109,11 @@
 .reports-table-card .ant-table-tbody > tr > td.ant-table-cell-fix-left,
 .reports-table-card .ant-table-tbody > tr > td.ant-table-cell-fix-right {
   z-index: calc(var(--z-offset-reverse, 0) + 2) !important;
+}
+
+.reports-table-card .ant-table-tbody > tr:not([class*="vt-row--"]) > td.ant-table-cell-fix,
+.reports-table-card .ant-table-tbody > tr:not([class*="vt-row--"]) > td.ant-table-cell-fix-left,
+.reports-table-card .ant-table-tbody > tr:not([class*="vt-row--"]) > td.ant-table-cell-fix-right {
   background: var(--card-bg) !important;
 }
 

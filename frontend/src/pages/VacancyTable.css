@@ -50,6 +50,12 @@
 .vacancy-table-container .ant-table-tbody > tr > td.ant-table-cell-fix-left,
 .vacancy-table-container .ant-table-tbody > tr > td.ant-table-cell-fix-right {
   z-index: calc(var(--z-offset-reverse, 0) + 2) !important;
+}
+
+/* Дефолтный фон sticky-ячеек — ТОЛЬКО для строк без статус-класса */
+.vacancy-table-container .ant-table-tbody > tr:not([class*="vt-row--"]) > td.ant-table-cell-fix,
+.vacancy-table-container .ant-table-tbody > tr:not([class*="vt-row--"]) > td.ant-table-cell-fix-left,
+.vacancy-table-container .ant-table-tbody > tr:not([class*="vt-row--"]) > td.ant-table-cell-fix-right {
   background: var(--card-bg) !important;
 }
 

@@ -871,7 +871,7 @@ th.ant-table-cell-ellipsis .ant-table-column-title {
   visibility: hidden !important;
 }
 
-/* Zero-lag column resize handle & GPU-composited vertical drag guide */
+/* Smooth column resize handle (original look, zero React hover state) */
 .rms-resizable-th:not(.ant-table-cell-fix) {
   position: relative;
 }
@@ -885,32 +885,10 @@ th.ant-table-cell-ellipsis .ant-table-column-title {
   cursor: col-resize;
   z-index: 10;
   background: transparent;
+  transition: background-color 0.2s;
 }
 
-.rms-col-resize-handle::after {
-  content: '';
-  position: absolute;
-  right: 1px;
-  top: 4px;
-  bottom: 4px;
-  width: 2px;
-  border-radius: 1px;
-  background: transparent;
-  transition: background-color 0.12s ease;
-}
-
-.rms-col-resize-handle:hover::after,
-.rms-col-resize-handle--active::after {
-  background: var(--accent-color, #4f46e5);
-}
-
-.rms-col-resize-guide {
-  position: fixed;
-  left: 0;
-  width: 2px;
-  background: var(--accent-color, #4f46e5);
-  pointer-events: none;
-  z-index: 10000;
-  will-change: transform;
-  box-shadow: 0 0 0 1px rgba(79, 70, 229, 0.15);
+.rms-col-resize-handle:hover,
+.rms-col-resize-handle--active {
+  background: rgba(0, 80, 179, 0.3);
 }

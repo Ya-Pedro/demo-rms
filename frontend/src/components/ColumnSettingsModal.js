@@ -211,18 +211,85 @@ export const ResizableHeaderCell = (props) => {
 
     const handleEl = e.currentTarget;
     const thEl = handleEl.closest('th');
-    const thRect = thEl ? thEl.getBoundingClientRect() : null;
-    const tableEl = thEl
-      ? thEl.closest('.ant-table-content') || thEl.closest('.ant-table-container') || thEl.closest('table')
-      : null;
-    const tableRect = tableEl ? tableEl.getBoundingClientRect() : null;
+    const trEl = thEl ? thEl.parentElement : null;
+    const tableDom = thEl ? thEl.closest('table') : null;
+    const colIndex = thEl ? thEl.cellIndex : -1;
+
+    // Собираем соответствующие <col> и <table> (работает и для единой, и для split-таблицы)
+    const tables = [];
+    if (tableDom && colIndex >= 0) {
+      tables.push(tableDom);
+      const headerWrap = tableDom.closest('.ant-table-header');
+      const bodyTable = headerWrap?.parentElement?.querySelector('.ant-table-body table');
+      if (bodyTable && bodyTable !== tableDom) {
+        tables.push(bodyTable);
+      }
+    }
+
+    const colTargets = tables
+      .map((tbl) => ({
+        tbl,
+        col: tbl.querySelectorAll('colgroup > col')[colIndex] || null,
+        startTblWidth: tbl.getBoundingClientRect().width,
+        prevTblWidth: tbl.style.width,
+        prevColWidth: null,
+      }))
+      .filter((item) => item.col);
+
+    colTargets.forEach((item) => {
+      item.prevColWidth = item.col.style.width;
+    });
+
+    // Если тянем закреплённую слева колонку, сдвигаем insetInlineStart у следующих закреплённых колонок
+    const shiftedFixed = [];
+    const isFixedStart =
+      thEl &&
+      (thEl.classList.contains('ant-table-cell-fix-start') ||
+        thEl.classList.contains('ant-table-cell-fix-left'));
+
+    if (isFixedStart && trEl && colIndex >= 0) {
+      const siblingThs = Array.from(trEl.children);
+      const nextFixedIndices = [];
+      for (let i = colIndex + 1; i < siblingThs.length; i += 1) {
+        const cell = siblingThs[i];
+        if (
+          cell.classList.contains('ant-table-cell-fix-start') ||
+          cell.classList.contains('ant-table-cell-fix-left')
+        ) {
+          nextFixedIndices.push(i);
+          shiftedFixed.push({
+            el: cell,
+            baseStart: parseFloat(cell.style.insetInlineStart || cell.style.left || '0') || 0,
+            useInset: cell.style.insetInlineStart !== '',
+          });
+        }
+      }
+      if (nextFixedIndices.length > 0) {
+        tables.forEach((tbl) => {
+          const rows = tbl.tBodies?.[0]?.rows;
+          if (!rows) return;
+          for (let r = 0; r < rows.length; r += 1) {
+            const cells = rows[r].cells;
+            for (let k = 0; k < nextFixedIndices.length; k += 1) {
+              const c = cells[nextFixedIndices[k]];
+              if (c) {
+                shiftedFixed.push({
+                  el: c,
+                  baseStart: parseFloat(c.style.insetInlineStart || c.style.left || '0') || 0,
+                  useInset: c.style.insetInlineStart !== '',
+                });
+              }
+            }
+          }
+        });
+      }
+    }
 
     const startX = e.clientX;
-    const baseWidth = Math.round(thRect?.width || width);
-    const leftEdge = thRect ? thRect.left : startX - baseWidth;
-    let finalWidth = baseWidth;
-    let rafId = null;
+    const baseWidth = Math.round((thEl ? thEl.getBoundingClientRect().width : 0) || width);
     let latestClientX = startX;
+    let moved = false;
+    let rafId = null;
 
     handleEl.classList.add('rms-col-resize-handle--active');
     const prevCursor = document.body.style.cursor;
@@ -230,27 +297,38 @@ export const ResizableHeaderCell = (props) => {
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
 
-    const guide = document.createElement('div');
-    guide.className = 'rms-col-resize-guide';
-    const guideTop = tableRect ? Math.max(0, tableRect.top) : (thRect ? thRect.top : 0);
-    const guideHeight = tableRect
-      ? Math.max(40, Math.min(tableRect.height, window.innerHeight - guideTop))
-      : Math.max(200, window.innerHeight - guideTop);
-    guide.style.top = `${guideTop}px`;
-    guide.style.height = `${guideHeight}px`;
-    guide.style.transform = `translate3d(${leftEdge + baseWidth}px, 0, 0)`;
-    document.body.appendChild(guide);
-
-    const updateGuide = () => {
+    const applyLiveWidth = () => {
       rafId = null;
-      finalWidth = Math.round(Math.min(800, Math.max(80, baseWidth + (latestClientX - startX))));
-      guide.style.transform = `translate3d(${leftEdge + finalWidth}px, 0, 0)`;
+      const nextWidth = Math.round(Math.min(800, Math.max(80, baseWidth + (latestClientX - startX))));
+      const delta = nextWidth - baseWidth;
+      for (let i = 0; i < colTargets.length; i += 1) {
+        const { tbl, col, startTblWidth } = colTargets[i];
+        col.style.width = `${nextWidth}px`;
+        tbl.style.width = `${Math.round(startTblWidth + delta)}px`;
+      }
+      for (let i = 0; i < shiftedFixed.length; i += 1) {
+        const item = shiftedFixed[i];
+        if (item.useInset) {
+          item.el.style.insetInlineStart = `${item.baseStart + delta}px`;
+        } else {
+          item.el.style.left = `${item.baseStart + delta}px`;
+        }
+      }
     };
 
     const handleMouseMove = (moveEvent) => {
       latestClientX = moveEvent.clientX;
+      if (Math.abs(latestClientX - startX) > 1) {
+        moved = true;
+      }
+      if (!moved) return;
+      if (colTargets.length === 0) {
+        const nextWidth = Math.round(Math.min(800, Math.max(80, baseWidth + (latestClientX - startX))));
+        onResize(nextWidth);
+        return;
+      }
       if (rafId === null) {
-        rafId = requestAnimationFrame(updateGuide);
+        rafId = requestAnimationFrame(applyLiveWidth);
       }
     };
 
@@ -262,14 +340,25 @@ export const ResizableHeaderCell = (props) => {
         cancelAnimationFrame(rafId);
         rafId = null;
       }
-      if (guide.parentNode) guide.parentNode.removeChild(guide);
       handleEl.classList.remove('rms-col-resize-handle--active');
       document.body.style.cursor = prevCursor;
       document.body.style.userSelect = prevUserSelect;
 
-      finalWidth = Math.round(Math.min(800, Math.max(80, baseWidth + (latestClientX - startX))));
-      if (finalWidth !== width) {
+      const finalWidth = Math.round(Math.min(800, Math.max(80, baseWidth + (latestClientX - startX))));
+      if (moved && finalWidth !== width) {
         onResize(finalWidth);
+      } else {
+        colTargets.forEach(({ tbl, col, prevTblWidth, prevColWidth }) => {
+          col.style.width = prevColWidth;
+          tbl.style.width = prevTblWidth;
+        });
+        shiftedFixed.forEach((item) => {
+          if (item.useInset) {
+            item.el.style.insetInlineStart = `${item.baseStart}px`;
+          } else {
+            item.el.style.left = `${item.baseStart}px`;
+          }
+        });
       }
       setTimeout(() => {
         suppressClickRef.current = false;
