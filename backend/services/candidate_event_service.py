@@ -1973,7 +1973,7 @@ class CandidateEventService:
 
         if is_pg:
             if status_name:
-                q = q.where(VacancyHistory.status_name_snapshot.ilike(f"%{status_name.strip()}%"))
+                q = q.where(func.lower(func.trim(VacancyHistory.status_name_snapshot)) == status_name.strip().lower())
             if candidate_name:
                 q = q.where(VacancyHistory.candidate_name_snapshot.ilike(f"%{candidate_name.strip()}%"))
             if it_role_id is not None:
@@ -2048,7 +2048,7 @@ class CandidateEventService:
             )
 
             if status_cf and not (
-                h.status_name_snapshot and status_cf in h.status_name_snapshot.casefold()
+                h.status_name_snapshot and h.status_name_snapshot.strip().casefold() == status_cf
             ):
                 continue
             if cand_cf and not (

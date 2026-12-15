@@ -47,9 +47,11 @@ import {
 } from '../components/ColumnGroupControls';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
+import customParseFormat from 'dayjs/plugin/customParseFormat';
 import { api } from '../App';
 
 dayjs.extend(isoWeek);
+dayjs.extend(customParseFormat);
 
 import DelegationModal from '../components/DelegationModal';
 import useIsMobile from '../hooks/useIsMobile';
@@ -59,6 +61,7 @@ import {
   createTextFilterDropdown,
   createNumberFilterDropdown,
   buildFacetColumnFilters,
+  parseFilterDate,
 } from '../components/TableFilterDropdowns';
 import './VacancyTable.css';
 
@@ -456,8 +459,12 @@ const VacancyTable = ({
         sp.append('sort_order', so.join(','));
       }
 
-      sp.append('week_number', String(dayjs().isoWeek()));
-      sp.append('year',        String(dayjs().year()));
+      const curWeek = String(dayjs().isoWeek());
+      const curIsoYear = String(dayjs().isoWeekYear());
+      sp.append('week_number', curWeek);
+      sp.append('year',        curIsoYear);
+      optsSp.append('week_number', curWeek);
+      optsSp.append('year',        curIsoYear);
 
       if (excludeStatusIds && excludeStatusIds.length > 0) {
         excludeStatusIds.forEach(id => {
@@ -479,14 +486,13 @@ const VacancyTable = ({
             appendFilterParam(`search_${key}`, 'empty');
             appendFilterParam(key, 'empty');
           } else if (val != null && val !== '') {
-            // Date range filter: value is stored as "DD.MM.YY|DD.MM.YY"
+            // Date range filter: stored as "YYYY-MM-DD|YYYY-MM-DD" (or legacy "DD.MM.YY|DD.MM.YY")
             const parts = String(val).split('|');
             if (parts.length === 2) {
               const [from, to] = parts;
-              // Convert DD.MM.YY to YYYY-MM-DD for backend
               const parseDate = (s) => {
-                const d = dayjs(s, 'DD.MM.YY', true);
-                return d.isValid() ? d.format('YYYY-MM-DD') : s;
+                const d = parseFilterDate(s);
+                return d ? d.format('YYYY-MM-DD') : s;
               };
               if (from) {
                 appendFilterParam(`search_${key}_from`, parseDate(from));
@@ -497,8 +503,10 @@ const VacancyTable = ({
                 appendFilterParam(`${key}_to`,   parseDate(to));
               }
             } else {
-              appendFilterParam(`search_${key}`, String(val));
-              appendFilterParam(key, String(val));
+              const d = parseFilterDate(val);
+              const fmt = d ? d.format('YYYY-MM-DD') : String(val);
+              appendFilterParam(`search_${key}`, fmt);
+              appendFilterParam(key, fmt);
             }
           }
         } else if (TEXT_FILTER_KEYS.has(key) || NUMBER_FILTER_KEYS.has(key)) {
@@ -550,8 +558,8 @@ const VacancyTable = ({
     return () => document.body.classList.remove('no-page-scroll');
   }, []);
 
-  const handleTableChange = useCallback((pagination, filters, sorter) => {
-    const newPage = pagination.current  || 1;
+  const handleTableChange = useCallback((pagination, filters, sorter, extra) => {
+    const newPage = extra?.action === 'filter' ? 1 : (pagination.current || 1);
     const newPs   = pagination.pageSize || pageSize;
     
     let newSi = sorter;

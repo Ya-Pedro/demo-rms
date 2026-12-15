@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional, List
 
-from sqlalchemy import select, func, and_, or_, update, Integer, case
+from sqlalchemy import select, func, and_, or_, update, BigInteger, case
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.attributes import InstrumentedAttribute
@@ -49,8 +49,8 @@ TEXT_SORT_COLUMNS = {
 
 HYBRID_TEXT_DICT_SORT = {
     'team_lead_text': (Vacancy.team_lead_text, Vacancy.team_lead_id, True),
-    'city_text': (Vacancy.city_text, Vacancy.city_id, False),
-    'feasibility_id': (Vacancy.feasibility_text, Vacancy.feasibility_id, False),
+    'city_text': (Vacancy.city_text, Vacancy.city_id, True),
+    'feasibility_id': (Vacancy.feasibility_text, Vacancy.feasibility_id, True),
 }
 
 FUNNEL_MODEL_ATTR_MAP = {
@@ -80,6 +80,7 @@ def apply_vacancy_sorting(
     sort_order: Optional[str] = "desc",
     funnel_col_map: Optional[dict] = None,
     dialect_name: str = "postgresql",
+    work_duration_expr=None,
 ):
     """Единая сортировка вакансий для таблицы и экспорта."""
     if not sort_field:
@@ -103,12 +104,16 @@ def apply_vacancy_sorting(
             if dialect_name == 'postgresql':
                 num_expr = func.cast(
                     func.nullif(func.regexp_replace(clean_vid, r'\D', '', 'g'), ''),
-                    Integer,
+                    BigInteger,
                 )
                 query = query.order_by(order_expr(num_expr, order_dir))
             query = query.order_by(order_expr(clean_vid, order_dir, is_text=True))
         elif field_name == 'work_duration_days':
-            sort_col = func.coalesce(Vacancy.close_date, func.current_date()) - Vacancy.open_date - func.coalesce(Vacancy.hold_days, 0)
+            sort_col = (
+                work_duration_expr
+                if work_duration_expr is not None
+                else (func.coalesce(Vacancy.close_date, func.current_date()) - Vacancy.open_date - func.coalesce(Vacancy.hold_days, 0))
+            )
             query = query.order_by(order_expr(sort_col, order_dir))
         elif funnel_col_map and field_name in funnel_col_map:
             sort_col = func.coalesce(funnel_col_map[field_name], 0)
@@ -174,6 +179,7 @@ class VacancyRepository:
         sort_field: Optional[str] = None,
         sort_order: str = "desc",
         period_conditions: Optional[list] = None,
+        work_duration_expr=None,
     ) -> List[Vacancy]:
         if sort_field:
             fields = sort_field.split(',')
@@ -225,6 +231,7 @@ class VacancyRepository:
                 sort_order=sort_order,
                 funnel_col_map=funnel_col_map,
                 dialect_name=dialect_str,
+                work_duration_expr=work_duration_expr,
             )
         else:
             base_query = base_query.order_by(Vacancy.id.desc())

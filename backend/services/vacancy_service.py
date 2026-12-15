@@ -14,7 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models import User, Vacancy, WeeklyReport, UserRole
 from services.repositories.vacancy_repository import VacancyRepository
-from services.vacancy_filter import apply_vacancy_filters
+from services.vacancy_filter import (
+    apply_vacancy_filters,
+    resolve_work_duration_matching_ids,
+    build_work_duration_sort_expr,
+)
 
 from services.vacancy_snapshot_service import local_today
 
@@ -184,18 +188,44 @@ class VacancyService:
                                
         clean_params = {k: v for k, v in filter_params.items() if v is not None}
 
+        period_conditions = self._build_period_conditions(week_number, year, start_date, end_date)
+        wd_matching_ids = await resolve_work_duration_matching_ids(
+            self.db,
+            clean_params.get("search_work_duration_days") or clean_params.get("work_duration_days"),
+        )
+
         count_q = select(func.count(Vacancy.id))
-        count_q, _ = apply_vacancy_filters(count_q, current_user, **clean_params)
+        count_q, _ = apply_vacancy_filters(
+            count_q,
+            current_user,
+            period_conditions=period_conditions,
+            work_duration_matching_ids=wd_matching_ids,
+            **clean_params,
+        )
         total = await self.repo.count(count_q)
 
         data_q = select(Vacancy)
-        data_q, _ = apply_vacancy_filters(data_q, current_user, **clean_params)
+        data_q, _ = apply_vacancy_filters(
+            data_q,
+            current_user,
+            period_conditions=period_conditions,
+            work_duration_matching_ids=wd_matching_ids,
+            **clean_params,
+        )
 
-        period_conditions = self._build_period_conditions(week_number, year, start_date, end_date)
+        wd_sort_expr = None
+        if sort_field and any(f.strip() == "work_duration_days" for f in sort_field.split(",")):
+            wd_sort_expr = await build_work_duration_sort_expr(self.db)
 
-        vacancies = await self.repo.get_list(data_q, skip=skip, limit=limit,
-                                              sort_field=sort_field, sort_order=sort_order,
-                                              period_conditions=period_conditions)
+        vacancies = await self.repo.get_list(
+            data_q,
+            skip=skip,
+            limit=limit,
+            sort_field=sort_field,
+            sort_order=sort_order,
+            period_conditions=period_conditions,
+            work_duration_expr=wd_sort_expr,
+        )
 
         metrics_map = {}
         if vacancies:

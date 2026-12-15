@@ -16,7 +16,7 @@ from typing import Optional
                                                                          
                                                         
                                                   
-from services.holidays import calculate_working_days              
+from services.holidays import calculate_working_days, compute_work_duration_days
 
 class UserRole(str, enum.Enum):
     SUPERADMIN = "superadmin"
@@ -227,25 +227,30 @@ class Vacancy(Base):
     
     @property
     def work_duration_days(self):
-        start = self.open_date
-        if not start:
-            return None
-        end = self.close_date or _date.today()
-        wd = calculate_working_days(start, end)
-        total_hold = self.hold_days or 0
-        if self.status and getattr(self.status, 'value', None) == "Hold" and self.status_changed_at:
-            current_hold = calculate_working_days(self.status_changed_at, _date.today())
-            total_hold += current_hold
-        return max(0, wd - total_hold)
+        from sqlalchemy import inspect as sa_inspect
+        status_val = None
+        try:
+            state = sa_inspect(self)
+            if "status" in state.dict and self.status is not None:
+                status_val = getattr(self.status, "value", None)
+        except Exception:
+            status_val = None
+        return compute_work_duration_days(
+            open_date=self.open_date,
+            close_date=self.close_date,
+            hold_days=self.hold_days,
+            status_value=status_val,
+            status_changed_at=self.status_changed_at,
+        )
 
     @property
     def feasibility_name(self):
         from sqlalchemy import inspect
+        if self.feasibility_text and str(self.feasibility_text).strip():
+            return str(self.feasibility_text).strip()
         state = inspect(self)
         if "feasibility" in state.dict and self.feasibility:
             return self.feasibility.value
-        if self.feasibility_text:
-            return self.feasibility_text
         return None
 
 class WeeklyReport(Base):

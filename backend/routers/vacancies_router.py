@@ -49,7 +49,7 @@ async def get_vacancies(
     source_id: Optional[List[int]] = Query(None),
     block_id: Optional[List[int]] = Query(None),
     employment_type_id: Optional[List[int]] = Query(None),
-    feasibility_id: Optional[List[int]] = Query(None),
+    feasibility_id: Optional[List[str]] = Query(None),
     replacement_type_id: Optional[List[int]] = Query(None),
     internal_transfer_id: Optional[List[int]] = Query(None),
     recruiter_id: Optional[List[int]] = Query(None),
@@ -232,7 +232,7 @@ _VACANCY_FACET_SPECS = [
 ]
 
 _VACANCY_FIXED_STR_PARAMS = (
-    "search", "search_vacancy_id", "search_position_name", "position_name",
+    "search", "search_vacancy_id", "vacancy_id", "search_position_name", "position_name",
     "search_candidate_name", "candidate_name", "search_candidate_company", "candidate_company",
     "search_ex_employee_name", "ex_employee_name", "search_unit_id", "unit_id",
     "search_iqhr_link", "iqhr_link", "search_salary_gross", "salary_gross",
@@ -264,7 +264,7 @@ async def get_vacancy_filter_options(
     Возвращает взаимозависимые опции фильтров столбцов для вкладки «Вакансии».
     Для каждой колонки применяются все активные фильтры, кроме фильтра самой этой колонки.
     """
-    from services.vacancy_filter import apply_vacancy_filters
+    from services.vacancy_filter import apply_vacancy_filters, resolve_work_duration_matching_ids
     from services.vacancy_snapshot_service import (
         load_reference_maps,
         row_matches_dict_filter,
@@ -279,6 +279,27 @@ async def get_vacancy_filter_options(
         vals = qp.getlist(key)
         res = [int(v) for v in vals if v.lstrip("-").isdigit()]
         return res if res else None
+
+    def _get_feasibility_list(key: str) -> Optional[List[Any]]:
+        vals = qp.getlist(key)
+        res: List[Any] = []
+        for v in vals:
+            sv = str(v).strip()
+            if not sv:
+                continue
+            if sv.startswith("text:"):
+                res.append(sv)
+            elif sv.lstrip("-").isdigit():
+                res.append(int(sv))
+            else:
+                res.append(sv)
+        return res if res else None
+
+    def _get_opt_int(key: str) -> Optional[int]:
+        v = qp.get(key)
+        if v is not None and v.lstrip("-").isdigit():
+            return int(v)
+        return None
 
     def _get_str(key: str) -> Optional[str]:
         v = qp.get(key)
@@ -324,7 +345,7 @@ async def get_vacancy_filter_options(
     fixed_params = {k: v for k, v in fixed_params.items() if v is not None}
 
     active_facets: Dict[str, Any] = {
-        key: _get_int_list(key)
+        key: (_get_feasibility_list(key) if kind == "feasibility" else _get_int_list(key))
         for key, kind, _ in _VACANCY_FACET_SPECS
         if kind not in ("rejection", "finalist_rejection")
     }
@@ -337,6 +358,17 @@ async def get_vacancy_filter_options(
     if not fin_rej_vals and _get_str("search_finalist_rejection_reason"):
         fin_rej_vals = [_get_str("search_finalist_rejection_reason")]
     active_facets["finalist_rejection_reason"] = fin_rej_vals or None
+
+    period_conditions = VacancyService(db)._build_period_conditions(
+        week_number=_get_opt_int("week_number"),
+        year=_get_opt_int("year"),
+        start_date=_get_str("start_date"),
+        end_date=_get_str("end_date"),
+    )
+    wd_matching_ids = await resolve_work_duration_matching_ids(
+        db,
+        fixed_params.get("search_work_duration_days") or fixed_params.get("work_duration_days"),
+    )
 
     base_q = select(
         Vacancy.id,
@@ -357,7 +389,13 @@ async def get_vacancy_filter_options(
         Vacancy.offer_rejection_reason,
         Vacancy.finalist_rejection_reason,
     )
-    base_q, _ = apply_vacancy_filters(base_q, current_user, **fixed_params)
+    base_q, _ = apply_vacancy_filters(
+        base_q,
+        current_user,
+        period_conditions=period_conditions,
+        work_duration_matching_ids=wd_matching_ids,
+        **fixed_params,
+    )
     rows = [dict(r._mapping) for r in (await db.execute(base_q)).all()]
 
     refs = await load_reference_maps(db)

@@ -8,7 +8,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Request
 from fastapi.responses import StreamingResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, and_, or_, case, Integer, cast, String
+from sqlalchemy import select, func, and_, or_, case, Integer, BigInteger, cast, String, literal
 from sqlalchemy.orm import selectinload
 from typing import Optional, List
 from datetime import datetime, date, timedelta
@@ -24,7 +24,14 @@ from schemas import (
     WeeklyReportCreate, WeeklyReportUpdate, WeeklyReportResponse, WeeklyReportListResponse
 )
 from auth import get_current_user
-from services.vacancy_filter import apply_vacancy_filters, _is_empty_kw, _empty_text_cond
+from services.vacancy_filter import (
+    apply_vacancy_filters,
+    _is_empty_kw,
+    _empty_text_cond,
+    parse_numeric_filter,
+    resolve_work_duration_matching_ids,
+    build_work_duration_sort_expr,
+)
 from services.repositories.vacancy_repository import order_expr
 from services.delegation_service import DelegationService
 from services.vacancy_snapshot_service import (
@@ -302,7 +309,13 @@ _REPORT_VACANCY_LOAD_OPTIONS = [
 ]
 
 
-def _apply_reports_sorting(agg_q, sort_field: Optional[str], sort_order: Optional[str], dialect_name: str = "postgresql"):
+def _apply_reports_sorting(
+    agg_q,
+    sort_field: Optional[str],
+    sort_order: Optional[str],
+    dialect_name: str = "postgresql",
+    work_duration_expr=None,
+):
     """Единая сортировка сводного отчёта для таблицы и Excel-экспорта."""
     if not sort_field:
         return agg_q.order_by(Vacancy.id.desc())
@@ -316,6 +329,12 @@ def _apply_reports_sorting(agg_q, sort_field: Optional[str], sort_order: Optiona
     def _hybrid_expr(primary_col, secondary_col):
         return func.coalesce(func.nullif(func.trim(primary_col), ""), func.nullif(func.trim(secondary_col), ""))
 
+    wd_col = (
+        work_duration_expr
+        if work_duration_expr is not None
+        else (func.coalesce(Vacancy.close_date, func.current_date()) - Vacancy.open_date - func.coalesce(Vacancy.hold_days, 0))
+    )
+
     # (expr, mode): mode in ('text', 'raw', 'zero', 'vid', 'year')
     sort_specs = {
         'vacancy_ext_id':             (Vacancy.vacancy_id, 'vid'),
@@ -324,7 +343,7 @@ def _apply_reports_sorting(agg_q, sort_field: Optional[str], sort_order: Optiona
         'close_date':                 (Vacancy.close_date, 'raw'),
         'quantity':                   (Vacancy.quantity, 'raw'),
         'salary_gross':               (Vacancy.salary_gross, 'raw'),
-        'work_duration_days':         (func.coalesce(Vacancy.close_date, func.current_date()) - Vacancy.open_date - func.coalesce(Vacancy.hold_days, 0), 'raw'),
+        'work_duration_days':         (wd_col, 'raw'),
         'total_resumes_sent':         (func.coalesce(func.sum(WeeklyReport.resumes_sent), 0), 'zero'),
         'total_candidates_agreed':    (func.coalesce(func.sum(WeeklyReport.candidates_agreed), 0), 'zero'),
         'total_interviews_conducted': (func.coalesce(func.sum(WeeklyReport.interviews_conducted), 0), 'zero'),
@@ -380,7 +399,7 @@ def _apply_reports_sorting(agg_q, sort_field: Optional[str], sort_order: Optiona
             if dialect_name == 'postgresql':
                 num_expr = func.cast(
                     func.nullif(func.regexp_replace(clean_vid, r'\D', '', 'g'), ''),
-                    Integer,
+                    BigInteger,
                 )
                 agg_q = agg_q.order_by(order_expr(num_expr, order_dir))
             agg_q = agg_q.order_by(order_expr(clean_vid, order_dir, is_text=True))
@@ -433,6 +452,7 @@ def _parse_reports_filter_spec(
     search_vacancy_id: Optional[str] = None,
     search_vacancy_name: Optional[str] = None,
     search_recruiter: Optional[str] = None,
+    search_status: Optional[str] = None,
     search_candidate: Optional[str] = None,
 ) -> dict:
     qp = request.query_params
@@ -476,8 +496,9 @@ def _parse_reports_filter_spec(
 
     top_rec_ids = recruiter_id or get_list('recruiter_id')
     top_proj_ids = project_id or get_list('project_id')
+    col_proj_ids = get_list('project_name')
     eff_rec_ids = rec_ids or top_rec_ids
-    eff_proj_ids = get_list('project_name') or top_proj_ids
+    eff_proj_ids = col_proj_ids or top_proj_ids
 
     facets = {
         "level_name":             get_list('level_name') or get_list('level_id'),
@@ -505,6 +526,7 @@ def _parse_reports_filter_spec(
         "facets": facets,
         "top_recruiter_id": top_rec_ids,
         "top_project_id": top_proj_ids,
+        "col_project_ids": col_proj_ids,
         "rec_ids": rec_ids,
         "co_rec_ids": co_rec_ids,
         "rej_vals": rej_vals,
@@ -540,6 +562,7 @@ def _parse_reports_filter_spec(
         "vacancy_search": vacancy_search or get_str('vacancy_search'),
         "search_vacancy_id": search_vacancy_id or get_str('search_vacancy_id'),
         "search_vacancy_name": search_vacancy_name or get_str('search_vacancy_name'),
+        "search_status": search_status or get_str('search_status'),
         "search_candidate": search_candidate or get_str('search_candidate'),
         "only_active_work": (get_str('only_active_work') or get_str('only_with_movements')) in ('true', '1', 'True'),
         "having_metrics": {
@@ -645,7 +668,7 @@ async def _build_reports_agg_query(
             "status_id":                     facets["status_name"],
             "level_id":                      facets["level_name"],
             "it_role_id":                    facets["it_role_name"],
-            "project_id":                    facets["project_name"] if not fspec["top_project_id"] else None,
+            "project_id":                    fspec.get("col_project_ids"),
             "admin_manager_id":              facets["customer"],
             "source_id":                     facets["source_name"],
             "block_id":                      facets["block_name"],
@@ -660,9 +683,12 @@ async def _build_reports_agg_query(
             "search_finalist_rejection_reason": fspec["search_finalist_rejection_reason"],
         })
 
+    wd_matching_ids = await resolve_work_duration_matching_ids(db, fspec["work_duration_days"])
+
     _, vacancy_conditions = apply_vacancy_filters(
         query=select(Vacancy),
         current_user=current_user,
+        work_duration_matching_ids=wd_matching_ids,
         **filter_kwargs,
     )
     conditions.extend(vacancy_conditions)
@@ -697,7 +723,7 @@ async def _build_reports_agg_query(
         inactive_ids = await _get_inactive_status_ids(db)
         if inactive_ids and (p_start or p_end):
             status_or_conditions = []
-            active_cond = Vacancy.status_id.not_in(inactive_ids)
+            active_cond = or_(Vacancy.status_id.not_in(inactive_ids), Vacancy.status_id.is_(None))
             if p_end:
                 active_cond = and_(active_cond, or_(Vacancy.open_date <= p_end, Vacancy.open_date.is_(None)))
             status_or_conditions.append(active_cond)
@@ -747,7 +773,25 @@ async def _build_reports_agg_query(
             else:
                 conditions.append(Vacancy.recruiter_id.in_(fspec["top_recruiter_id"]))
         if fspec["top_project_id"]:
-            conditions.append(Vacancy.project_id.in_(fspec["top_project_id"]))
+            if 0 in fspec["top_project_id"]:
+                valid_pids = [v for v in fspec["top_project_id"] if v != 0]
+                if valid_pids:
+                    conditions.append(or_(Vacancy.project_id.in_(valid_pids), Vacancy.project_id.is_(None)))
+                else:
+                    conditions.append(Vacancy.project_id.is_(None))
+            else:
+                conditions.append(Vacancy.project_id.in_(fspec["top_project_id"]))
+
+    if fspec.get("search_status"):
+        ss = str(fspec["search_status"]).strip()
+        if _is_empty_kw(ss):
+            conditions.append(Vacancy.status_id.is_(None))
+        elif ss:
+            st_subq = select(Dictionary.id).where(
+                Dictionary.type == DictionaryType.VACANCY_STATUS,
+                func.lower(func.trim(Dictionary.value)) == ss.lower(),
+            )
+            conditions.append(Vacancy.status_id.in_(st_subq))
 
     if fspec["vacancy_search"]:
         vs = fspec["vacancy_search"]
@@ -763,23 +807,32 @@ async def _build_reports_agg_query(
             conditions.append(_empty_text_cond(Vacancy.vacancy_id))
         elif "," in s_vid:
             ids = [x.strip() for x in s_vid.split(",") if x.strip()]
+            ids_lower = [x.lower() for x in ids]
             conditions.append(or_(
-                Vacancy.vacancy_id.in_(ids),
-                and_(Vacancy.vacancy_id.is_(None), cast(Vacancy.id, String).in_(ids)),
+                func.lower(func.trim(Vacancy.vacancy_id)).in_(ids_lower),
+                and_(_empty_text_cond(Vacancy.vacancy_id), cast(Vacancy.id, String).in_(ids)),
             ))
         else:
             conditions.append(or_(
-                Vacancy.vacancy_id.ilike(s_vid),
-                and_(Vacancy.vacancy_id.is_(None), cast(Vacancy.id, String) == s_vid),
+                func.lower(func.trim(Vacancy.vacancy_id)) == s_vid.lower(),
+                and_(_empty_text_cond(Vacancy.vacancy_id), cast(Vacancy.id, String) == s_vid),
             ))
 
     eff_search_vname = fspec["search_vacancy_name"]
     if eff_search_vname:
-        conditions.append(Vacancy.position_name.ilike(f"%{eff_search_vname}%"))
+        sv = str(eff_search_vname).strip()
+        if _is_empty_kw(sv):
+            conditions.append(_empty_text_cond(Vacancy.position_name))
+        else:
+            conditions.append(Vacancy.position_name.ilike(f"%{sv}%"))
 
     eff_search_cand = fspec["search_candidate"]
     if eff_search_cand:
-        conditions.append(Vacancy.candidate_name.ilike(f"%{eff_search_cand}%"))
+        sc = str(eff_search_cand).strip()
+        if _is_empty_kw(sc):
+            conditions.append(_empty_text_cond(Vacancy.candidate_name))
+        else:
+            conditions.append(Vacancy.candidate_name.ilike(f"%{sc}%"))
 
     agg_q = (
         select(
@@ -821,10 +874,17 @@ async def _build_reports_agg_query(
         hval = fspec["having_metrics"].get(hkey)
         if not hval:
             continue
-        if _is_empty_kw(hval):
+        hval_s = str(hval).strip()
+        if not hval_s:
+            continue
+        if _is_empty_kw(hval_s):
             having_conditions.append(hexpr == 0)
-        elif hval.isdigit():
-            having_conditions.append(hexpr == int(hval))
+        else:
+            parsed_h = parse_numeric_filter(hval_s, int)
+            if parsed_h is None:
+                having_conditions.append(literal(False))
+            else:
+                having_conditions.append(hexpr == parsed_h)
 
     if fspec["only_active_work"]:
         having_conditions.append(
@@ -881,16 +941,25 @@ def _matches_historical_fixed_filters(row: dict, fspec: dict) -> bool:
         if not row_matches_text_filter(row.get(rk), fspec[rk]):
             return False
 
-    if not row_matches_num_filter(row.get("quantity"), fspec["quantity"]):
+    if fspec.get("search_status"):
+        ss = str(fspec["search_status"]).strip()
+        st_val = (row.get("status_name") or "").strip()
+        if _is_empty_kw(ss):
+            if st_val != "":
+                return False
+        elif st_val.lower() != ss.lower():
+            return False
+
+    if not row_matches_num_filter(row.get("quantity"), fspec["quantity"], caster=float):
         return False
-    if not row_matches_num_filter(row.get("salary_gross"), fspec["salary_gross"]):
+    if not row_matches_num_filter(row.get("salary_gross"), fspec["salary_gross"], caster=int):
         return False
     if fspec["work_duration_days"]:
         s_wd = str(fspec["work_duration_days"]).strip()
         if _is_empty_kw(s_wd):
             if row.get("open_date") is not None:
                 return False
-        elif not row_matches_num_filter(row.get("work_duration_days"), s_wd):
+        elif not row_matches_num_filter(row.get("work_duration_days"), s_wd, caster=int):
             return False
 
     if not row_matches_date_filters(
@@ -910,7 +979,7 @@ def _matches_historical_fixed_filters(row: dict, fspec: dict) -> bool:
         return False
 
     for hkey, hval in fspec["having_metrics"].items():
-        if not row_matches_num_filter(row.get(hkey, 0), hval, empty_is_zero=True):
+        if not row_matches_num_filter(row.get(hkey, 0), hval, empty_is_zero=True, caster=int):
             return False
 
     if fspec["only_active_work"]:
@@ -1191,6 +1260,7 @@ async def get_report_filter_options(
         recruiter_id=recruiter_id, project_id=project_id,
         vacancy_search=vacancy_search, search_vacancy_id=search_vacancy_id,
         search_vacancy_name=search_vacancy_name, search_recruiter=search_recruiter,
+        search_status=search_status,
         search_candidate=search_candidate,
     )
 
@@ -1272,6 +1342,7 @@ async def get_all_reports(
         recruiter_id=recruiter_id, project_id=project_id,
         vacancy_search=vacancy_search, search_vacancy_id=search_vacancy_id,
         search_vacancy_name=search_vacancy_name, search_recruiter=search_recruiter,
+        search_status=search_status,
         search_candidate=search_candidate,
     )
 
@@ -1296,7 +1367,18 @@ async def get_all_reports(
 
     dialect_name = getattr(getattr(db, "bind", None), "dialect", None)
     dialect_str = dialect_name.name if dialect_name else "postgresql"
-    agg_q = _apply_reports_sorting(agg_q, sort_field=sort_field, sort_order=sort_order, dialect_name=dialect_str)
+    wd_sort_expr = (
+        await build_work_duration_sort_expr(db)
+        if sort_field and any(f.strip() == "work_duration_days" for f in sort_field.split(","))
+        else None
+    )
+    agg_q = _apply_reports_sorting(
+        agg_q,
+        sort_field=sort_field,
+        sort_order=sort_order,
+        dialect_name=dialect_str,
+        work_duration_expr=wd_sort_expr,
+    )
     agg_q = agg_q.offset(skip).limit(limit)
 
     rows = (await db.execute(agg_q)).all()
@@ -1374,7 +1456,18 @@ async def export_all_reports(
 
     dialect_name = getattr(getattr(db, "bind", None), "dialect", None)
     dialect_str = dialect_name.name if dialect_name else "postgresql"
-    agg_q = _apply_reports_sorting(agg_q, sort_field=sort_field, sort_order=sort_order, dialect_name=dialect_str)
+    wd_sort_expr = (
+        await build_work_duration_sort_expr(db)
+        if sort_field and any(f.strip() == "work_duration_days" for f in sort_field.split(","))
+        else None
+    )
+    agg_q = _apply_reports_sorting(
+        agg_q,
+        sort_field=sort_field,
+        sort_order=sort_order,
+        dialect_name=dialect_str,
+        work_duration_expr=wd_sort_expr,
+    )
 
     rows = (await db.execute(agg_q)).all()
 

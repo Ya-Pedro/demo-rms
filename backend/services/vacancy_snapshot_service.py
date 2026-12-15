@@ -18,8 +18,8 @@ from models import (
     VacancyHistory,
     WeeklyReport,
 )
-from services.holidays import calculate_working_days
-from services.vacancy_filter import _EMPTY_TEXT_KEYWORDS
+from services.holidays import calculate_working_days, compute_work_duration_days
+from services.vacancy_filter import _EMPTY_TEXT_KEYWORDS, parse_numeric_filter
 
 DEFAULT_OFFER_REJECTION_REASONS = [
     "Контроффер от текущего работодателя",
@@ -413,18 +413,14 @@ def _finalize_computed_fields(row: dict[str, Any], as_of_date: Optional[date]) -
     row["feasibility_name"] = (row.get("feasibility_text") or None) or row.get("_feasibility_dict_name")
 
     if as_of_date is not None:
-        start = row.get("open_date")
-        if not start:
-            row["work_duration_days"] = None
-        else:
-            close_d = row.get("close_date")
-            end_d = close_d or as_of_date
-            wd = calculate_working_days(start, end_d) if end_d >= start else 0
-            total_hold = row.get("hold_days") or 0
-            st_changed = row.get("status_changed_at")
-            if row.get("status_name") == "Hold" and st_changed and st_changed <= as_of_date:
-                total_hold += calculate_working_days(st_changed, as_of_date)
-            row["work_duration_days"] = max(0, wd - total_hold)
+        row["work_duration_days"] = compute_work_duration_days(
+            open_date=row.get("open_date"),
+            close_date=row.get("close_date"),
+            hold_days=row.get("hold_days"),
+            status_value=row.get("status_name"),
+            status_changed_at=row.get("status_changed_at"),
+            as_of=as_of_date,
+        )
     return row
 
 
@@ -606,18 +602,46 @@ def _parse_date_str(val: str) -> Optional[date]:
 
 def row_matches_dict_filter(
     row_id: Optional[int],
-    selected_ids: Optional[list[int]],
+    selected_ids: Optional[list[Any]],
     *,
     text_fallback: Optional[str] = None,
     dict_id_to_val: Optional[dict[int, str]] = None,
 ) -> bool:
     if not selected_ids:
         return True
-    has_zero = 0 in selected_ids
-    valid_ids = [v for v in selected_ids if v != 0]
+    has_zero = False
+    valid_ids: list[int] = []
+    custom_texts: set[str] = set()
+    for v in selected_ids:
+        if v is None:
+            continue
+        if isinstance(v, int):
+            if v == 0:
+                has_zero = True
+            else:
+                valid_ids.append(v)
+        else:
+            sv = str(v).strip()
+            if not sv:
+                continue
+            if sv == "0" or _is_empty_kw(sv):
+                has_zero = True
+            elif sv.startswith("text:"):
+                tv = sv[5:].strip()
+                if tv:
+                    custom_texts.add(tv.lower())
+            elif sv.lstrip("-").isdigit():
+                iv = int(sv)
+                if iv == 0:
+                    has_zero = True
+                else:
+                    valid_ids.append(iv)
+            else:
+                custom_texts.add(sv.lower())
 
     if text_fallback is not None:
         clean_fb = (text_fallback or "").strip()
+        clean_fb_low = clean_fb.lower()
         is_empty = (row_id is None and clean_fb == "")
         if has_zero and is_empty:
             return True
@@ -625,9 +649,15 @@ def row_matches_dict_filter(
             if row_id in valid_ids:
                 return True
             if row_id is None and clean_fb and dict_id_to_val:
-                valid_vals = {dict_id_to_val[vid] for vid in valid_ids if vid in dict_id_to_val}
-                if clean_fb in valid_vals or clean_fb.lower() in {x.lower() for x in valid_vals}:
+                valid_vals_low = {
+                    dict_id_to_val[vid].strip().lower()
+                    for vid in valid_ids
+                    if vid in dict_id_to_val and dict_id_to_val[vid]
+                }
+                if clean_fb_low in valid_vals_low:
                     return True
+        if custom_texts and clean_fb_low in custom_texts:
+            return True
         return False
 
     if has_zero and row_id is None:
@@ -710,23 +740,26 @@ def row_matches_vacancy_ext_filter(
         return s_vid.lower() in ext.lower()
     if "," in s_vid:
         tokens = [x.strip() for x in s_vid.split(",") if x.strip()]
-        return ext in tokens or (vacancy_ext_id is None and str(db_id) in tokens)
-    return ext.lower() == s_vid.lower() or (vacancy_ext_id is None and str(db_id) == s_vid)
+        tokens_low = {x.lower() for x in tokens}
+        return ext.lower() in tokens_low or (ext == "" and str(db_id) in tokens)
+    return ext.lower() == s_vid.lower() or (ext == "" and str(db_id) == s_vid)
 
 
-def row_matches_num_filter(val: Any, search_val: Optional[str], *, empty_is_zero: bool = False) -> bool:
+def row_matches_num_filter(val: Any, search_val: Optional[str], *, empty_is_zero: bool = False, caster=float) -> bool:
     if search_val is None or not str(search_val).strip():
         return True
     s = str(search_val).strip()
     if _is_empty_kw(s):
         return (val is None or val == 0) if empty_is_zero else (val is None)
+    target = parse_numeric_filter(s, caster)
+    if target is None:
+        return False
+    if val is None:
+        return empty_is_zero and target == 0
     try:
-        target = float(s.replace(",", "."))
-        if val is None:
-            return empty_is_zero and target == 0
-        return float(val) == target
+        return float(val) == float(target)
     except (ValueError, TypeError):
-        return True
+        return False
 
 
 def row_matches_date_filters(
@@ -746,7 +779,7 @@ def row_matches_date_filters(
                 return False
         else:
             parsed = _parse_date_str(vs)
-            if parsed and d_val != parsed:
+            if not parsed or d_val != parsed:
                 return False
 
     vf = str(d_from).strip().lower() if d_from else ""
@@ -755,11 +788,11 @@ def row_matches_date_filters(
         return d_val is None
     if vf:
         pf = _parse_date_str(vf)
-        if pf and (d_val is None or d_val < pf):
+        if not pf or d_val is None or d_val < pf:
             return False
     if vt:
         pt = _parse_date_str(vt)
-        if pt and (d_val is None or d_val > pt):
+        if not pt or d_val is None or d_val > pt:
             return False
     return True
 
@@ -896,7 +929,12 @@ def sort_snapshot_rows(
         else:
             def _rkey(r, k=key):
                 v = r.get(k)
-                return (0, 0) if v is None else (1, v)
+                if v is None:
+                    return (0, 0)
+                if isinstance(v, datetime):
+                    dt = v if v.tzinfo is not None else v.replace(tzinfo=timezone.utc)
+                    return (1, dt.timestamp())
+                return (1, v)
             ordered.sort(key=_rkey, reverse=rev)
 
     return ordered
@@ -935,6 +973,7 @@ def compute_faceted_options(
     avail_ids: dict[str, set] = {out_k: set() for out_k, _, _ in field_specs}
     has_empty: dict[str, bool] = {out_k: False for out_k, _, _ in field_specs}
     custom_reasons_by_key: dict[str, dict[str, str]] = {}
+    custom_feas_by_key: dict[str, dict[str, str]] = {}
 
     for row in rows:
         for out_key, kind, target in field_specs:
@@ -957,6 +996,9 @@ def compute_faceted_options(
                     matched_id = dict_lower_lookup.get((DictionaryType.FEASIBILITY.value, ftext.lower()))
                     if matched_id is not None:
                         avail_ids[out_key].add(matched_id)
+                    else:
+                        fmap = custom_feas_by_key.setdefault(out_key, {})
+                        fmap.setdefault(ftext.lower(), ftext)
                 else:
                     has_empty[out_key] = True
 
@@ -1017,6 +1059,9 @@ def compute_faceted_options(
                 for d in dict_ordered.get(dtype, [])
                 if d["id"] in allowed and not (dtype == DictionaryType.VACANCY_STATUS.value and d["id"] in excl_st)
             ]
+            if kind == "feasibility":
+                for _low, label in sorted(custom_feas_by_key.get(out_key, {}).items(), key=lambda kv: kv[0]):
+                    items.append({"id": f"text:{label}", "value": label})
         elif kind in ("recruiter", "user"):
             items = [
                 {"id": u["id"], "value": u["value"]}

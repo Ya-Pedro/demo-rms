@@ -2,8 +2,24 @@ import React from 'react';
 import { Button, Checkbox, DatePicker, Input, Space } from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
+import customParseFormat from 'dayjs/plugin/customParseFormat';
+
+dayjs.extend(customParseFormat);
 
 const getPopupContainer = () => document.body;
+
+export const parseFilterDate = (str) => {
+  if (!str) return null;
+  const s = String(str).trim();
+  if (!s) return null;
+  const iso = dayjs(s, 'YYYY-MM-DD', true);
+  if (iso.isValid()) return iso;
+  const dmy2 = dayjs(s, 'DD.MM.YY', true);
+  if (dmy2.isValid()) return dmy2;
+  const dmy4 = dayjs(s, 'DD.MM.YYYY', true);
+  if (dmy4.isValid()) return dmy4;
+  return null;
+};
 
 /**
  * Date range filter dropdown with "Только пустые (без даты)" support.
@@ -13,10 +29,8 @@ export const DateRangeFilterDropdown = ({ setSelectedKeys, selectedKeys, confirm
 
   const parseRange = (keys) => {
     if (!keys || keys.length === 0 || isEmptySelected) return [null, null];
-    const [from, to] = (keys[0] || '').split('|');
-    const d1 = from && dayjs(from, 'DD.MM.YY', true).isValid() ? dayjs(from, 'DD.MM.YY') : null;
-    const d2 = to && dayjs(to, 'DD.MM.YY', true).isValid() ? dayjs(to, 'DD.MM.YY') : null;
-    return [d1, d2];
+    const [from, to] = String(keys[0] || '').split('|');
+    return [parseFilterDate(from), parseFilterDate(to)];
   };
 
   const handleCheckboxChange = (e) => {
@@ -24,8 +38,10 @@ export const DateRangeFilterDropdown = ({ setSelectedKeys, selectedKeys, confirm
   };
 
   const handleDateChange = (dates) => {
-    if (dates && dates[0] && dates[1]) {
-      setSelectedKeys([`${dates[0].format('DD.MM.YY')}|${dates[1].format('DD.MM.YY')}`]);
+    if (dates && (dates[0] || dates[1])) {
+      const f = dates[0] ? dates[0].format('YYYY-MM-DD') : '';
+      const t = dates[1] ? dates[1].format('YYYY-MM-DD') : '';
+      setSelectedKeys([`${f}|${t}`]);
     } else {
       setSelectedKeys([]);
     }
@@ -41,6 +57,7 @@ export const DateRangeFilterDropdown = ({ setSelectedKeys, selectedKeys, confirm
         placeholder={['Дата от', 'Дата до']}
         value={parseRange(selectedKeys)}
         disabled={isEmptySelected}
+        allowEmpty={[true, true]}
         getPopupContainer={getPopupContainer}
         style={{ width: '100%', marginBottom: 10 }}
         onChange={handleDateChange}
@@ -63,7 +80,7 @@ export const DateRangeFilterDropdown = ({ setSelectedKeys, selectedKeys, confirm
         <Button type="primary" onClick={() => confirm()} size="small" style={{ width: 80 }}>
           Найти
         </Button>
-        <Button onClick={() => { clearFilters(); confirm(); }} size="small" style={{ width: 80 }}>
+        <Button onClick={() => { clearFilters?.(); confirm(); }} size="small" style={{ width: 80 }}>
           Сброс
         </Button>
       </Space>
@@ -116,7 +133,7 @@ const EmptyAwareInputFilterDropdown = ({
           Найти
         </Button>
         <Button
-          onClick={() => { clearFilters(); confirm(); }}
+          onClick={() => { clearFilters?.(); confirm(); }}
           size="small"
           style={{ width: buttonWidth }}
         >

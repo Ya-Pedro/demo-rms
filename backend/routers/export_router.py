@@ -6,7 +6,7 @@
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func, and_
 from sqlalchemy.orm import selectinload
 from typing import Optional, List
 from io import BytesIO
@@ -15,11 +15,16 @@ from enum import Enum
 import pandas as pd
 
 from database import get_db
-from models import User, Vacancy, UserRole
+from models import User, Vacancy, WeeklyReport, UserRole
 from schemas import SmartExportRequest
 from auth import get_current_user
-from services.vacancy_filter import apply_vacancy_filters
+from services.vacancy_filter import (
+    apply_vacancy_filters,
+    resolve_work_duration_matching_ids,
+    build_work_duration_sort_expr,
+)
 from services.repositories.vacancy_repository import apply_vacancy_sorting
+from services.vacancy_service import get_current_week_info
 
 router = APIRouter(prefix="/export", tags=["Экспорт"])
 
@@ -60,6 +65,24 @@ def get_period_dates(period: str, start_date: Optional[date] = None, end_date: O
     
     return start, end
 
+def _build_export_period_conditions(
+    period: Optional[str],
+    filter_start: Optional[date],
+    filter_end: Optional[date],
+) -> list:
+    conds = []
+    if period == "current_week":
+        wn, yr = get_current_week_info()
+        conds.append(WeeklyReport.week_number == wn)
+        conds.append(WeeklyReport.year == yr)
+    elif filter_start or filter_end:
+        if filter_start:
+            conds.append(WeeklyReport.week_start >= filter_start)
+        if filter_end:
+            conds.append(WeeklyReport.week_start <= filter_end)
+    return conds
+
+
 def build_vacancy_query_with_filters(
     query,
     current_user: User,
@@ -70,12 +93,10 @@ def build_vacancy_query_with_filters(
     filter_start: Optional[date] = None,
     filter_end: Optional[date] = None,
     dialect_name: str = "postgresql",
+    period_conditions: Optional[list] = None,
+    work_duration_matching_ids: Optional[list[int]] = None,
+    work_duration_expr=None,
 ):
-\
-\
-\
-       
-                                                             
     kwargs: dict = {}
     if filters:
         for field, values in filters.items():
@@ -88,15 +109,48 @@ def build_vacancy_query_with_filters(
         search=search,
         date_from=filter_start,
         date_to=filter_end,
+        period_conditions=period_conditions,
+        work_duration_matching_ids=work_duration_matching_ids,
         **kwargs,
     )
 
-                                                                    
+    funnel_col_map = None
+    if sort_field:
+        fields = [f.strip() for f in sort_field.split(",")]
+        funnel_keys = {
+            "resume_at_customer", "resume_approved", "interviews_fact",
+            "interviews_plan", "offer_made", "offer_accepted",
+        }
+        if any(f in funnel_keys for f in fields):
+            metrics_subq = select(
+                WeeklyReport.vacancy_id.label("_mv_id"),
+                func.coalesce(func.sum(WeeklyReport.resumes_sent), 0).label("_mv_resumes_sent"),
+                func.coalesce(func.sum(WeeklyReport.candidates_agreed), 0).label("_mv_candidates_agreed"),
+                func.coalesce(func.sum(WeeklyReport.interviews_conducted), 0).label("_mv_interviews_conducted"),
+                func.coalesce(func.sum(WeeklyReport.interviews_planned), 0).label("_mv_interviews_planned"),
+                func.coalesce(func.sum(WeeklyReport.offer_made), 0).label("_mv_offer_made"),
+                func.coalesce(func.sum(WeeklyReport.offer_accepted), 0).label("_mv_offer_accepted"),
+            )
+            if period_conditions:
+                metrics_subq = metrics_subq.where(and_(*period_conditions))
+            metrics_subq = metrics_subq.group_by(WeeklyReport.vacancy_id).subquery()
+            query = query.outerjoin(metrics_subq, Vacancy.id == metrics_subq.c._mv_id)
+            funnel_col_map = {
+                "resume_at_customer": metrics_subq.c._mv_resumes_sent,
+                "resume_approved": metrics_subq.c._mv_candidates_agreed,
+                "interviews_fact": metrics_subq.c._mv_interviews_conducted,
+                "interviews_plan": metrics_subq.c._mv_interviews_planned,
+                "offer_made": metrics_subq.c._mv_offer_made,
+                "offer_accepted": metrics_subq.c._mv_offer_accepted,
+            }
+
     query = apply_vacancy_sorting(
         query,
         sort_field=sort_field,
         sort_order=sort_order,
+        funnel_col_map=funnel_col_map,
         dialect_name=dialect_name,
+        work_duration_expr=work_duration_expr,
     )
 
     return query
@@ -240,7 +294,7 @@ async def export_vacancies_excel(
     source_id: Optional[List[int]] = Query(None),
     block_id: Optional[List[int]] = Query(None),
     employment_type_id: Optional[List[int]] = Query(None),
-    feasibility_id: Optional[List[int]] = Query(None),
+    feasibility_id: Optional[List[str]] = Query(None),
     replacement_type_id: Optional[List[int]] = Query(None),
     admin_manager_id: Optional[List[int]] = Query(None),
     team_lead_id: Optional[List[int]] = Query(None),
@@ -282,9 +336,11 @@ async def export_vacancies_excel(
     )
     
     filter_start, filter_end = get_period_dates(period.value, start_date, end_date)
+    export_period_conds = _build_export_period_conditions(period.value, filter_start, filter_end)
     query, _ = apply_vacancy_filters(
         query,
         current_user,
+        period_conditions=export_period_conds,
         status_id=status_id,
         exclude_status_id=exclude_status_id,
         project_id=project_id,
@@ -430,6 +486,24 @@ async def export_vacancies_smart(
     dialect_obj = getattr(getattr(db, "bind", None), "dialect", None)
     dialect_str = dialect_obj.name if dialect_obj else "postgresql"
 
+    export_period_conds = _build_export_period_conditions(
+        export_request.period or "all_time",
+        filter_start,
+        filter_end,
+    )
+    wd_matching_ids = None
+    if filters_to_apply:
+        wd_matching_ids = await resolve_work_duration_matching_ids(
+            db,
+            filters_to_apply.get("search_work_duration_days") or filters_to_apply.get("work_duration_days"),
+        )
+    wd_sort_expr = (
+        await build_work_duration_sort_expr(db)
+        if export_request.sort_field
+        and any(f.strip() == "work_duration_days" for f in export_request.sort_field.split(","))
+        else None
+    )
+
     query = build_vacancy_query_with_filters(
         query=query,
         current_user=current_user,
@@ -440,6 +514,9 @@ async def export_vacancies_smart(
         filter_start=filter_start,
         filter_end=filter_end,
         dialect_name=dialect_str,
+        period_conditions=export_period_conds,
+        work_duration_matching_ids=wd_matching_ids,
+        work_duration_expr=wd_sort_expr,
     )
     
     result = await db.execute(query)

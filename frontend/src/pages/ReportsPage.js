@@ -10,6 +10,7 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
+import customParseFormat from 'dayjs/plugin/customParseFormat';
 import { api } from '../App';
 import ReportsTour from '../components/ReportsTour';
 import ColumnSettingsModal, {
@@ -30,10 +31,12 @@ import {
   createTextFilterDropdown,
   createNumberFilterDropdown,
   buildFacetColumnFilters,
+  parseFilterDate,
 } from '../components/TableFilterDropdowns';
 import './statusRows.css';
 
 dayjs.extend(isoWeek);
+dayjs.extend(customParseFormat);
 
 const { RangePicker } = DatePicker;
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || '';
@@ -159,8 +162,7 @@ const TEXT_FILTER_DROPDOWN = createTextFilterDropdown({
 const NUMBER_FILTER_DROPDOWN = createNumberFilterDropdown({
   width: 188,
   buttonWidth: 90,
-  placeholder: 'Число...',
-  inputType: 'number',
+  placeholder: 'Точное значение...',
   showSearchIcon: true,
 });
 
@@ -355,8 +357,8 @@ const ReportsPage = () => {
             if (parts.length === 2) {
               const [from, to] = parts;
               const parseDate = (s) => {
-                const d = dayjs(s, 'DD.MM.YY', true);
-                return d.isValid() ? d.format('YYYY-MM-DD') : s;
+                const d = parseFilterDate(s);
+                return d ? d.format('YYYY-MM-DD') : s;
               };
               if (from) {
                 p.append(`${key}_from`, parseDate(from));
@@ -367,8 +369,10 @@ const ReportsPage = () => {
                 p.append(`search_${key}_to`,   parseDate(to));
               }
             } else {
-              p.append(key, String(val));
-              p.append(`search_${key}`, String(val));
+              const d = parseFilterDate(val);
+              const fmt = d ? d.format('YYYY-MM-DD') : String(val);
+              p.append(key, fmt);
+              p.append(`search_${key}`, fmt);
             }
           }
         } else if (TEXT_FILTER_KEYS.has(key) || NUMBER_FILTER_KEYS.has(key)) {
@@ -447,8 +451,8 @@ const ReportsPage = () => {
   useEffect(() => { fetchData(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ─── handleTableChange (паттерн VacancyTable) ────────────────────────────
-  const handleTableChange = useCallback((pag, filters, sorter) => {
-    const newPage = pag.current  || 1;
+  const handleTableChange = useCallback((pag, filters, sorter, extra) => {
+    const newPage = extra?.action === 'filter' ? 1 : (pag.current || 1);
     const newPs   = pag.pageSize || pageSize;
     let newSi     = sorter || null;
     if (Array.isArray(newSi)) {
@@ -561,8 +565,8 @@ const ReportsPage = () => {
             if (parts.length === 2) {
               const [from, to] = parts;
               const parseDate = (s) => {
-                const d = dayjs(s, 'DD.MM.YY', true);
-                return d.isValid() ? d.format('YYYY-MM-DD') : s;
+                const d = parseFilterDate(s);
+                return d ? d.format('YYYY-MM-DD') : s;
               };
               if (from) {
                 p.append(`${k}_from`, parseDate(from));
@@ -573,8 +577,10 @@ const ReportsPage = () => {
                 p.append(`search_${k}_to`,   parseDate(to));
               }
             } else {
-              p.append(k, String(val));
-              p.append(`search_${k}`, String(val));
+              const d = parseFilterDate(val);
+              const fmt = d ? d.format('YYYY-MM-DD') : String(val);
+              p.append(k, fmt);
+              p.append(`search_${k}`, fmt);
             }
           }
         } else if (TEXT_FILTER_KEYS.has(k) || NUMBER_FILTER_KEYS.has(k)) {

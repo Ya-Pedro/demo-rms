@@ -12,7 +12,9 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+import math
 import os
+import re
 
 def _today() -> date:
     try:
@@ -22,12 +24,13 @@ def _today() -> date:
     except Exception:
         from datetime import timedelta
         return (datetime.now(timezone.utc) + timedelta(hours=3)).date()
-from typing import List, Optional
+from typing import Any, List, Optional, Sequence
 
-from sqlalchemy import and_, or_, select, func, cast, String
+from sqlalchemy import and_, or_, select, func, cast, String, case, literal
 from sqlalchemy.orm import Query
 
-from models import Vacancy, UserRole, User, VacancyDelegation, Dictionary
+from models import Vacancy, WeeklyReport, UserRole, User, VacancyDelegation, Dictionary
+from services.holidays import compute_work_duration_days
 
 _EMPTY_TEXT_KEYWORDS = {
     "__empty__", "empty", "null", "none", "is_null", "пусто", "не указано", "без указания"
@@ -40,6 +43,111 @@ def _empty_text_cond(col):
 
 def _is_empty_kw(val: str) -> bool:
     return val.strip().lower() in _EMPTY_TEXT_KEYWORDS
+
+
+def parse_numeric_filter(raw_str: str, caster=int):
+    """Парсит числовой фильтр: убирает пробелы/NBSP, поддерживает запятую, отклоняет мусор и дробь для int."""
+    cleaned = re.sub(r"[\s\u00a0\u202f]+", "", str(raw_str)).replace(",", ".")
+    if not cleaned:
+        return None
+    try:
+        fval = float(cleaned)
+    except (ValueError, TypeError):
+        return None
+    if not math.isfinite(fval):
+        return None
+    if caster is int:
+        if not fval.is_integer():
+            return None
+        return int(fval)
+    return float(fval)
+
+
+async def resolve_work_duration_matching_ids(
+    db,
+    raw_val: Optional[Any],
+    as_of: Optional[date] = None,
+) -> Optional[list[int]]:
+    """
+    Возвращает точный список Vacancy.id, у которых отображаемый work_duration_days (рабочие дни
+    с учётом праздников и Hold) равен фильтру raw_val.
+    None = фильтр не задан или выбран режим 'Только пустые' (обрабатывается через open_date IS NULL).
+    [] = значение фильтра некорректно или нет совпадений.
+    """
+    if raw_val is None:
+        return None
+    s = str(raw_val[0] if isinstance(raw_val, (list, tuple)) else raw_val).strip()
+    if not s or _is_empty_kw(s):
+        return None
+    target = parse_numeric_filter(s, int)
+    if target is None or target < 0:
+        return []
+    status_subq = select(Dictionary.value).where(Dictionary.id == Vacancy.status_id).scalar_subquery()
+    rows = (
+        await db.execute(
+            select(
+                Vacancy.id,
+                Vacancy.open_date,
+                Vacancy.close_date,
+                Vacancy.hold_days,
+                Vacancy.status_changed_at,
+                status_subq.label("status_value"),
+            ).where(Vacancy.open_date.is_not(None))
+        )
+    ).all()
+    matched: list[int] = []
+    for r in rows:
+        wd = compute_work_duration_days(
+            open_date=r.open_date,
+            close_date=r.close_date,
+            hold_days=r.hold_days,
+            status_value=r.status_value,
+            status_changed_at=r.status_changed_at,
+            as_of=as_of,
+        )
+        if wd == target:
+            matched.append(r.id)
+    return matched
+
+
+async def build_work_duration_sort_expr(db, as_of: Optional[date] = None):
+    """
+    Строит SQL CASE-выражение для сортировки по точному отображаемому work_duration_days
+    (рабочие дни с учётом праздников и Hold). Строки с open_date IS NULL дают NULL.
+    """
+    from collections import defaultdict
+    status_subq = select(Dictionary.value).where(Dictionary.id == Vacancy.status_id).scalar_subquery()
+    rows = (
+        await db.execute(
+            select(
+                Vacancy.id,
+                Vacancy.open_date,
+                Vacancy.close_date,
+                Vacancy.hold_days,
+                Vacancy.status_changed_at,
+                status_subq.label("status_value"),
+            ).where(Vacancy.open_date.is_not(None))
+        )
+    ).all()
+    ids_by_wd: dict[int, list[int]] = defaultdict(list)
+    for r in rows:
+        wd = compute_work_duration_days(
+            open_date=r.open_date,
+            close_date=r.close_date,
+            hold_days=r.hold_days,
+            status_value=r.status_value,
+            status_changed_at=r.status_changed_at,
+            as_of=as_of,
+        )
+        if wd is not None:
+            ids_by_wd[wd].append(r.id)
+    if not ids_by_wd:
+        return literal(None)
+    whens = []
+    for wd, ids in ids_by_wd.items():
+        for i in range(0, len(ids), 500):
+            whens.append((Vacancy.id.in_(ids[i:i + 500]), wd))
+    return case(*whens, else_=None)
 
                                                                                 
                       
@@ -58,7 +166,7 @@ def apply_vacancy_filters(
     source_id: Optional[List[int]] = None,
     block_id: Optional[List[int]] = None,
     employment_type_id: Optional[List[int]] = None,
-    feasibility_id: Optional[List[int]] = None,
+    feasibility_id: Optional[Sequence[Any]] = None,
     replacement_type_id: Optional[List[int]] = None,
     internal_transfer_id: Optional[List[int]] = None,
     recruiter_id: Optional[List[int]] = None,
@@ -110,6 +218,8 @@ def apply_vacancy_filters(
     date_from: Optional[date] = None,
     date_to: Optional[date] = None,
     date_range_field: str = "open_date",
+    period_conditions: Optional[list] = None,
+    work_duration_matching_ids: Optional[list[int]] = None,
     **kwargs,
 ):
 \
@@ -172,32 +282,55 @@ def apply_vacancy_filters(
     for _name, (col, values) in _dict_filters.items():
         if values:
             text_fb = _hybrid_text_cols.get(_name)
-            if 0 in values:
-                # If 0 is in the filter list, filter for truly empty (both FK and fallback text)
-                valid_ids = [v for v in values if v != 0]
-                empty_cond = (
+            has_zero = False
+            valid_ids = []
+            custom_texts = []
+            for v in values:
+                if v is None:
+                    continue
+                if isinstance(v, int):
+                    if v == 0:
+                        has_zero = True
+                    else:
+                        valid_ids.append(v)
+                else:
+                    sv = str(v).strip()
+                    if not sv:
+                        continue
+                    if sv == "0" or _is_empty_kw(sv):
+                        has_zero = True
+                    elif sv.startswith("text:"):
+                        tv = sv[5:].strip()
+                        if tv:
+                            custom_texts.append(tv.lower())
+                    elif sv.lstrip("-").isdigit():
+                        iv = int(sv)
+                        if iv == 0:
+                            has_zero = True
+                        else:
+                            valid_ids.append(iv)
+                    else:
+                        custom_texts.append(sv.lower())
+
+            or_parts = []
+            if has_zero:
+                or_parts.append(
                     and_(col.is_(None), _empty_text_cond(text_fb))
                     if text_fb is not None else col.is_(None)
                 )
-                if valid_ids:
-                    match_cond = (
-                        or_(
-                            col.in_(valid_ids),
-                            and_(col.is_(None), text_fb.in_(select(Dictionary.value).where(Dictionary.id.in_(valid_ids)))),
-                        )
-                        if text_fb is not None else col.in_(valid_ids)
-                    )
-                    conditions.append(or_(match_cond, empty_cond))
-                else:
-                    conditions.append(empty_cond)
-            else:
+            if valid_ids:
                 if text_fb is not None:
-                    conditions.append(or_(
-                        col.in_(values),
-                        and_(col.is_(None), text_fb.in_(select(Dictionary.value).where(Dictionary.id.in_(values)))),
+                    dict_vals_subq = select(func.lower(func.trim(Dictionary.value))).where(Dictionary.id.in_(valid_ids))
+                    or_parts.append(or_(
+                        col.in_(valid_ids),
+                        and_(col.is_(None), func.lower(func.trim(text_fb)).in_(dict_vals_subq)),
                     ))
                 else:
-                    conditions.append(col.in_(values))
+                    or_parts.append(col.in_(valid_ids))
+            if custom_texts and text_fb is not None:
+                or_parts.append(func.lower(func.trim(text_fb)).in_(custom_texts))
+            if or_parts:
+                conditions.append(or_(*or_parts))
 
     if recruiter_id:
         if 0 in recruiter_id:
@@ -237,14 +370,15 @@ def apply_vacancy_filters(
             conditions.append(_empty_text_cond(Vacancy.vacancy_id))
         elif "," in s_vid:
             ids = [x.strip() for x in s_vid.split(",") if x.strip()]
+            ids_lower = [x.lower() for x in ids]
             conditions.append(or_(
-                Vacancy.vacancy_id.in_(ids),
-                and_(Vacancy.vacancy_id.is_(None), cast(Vacancy.id, String).in_(ids)),
+                func.lower(func.trim(Vacancy.vacancy_id)).in_(ids_lower),
+                and_(_empty_text_cond(Vacancy.vacancy_id), cast(Vacancy.id, String).in_(ids)),
             ))
         else:
             conditions.append(or_(
-                Vacancy.vacancy_id.ilike(s_vid),
-                and_(Vacancy.vacancy_id.is_(None), cast(Vacancy.id, String) == s_vid),
+                func.lower(func.trim(Vacancy.vacancy_id)) == s_vid.lower(),
+                and_(_empty_text_cond(Vacancy.vacancy_id), cast(Vacancy.id, String) == s_vid),
             ))
 
     _hybrid_fk_cols = {
@@ -335,35 +469,89 @@ def apply_vacancy_filters(
     if fin_reason_conds:
         conditions.append(or_(*fin_reason_conds))
 
-    _num_specs = [
-        (search_quantity, Vacancy.quantity, float, "none"),
-        (search_salary_gross, Vacancy.salary_gross, int, "none"),
-        (search_work_duration_days, (func.coalesce(Vacancy.close_date, func.current_date()) - Vacancy.open_date - func.coalesce(Vacancy.hold_days, 0)), int, "open_date"),
-        (search_resume_at_customer, Vacancy.resume_at_customer, int, "zero"),
-        (search_resume_approved, Vacancy.resume_approved, int, "zero"),
-        (search_interviews_fact, Vacancy.interviews_fact, int, "zero"),
-        (search_interviews_plan, Vacancy.interviews_plan, int, "zero"),
-        (search_offer_made, Vacancy.offer_made, int, "zero"),
-        (search_offer_accepted, Vacancy.offer_accepted_cnt, int, "zero"),
+    # Числовые поля самой вакансии (quantity, salary_gross)
+    _direct_num_specs = [
+        (search_quantity, Vacancy.quantity, float),
+        (search_salary_gross, Vacancy.salary_gross, int),
     ]
-    for raw_num, num_col, caster, empty_mode in _num_specs:
+    for raw_num, num_col, caster in _direct_num_specs:
         if raw_num is None:
             continue
         num_str = str(raw_num[0] if isinstance(raw_num, (list, tuple)) else raw_num).strip()
         if not num_str:
             continue
         if _is_empty_kw(num_str):
-            if empty_mode == "none":
-                conditions.append(num_col.is_(None))
-            elif empty_mode == "zero":
-                conditions.append(or_(num_col == 0, num_col.is_(None)))
-            else:
-                conditions.append(Vacancy.open_date.is_(None))
+            conditions.append(num_col.is_(None))
             continue
-        try:
-            conditions.append(num_col == caster(num_str.replace(',', '.')))
-        except (ValueError, TypeError):
-            pass
+        parsed_num = parse_numeric_filter(num_str, caster)
+        if parsed_num is None:
+            conditions.append(literal(False))
+        else:
+            conditions.append(num_col == parsed_num)
+
+    # Срок работы (в рабочих днях, с учётом праздников и Hold)
+    if search_work_duration_days is not None:
+        wd_str = str(
+            search_work_duration_days[0]
+            if isinstance(search_work_duration_days, (list, tuple))
+            else search_work_duration_days
+        ).strip()
+        if wd_str:
+            if _is_empty_kw(wd_str):
+                conditions.append(Vacancy.open_date.is_(None))
+            elif work_duration_matching_ids is not None:
+                if work_duration_matching_ids:
+                    conditions.append(Vacancy.id.in_(work_duration_matching_ids))
+                else:
+                    conditions.append(literal(False))
+            else:
+                parsed_wd = parse_numeric_filter(wd_str, int)
+                if parsed_wd is None or parsed_wd < 0:
+                    conditions.append(literal(False))
+                else:
+                    cal_expr = (
+                        func.coalesce(Vacancy.close_date, func.current_date())
+                        - Vacancy.open_date
+                        - func.coalesce(Vacancy.hold_days, 0)
+                    )
+                    conditions.append(and_(Vacancy.open_date.is_not(None), cal_expr == parsed_wd))
+
+    # Метрики воронки — фильтруем по реальным суммам WeeklyReport за выбранный период
+    # (совпадает с тем, что отображается и сортируется в таблице «Вакансии»).
+    _funnel_specs = [
+        (search_resume_at_customer, WeeklyReport.resumes_sent),
+        (search_resume_approved,    WeeklyReport.candidates_agreed),
+        (search_interviews_fact,    WeeklyReport.interviews_conducted),
+        (search_interviews_plan,    WeeklyReport.interviews_planned),
+        (search_offer_made,         WeeklyReport.offer_made),
+        (search_offer_accepted,     WeeklyReport.offer_accepted),
+    ]
+    eff_period_conds = period_conditions
+    if eff_period_conds is None and any(
+        raw_num is not None and str(raw_num[0] if isinstance(raw_num, (list, tuple)) else raw_num).strip()
+        for raw_num, _ in _funnel_specs
+    ):
+        iso = _today().isocalendar()
+        eff_period_conds = [WeeklyReport.week_number == iso[1], WeeklyReport.year == iso[0]]
+
+    for raw_num, wr_col in _funnel_specs:
+        if raw_num is None:
+            continue
+        num_str = str(raw_num[0] if isinstance(raw_num, (list, tuple)) else raw_num).strip()
+        if not num_str:
+            continue
+        metric_subq = select(func.coalesce(func.sum(wr_col), 0)).where(WeeklyReport.vacancy_id == Vacancy.id)
+        if eff_period_conds:
+            metric_subq = metric_subq.where(and_(*eff_period_conds))
+        metric_expr = func.coalesce(metric_subq.scalar_subquery(), 0)
+        if _is_empty_kw(num_str):
+            conditions.append(metric_expr == 0)
+            continue
+        parsed_num = parse_numeric_filter(num_str, int)
+        if parsed_num is None:
+            conditions.append(literal(False))
+        else:
+            conditions.append(metric_expr == parsed_num)
 
                                                                                
     _EMPTY_DATE_KEYWORDS = {
@@ -400,6 +588,8 @@ def apply_vacancy_filters(
         parsed = _parse_date(v_str)
         if parsed:
             conditions.append(col == parsed)
+        else:
+            conditions.append(literal(False))
 
                                                                                
     _date_range_filters = [
@@ -413,14 +603,18 @@ def apply_vacancy_filters(
         if vf_str in _EMPTY_DATE_KEYWORDS or vt_str in _EMPTY_DATE_KEYWORDS:
             conditions.append(col.is_(None))
             continue
-        if val_from:
+        if vf_str:
             parsed_from = _parse_date(vf_str)
             if parsed_from:
                 conditions.append(col >= parsed_from)
-        if val_to:
+            else:
+                conditions.append(literal(False))
+        if vt_str:
             parsed_to = _parse_date(vt_str)
             if parsed_to:
                 conditions.append(col <= parsed_to)
+            else:
+                conditions.append(literal(False))
 
                                                                                
     if date_from or date_to:
