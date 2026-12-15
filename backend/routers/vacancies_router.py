@@ -414,7 +414,10 @@ def _normalize_table_view_config(payload: VacancyTableViewConfig) -> VacancyTabl
             raise HTTPException(status_code=422, detail=f"Дублирующийся идентификатор блока: {bid}")
         seen_block_ids.add(bid)
         dedup_keys = list(dict.fromkeys(k.strip() for k in block.keys if isinstance(k, str) and k.strip()))
-        clean_blocks.append({"id": bid, "label": blabel, "keys": dedup_keys})
+        raw_color = block.color.strip() if isinstance(block.color, str) and block.color.strip() else None
+        if raw_color and not re.match(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$", raw_color):
+            raise HTTPException(status_code=422, detail=f"Некорректный цвет блока: {raw_color}")
+        clean_blocks.append({"id": bid, "label": blabel, "keys": dedup_keys, "color": raw_color})
 
     seen_preset_ids = set()
     clean_presets = []

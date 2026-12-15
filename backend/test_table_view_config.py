@@ -101,6 +101,7 @@ async def _run_suite(test_client: AsyncClient):
                 "id": "funnel",
                 "label": "  Воронка найма  ",
                 "keys": ["resume_at_customer", "offer_made", "resume_at_customer"],
+                "color": "#6366f1",
             },
             {
                 "id": "custom_dates",
@@ -135,6 +136,7 @@ async def _run_suite(test_client: AsyncClient):
     saved = save_res.json()
     assert saved["updated_by"] == "super@test.local"
     assert saved["config"]["blocks"][0]["label"] == "Воронка найма"
+    assert saved["config"]["blocks"][0]["color"] == "#6366f1"
     assert saved["config"]["blocks"][0]["keys"] == ["resume_at_customer", "offer_made"]
     assert saved["config"]["presets"][0]["columns"] == ["vacancy_id", "position_name", "status_id", "open_date"]
     assert saved["config"]["presets"][1]["id"] == "custom_exec"
@@ -169,6 +171,12 @@ async def _run_suite(test_client: AsyncClient):
         "presets": [],
     }
     assert (await test_client.put("/api/vacancies/table-view-config", json=bad_empty, headers=sa_h)).status_code == 422
+
+    bad_color = {
+        "blocks": [{"id": "b1", "label": "Блок", "keys": [], "color": "not-a-hex"}],
+        "presets": [],
+    }
+    assert (await test_client.put("/api/vacancies/table-view-config", json=bad_color, headers=sa_h)).status_code == 422
 
     # 7. Superadmin resets config via DELETE -> GET returns config=None
     reset_res = await test_client.delete("/api/vacancies/table-view-config", headers=sa_h)

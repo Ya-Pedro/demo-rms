@@ -931,3 +931,19 @@ th.ant-table-cell-ellipsis .ant-table-column-title {
   z-index: 10001;
   will-change: transform;
 }
+
+/* Подсветка заголовков столбцов по принадлежности к блоку столбцов */
+.vacancy-table-container .ant-table-thead > tr > th.rms-block-tinted,
+.vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix.rms-block-tinted,
+.reports-table-card .ant-table-thead > tr > th.rms-block-tinted,
+.reports-table-card .ant-table-thead > tr > th.ant-table-cell-fix.rms-block-tinted {
+  background: linear-gradient(var(--col-block-tint), var(--col-block-tint)), var(--table-header-bg) !important;
+  box-shadow: inset 0 3px 0 var(--col-block-color) !important;
+}
+
+[data-theme='dark'] .vacancy-table-container .ant-table-thead > tr > th.rms-block-tinted,
+[data-theme='dark'] .vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix.rms-block-tinted,
+[data-theme='dark'] .reports-table-card .ant-table-thead > tr > th.rms-block-tinted,
+[data-theme='dark'] .reports-table-card .ant-table-thead > tr > th.ant-table-cell-fix.rms-block-tinted {
+  background: linear-gradient(var(--col-block-tint-dark), var(--col-block-tint-dark)), var(--table-header-bg) !important;
+}

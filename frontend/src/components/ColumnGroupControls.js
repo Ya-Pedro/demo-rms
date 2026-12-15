@@ -98,6 +98,80 @@ export const TOGGLEABLE_GROUP_IDS = TOGGLEABLE_GROUPS.map((g) => g.id);
 export const ALL_VACANCY_COLUMN_KEYS = COLUMN_GROUPS.flatMap((g) => g.keys.vacancies || []);
 
 /**
+ * Спокойная кураторская палитра цветов для подсветки блоков столбцов.
+ */
+export const BLOCK_COLOR_PALETTE = [
+  '#6366f1', // индиго — Воронка найма
+  '#ea580c', // терракота — Причины отказов
+  '#0d9488', // бирюза — Данные кандидата
+  '#2563eb', // синий — Команда и роль
+  '#64748b', // сланец — Даты и реквизиты
+  '#9333ea', // фиолетовый
+  '#db2777', // розовый
+  '#16a34a', // зелёный
+  '#ca8a04', // янтарный
+  '#0284c7', // голубой
+];
+
+export const DEFAULT_BLOCK_COLORS = {
+  funnel:     '#6366f1',
+  rejections: '#ea580c',
+  candidate:  '#0d9488',
+  org:        '#2563eb',
+  meta:       '#64748b',
+};
+
+export const getBlockColor = (block, index = 0) => {
+  if (block?.color && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(block.color)) {
+    return block.color;
+  }
+  if (block?.id && DEFAULT_BLOCK_COLORS[block.id]) {
+    return DEFAULT_BLOCK_COLORS[block.id];
+  }
+  return BLOCK_COLOR_PALETTE[index % BLOCK_COLOR_PALETTE.length];
+};
+
+export const hexToTintRgba = (hex, alpha = 0.08) => {
+  if (!hex || typeof hex !== 'string') return `rgba(100, 116, 139, ${alpha})`;
+  let h = hex.replace('#', '').trim();
+  if (h.length === 3) {
+    h = h.split('').map((c) => c + c).join('');
+  }
+  if (h.length !== 6) return `rgba(100, 116, 139, ${alpha})`;
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
+    return `rgba(100, 116, 139, ${alpha})`;
+  }
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+};
+
+/**
+ * Строит карту { [columnKey]: colorHex } для подсветки заголовков по блокам.
+ */
+export const buildColumnBlockColorMap = (customBlocks = null, tableType = 'vacancies') => {
+  const map = {};
+  if (Array.isArray(customBlocks)) {
+    customBlocks.forEach((b, idx) => {
+      const color = getBlockColor(b, idx);
+      (b.keys || []).forEach((k) => {
+        if (!map[k]) map[k] = color;
+      });
+    });
+    return map;
+  }
+  const t = tableType === 'reports' ? 'reports' : 'vacancies';
+  TOGGLEABLE_GROUPS.forEach((g, idx) => {
+    const color = getBlockColor(g, idx);
+    (g.keys[t] || []).forEach((k) => {
+      if (!map[k]) map[k] = color;
+    });
+  });
+  return map;
+};
+
+/**
  * Готовые виды (пресеты) таблицы по умолчанию (legacy формат для Отчётов).
  */
 export const COLUMN_VIEW_PRESETS = [
@@ -112,10 +186,11 @@ export const COLUMN_VIEW_PRESETS = [
  * Каждый вид (кроме встроенного «Все») хранит точный список отображаемых столбцов.
  */
 export const getDefaultVacancyViewConfig = () => {
-  const blocks = TOGGLEABLE_GROUPS.map((g) => ({
+  const blocks = TOGGLEABLE_GROUPS.map((g, idx) => ({
     id: g.id,
     label: g.label,
     keys: [...(g.keys.vacancies || [])],
+    color: getBlockColor(g, idx),
   }));
 
   const presets = COLUMN_VIEW_PRESETS
@@ -259,15 +334,17 @@ export const ColumnViewControls = ({
   // Активные блоки для отображения в поповере
   const blocks = useMemo(() => {
     if (isDynamic) {
-      return (viewConfig.blocks || []).map((b) => ({
+      return (viewConfig.blocks || []).map((b, idx) => ({
         id: b.id,
         label: b.label,
+        color: getBlockColor(b, idx),
         keys: (b.keys || []).filter((k) => allKeySet.has(k)),
       }));
     }
-    return TOGGLEABLE_GROUPS.map((g) => ({
+    return TOGGLEABLE_GROUPS.map((g, idx) => ({
       id: g.id,
       label: g.label,
+      color: getBlockColor(g, idx),
       keys: g.keys[t] || [],
     }));
   }, [isDynamic, viewConfig, allKeySet, t]);
@@ -497,6 +574,15 @@ export const ColumnViewControls = ({
                   disabled={groupKeys.length === 0}
                   onClick={(e) => e.stopPropagation()}
                   onChange={() => handleToggleBlock(block)}
+                />
+                <span
+                  style={{
+                    width: 8,
+                    height: 8,
+                    borderRadius: '50%',
+                    backgroundColor: block.color,
+                    flexShrink: 0,
+                  }}
                 />
                 <span
                   style={{

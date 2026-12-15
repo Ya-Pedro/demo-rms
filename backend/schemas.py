@@ -662,6 +662,7 @@ class TableColumnBlockConfig(BaseModel):
     id: str = Field(..., min_length=1, max_length=64)
     label: str = Field(..., min_length=1, max_length=64)
     keys: List[str] = Field(default_factory=list)
+    color: Optional[str] = Field(default=None, max_length=32)
 
 
 class TableViewPresetConfig(BaseModel):
