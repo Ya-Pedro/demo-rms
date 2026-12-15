@@ -127,7 +127,7 @@
   font-size: 12.5px;
 }
 
-.vacancy-table-container .ant-table-small .ant-table-tbody > tr > td {
+.vacancy-table-container .ant-table-small .ant-table-tbody > tr:not(.ant-table-measure-row) > td.ant-table-cell {
   padding: 6px 10px !important;
 }
 
@@ -163,7 +163,7 @@
   }
 
   /* Smaller body cell font on mobile */
-  .vacancy-table-container .ant-table-tbody > tr > td {
+  .vacancy-table-container .ant-table-tbody > tr:not(.ant-table-measure-row) > td.ant-table-cell {
     padding: 3px 4px !important;
     font-size: 11px !important;
   }

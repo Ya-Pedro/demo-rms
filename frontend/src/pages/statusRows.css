@@ -84,7 +84,7 @@
   line-height: 1.25 !important;
 }
 
-.reports-table-card .ant-table-small .ant-table-tbody > tr > td {
+.reports-table-card .ant-table-small .ant-table-tbody > tr:not(.ant-table-measure-row) > td.ant-table-cell {
   padding: 6px 10px !important;
 }
 
