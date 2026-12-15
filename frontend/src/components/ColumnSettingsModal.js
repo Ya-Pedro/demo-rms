@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Checkbox, Input, Modal, Popconfirm, Tabs, Tag, Tooltip, message } from 'antd';
+import { Button, Checkbox, Input, Modal, Popconfirm, Tooltip, message } from 'antd';
 import {
   ArrowDownOutlined,
   ArrowUpOutlined,
   DeleteOutlined,
   PlusOutlined,
   PushpinOutlined,
-  UndoOutlined,
+  SearchOutlined,
 } from '@ant-design/icons';
 
 export const PIN_LABEL = { left: 'Слева', none: 'Нет' };
@@ -534,12 +534,14 @@ const ColumnSettingsModal = React.memo(
     const [activeTab, setActiveTab] = useState('columns');
     const [selectedBlockId, setSelectedBlockId] = useState(null);
     const [selectedPresetId, setSelectedPresetId] = useState(null);
+    const [colSearch, setColSearch] = useState('');
     const [blockColSearch, setBlockColSearch] = useState('');
     const [presetColSearch, setPresetColSearch] = useState('');
 
     useEffect(() => {
       if (!visible) return;
       setActiveTab('columns');
+      setColSearch('');
       setBlockColSearch('');
       setPresetColSearch('');
       setSelectedBlockId(viewConfigDraft?.blocks?.[0]?.id || null);
@@ -816,121 +818,169 @@ const ColumnSettingsModal = React.memo(
         if (emptyBlock) {
           setActiveTab('blocks');
           setSelectedBlockId(emptyBlock.id);
-          message.warning('Укажите название для каждого блока столбцов');
+          message.warning('Укажите название для каждого блока');
           return;
         }
         const emptyPreset = (viewConfigDraft.presets || []).find((p) => !p.label || !p.label.trim());
         if (emptyPreset) {
           setActiveTab('presets');
           setSelectedPresetId(emptyPreset.id);
-          message.warning('Укажите название для каждого вида таблицы');
+          message.warning('Укажите название для каждого вида');
           return;
         }
       }
       onApply();
     };
 
-    const renderColumnsTab = () => (
-      <div style={{ maxHeight: 440, overflowY: 'auto' }}>
-        {localOrder.map((item, idx) => {
-          const pinned = item.fixed && item.fixed !== 'none';
-          const blockNames = colKeyToBlockNames[item.key] || [];
-          return (
-            <div
-              key={item.key}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                padding: '5px 6px',
-                borderBottom: '1px solid var(--border-color, #f0f0f0)',
-                background: pinned ? 'rgba(24, 144, 255, 0.06)' : undefined,
-              }}
-            >
-              <Tooltip title={!showReorder ? 'Скрытие колонок доступно только администраторам' : undefined}>
-                <Checkbox
-                  checked={showReorder ? item.show !== false : true}
-                  disabled={!showReorder}
-                  onChange={() => toggleShow(idx)}
-                />
-              </Tooltip>
-              <span
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  whiteSpace: 'normal',
-                  lineHeight: '1.25',
-                  fontSize: 13,
-                  fontWeight: pinned ? 500 : 400,
-                  color: pinned ? PIN_COLOR[item.fixed] : 'var(--text-color)',
-                }}
-              >
-                {item.label}
-              </span>
-              {hasViewTabs && blockNames.length > 0 && (
-                <span
-                  style={{
-                    fontSize: 11,
-                    color: 'var(--text-secondary)',
-                    background: 'var(--table-header-bg)',
-                    border: '1px solid var(--border-color)',
-                    borderRadius: 4,
-                    padding: '0 6px',
-                    lineHeight: '18px',
-                    maxWidth: 150,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                  title={blockNames.join(', ')}
-                >
-                  {blockNames.join(', ')}
-                </span>
-              )}
-              {showReorder && (
-                <>
-                  <Tooltip title="Вверх">
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<ArrowUpOutlined />}
-                      disabled={idx === 0}
-                      onClick={() => moveUp(idx)}
-                    />
-                  </Tooltip>
-                  <Tooltip title="Вниз">
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<ArrowDownOutlined />}
-                      disabled={idx === localOrder.length - 1}
-                      onClick={() => moveDown(idx)}
-                    />
-                  </Tooltip>
-                </>
-              )}
-              <Tooltip title={`Закрепить (${PIN_LABEL[item.fixed || 'none']})`}>
-                <Button
-                  type="text"
-                  size="small"
-                  icon={<PushpinOutlined />}
-                  onClick={() => cyclePin(idx)}
-                  style={{
-                    color: PIN_COLOR[item.fixed || 'none'],
-                    fontWeight: pinned ? 700 : 400,
-                  }}
-                />
-              </Tooltip>
-              {pinned && (
-                <Tag color={item.fixed === 'left' ? 'blue' : 'orange'} style={{ fontSize: 10, margin: 0 }}>
-                  {PIN_LABEL[item.fixed]}
-                </Tag>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    );
+    const renderColumnsTab = () => {
+      const q = colSearch.trim().toLowerCase();
+      const visibleCount = localOrder.filter((item) => (showReorder ? item.show !== false : true)).length;
+      const pinnedCount = localOrder.filter((item) => item.fixed && item.fixed !== 'none').length;
+      const filteredRows = localOrder
+        .map((item, idx) => ({ item, idx }))
+        .filter(({ item }) => !q || item.label.toLowerCase().includes(q));
+
+      return (
+        <div
+          style={{
+            border: '1px solid var(--border-color)',
+            borderRadius: 8,
+            overflow: 'hidden',
+            display: 'flex',
+            flexDirection: 'column',
+            height: 430,
+            background: 'var(--card-bg)',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 12,
+              padding: '10px 12px',
+              borderBottom: '1px solid var(--border-color)',
+              flexShrink: 0,
+            }}
+          >
+            <Input
+              size="small"
+              allowClear
+              prefix={<SearchOutlined style={{ color: 'var(--text-secondary)', fontSize: 12 }} />}
+              value={colSearch}
+              onChange={(e) => setColSearch(e.target.value)}
+              placeholder="Найти столбец..."
+              style={{ maxWidth: 260 }}
+            />
+            <div style={{ flex: 1 }} />
+            <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
+              Показано {visibleCount} из {localOrder.length}
+              {pinnedCount > 0 ? ` · Закреплено ${pinnedCount}` : ''}
+            </span>
+          </div>
+
+          <div style={{ flex: 1, overflowY: 'auto', padding: '6px 6px' }}>
+            {filteredRows.length === 0 ? (
+              <div style={{ padding: 32, textAlign: 'center', fontSize: 13, color: 'var(--text-secondary)' }}>
+                Столбцы не найдены
+              </div>
+            ) : (
+              filteredRows.map(({ item, idx }) => {
+                const pinned = item.fixed && item.fixed !== 'none';
+                const blockNames = colKeyToBlockNames[item.key] || [];
+                const isShown = showReorder ? item.show !== false : true;
+                return (
+                  <div
+                    key={item.key}
+                    className={`rms-csm-row${pinned ? ' rms-csm-row--pinned' : ''}`}
+                  >
+                    <Tooltip title={!showReorder ? 'Скрытие доступно только администраторам' : undefined}>
+                      <Checkbox
+                        checked={isShown}
+                        disabled={!showReorder}
+                        onChange={() => toggleShow(idx)}
+                      />
+                    </Tooltip>
+                    <span
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        fontSize: 13,
+                        fontWeight: pinned ? 500 : 400,
+                        color: isShown ? 'var(--text-color)' : 'var(--text-secondary)',
+                        opacity: isShown ? 1 : 0.65,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                      title={item.label}
+                    >
+                      {item.label}
+                    </span>
+
+                    {hasViewTabs && blockNames.length > 0 && (
+                      <span
+                        style={{
+                          fontSize: 11.5,
+                          color: 'var(--text-secondary)',
+                          maxWidth: 160,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                        title={blockNames.join(', ')}
+                      >
+                        {blockNames.join(', ')}
+                      </span>
+                    )}
+
+                    <span className="rms-csm-row-actions">
+                      {showReorder && !q && (
+                        <>
+                          <Tooltip title="Выше">
+                            <Button
+                              type="text"
+                              size="small"
+                              icon={<ArrowUpOutlined style={{ fontSize: 11 }} />}
+                              disabled={idx === 0}
+                              onClick={() => moveUp(idx)}
+                              style={{ width: 24, height: 24, padding: 0 }}
+                            />
+                          </Tooltip>
+                          <Tooltip title="Ниже">
+                            <Button
+                              type="text"
+                              size="small"
+                              icon={<ArrowDownOutlined style={{ fontSize: 11 }} />}
+                              disabled={idx === localOrder.length - 1}
+                              onClick={() => moveDown(idx)}
+                              style={{ width: 24, height: 24, padding: 0 }}
+                            />
+                          </Tooltip>
+                        </>
+                      )}
+                      <Tooltip title={pinned ? 'Открепить' : 'Закрепить слева'}>
+                        <Button
+                          type="text"
+                          size="small"
+                          icon={<PushpinOutlined style={{ fontSize: 12 }} />}
+                          onClick={() => cyclePin(idx)}
+                          style={{
+                            width: 24,
+                            height: 24,
+                            padding: 0,
+                            color: pinned ? 'var(--accent-color, #4f46e5)' : 'var(--text-secondary)',
+                          }}
+                        />
+                      </Tooltip>
+                    </span>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      );
+    };
 
     const renderBlocksTab = () => {
       const blocks = viewConfigDraft?.blocks || [];
@@ -942,35 +992,31 @@ const ColumnSettingsModal = React.memo(
         : allColumnsMeta;
 
       return (
-        <div style={{ display: 'flex', gap: 12, height: 430 }}>
-          {/* Список блоков */}
+        <div
+          style={{
+            display: 'flex',
+            height: 430,
+            border: '1px solid var(--border-color)',
+            borderRadius: 8,
+            overflow: 'hidden',
+            background: 'var(--card-bg)',
+          }}
+        >
+          {/* Левый список блоков */}
           <div
             style={{
-              width: 235,
+              width: 224,
               flexShrink: 0,
               display: 'flex',
               flexDirection: 'column',
-              border: '1px solid var(--border-color)',
-              borderRadius: 6,
-              overflow: 'hidden',
+              background: 'var(--table-header-bg)',
+              borderRight: '1px solid var(--border-color)',
             }}
           >
-            <div style={{ padding: 8, borderBottom: '1px solid var(--border-color)' }}>
-              <Button
-                size="small"
-                type="dashed"
-                block
-                icon={<PlusOutlined />}
-                onClick={handleAddBlock}
-                data-testid="add-column-block-btn"
-              >
-                Добавить блок
-              </Button>
-            </div>
-            <div style={{ flex: 1, overflowY: 'auto', padding: 6, display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <div style={{ flex: 1, overflowY: 'auto', padding: 8, display: 'flex', flexDirection: 'column', gap: 2 }}>
               {blocks.length === 0 ? (
-                <div style={{ padding: 16, textAlign: 'center', fontSize: 12, color: 'var(--text-secondary)' }}>
-                  Нет блоков. Добавьте первый блок столбцов.
+                <div style={{ padding: '24px 12px', textAlign: 'center', fontSize: 12, color: 'var(--text-secondary)' }}>
+                  Нет блоков
                 </div>
               ) : (
                 blocks.map((block, idx) => {
@@ -978,25 +1024,14 @@ const ColumnSettingsModal = React.memo(
                   return (
                     <div
                       key={block.id}
+                      className={`rms-csm-nav-item${active ? ' rms-csm-nav-item--active' : ''}`}
                       onClick={() => setSelectedBlockId(block.id)}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        padding: '6px 8px',
-                        borderRadius: 6,
-                        cursor: 'pointer',
-                        background: active ? 'var(--table-header-bg)' : 'transparent',
-                        border: active
-                          ? '1px solid var(--accent-color, #4f46e5)'
-                          : '1px solid transparent',
-                      }}
                     >
                       <span
                         style={{
                           flex: 1,
                           minWidth: 0,
-                          fontSize: 12.5,
+                          fontSize: 13,
                           fontWeight: active ? 600 : 400,
                           color: 'var(--text-color)',
                           overflow: 'hidden',
@@ -1009,78 +1044,83 @@ const ColumnSettingsModal = React.memo(
                       </span>
                       <span
                         style={{
-                          fontSize: 11,
+                          fontSize: 11.5,
                           color: 'var(--text-secondary)',
                           fontVariantNumeric: 'tabular-nums',
-                          marginRight: 2,
+                          padding: '0 2px',
                         }}
                       >
                         {(block.keys || []).length}
                       </span>
-                      <Button
-                        type="text"
-                        size="small"
-                        icon={<ArrowUpOutlined style={{ fontSize: 11 }} />}
-                        disabled={idx === 0}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleMoveBlock(idx, -1);
-                        }}
-                        style={{ width: 20, height: 20, padding: 0 }}
-                      />
-                      <Button
-                        type="text"
-                        size="small"
-                        icon={<ArrowDownOutlined style={{ fontSize: 11 }} />}
-                        disabled={idx === blocks.length - 1}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleMoveBlock(idx, 1);
-                        }}
-                        style={{ width: 20, height: 20, padding: 0 }}
-                      />
-                      <Popconfirm
-                        title={`Удалить блок «${block.label || 'Без названия'}»?`}
-                        okText="Удалить"
-                        cancelText="Отмена"
-                        onConfirm={(e) => {
-                          e?.stopPropagation();
-                          handleDeleteBlock(block.id);
-                        }}
-                        onCancel={(e) => e?.stopPropagation()}
-                      >
+                      <span className="rms-csm-nav-actions">
                         <Button
                           type="text"
-                          danger
                           size="small"
-                          icon={<DeleteOutlined style={{ fontSize: 11 }} />}
-                          onClick={(e) => e.stopPropagation()}
+                          icon={<ArrowUpOutlined style={{ fontSize: 10 }} />}
+                          disabled={idx === 0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleMoveBlock(idx, -1);
+                          }}
                           style={{ width: 20, height: 20, padding: 0 }}
                         />
-                      </Popconfirm>
+                        <Button
+                          type="text"
+                          size="small"
+                          icon={<ArrowDownOutlined style={{ fontSize: 10 }} />}
+                          disabled={idx === blocks.length - 1}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleMoveBlock(idx, 1);
+                          }}
+                          style={{ width: 20, height: 20, padding: 0 }}
+                        />
+                        <Popconfirm
+                          title={`Удалить блок «${block.label || 'Без названия'}»?`}
+                          okText="Удалить"
+                          cancelText="Отмена"
+                          onConfirm={(e) => {
+                            e?.stopPropagation();
+                            handleDeleteBlock(block.id);
+                          }}
+                          onCancel={(e) => e?.stopPropagation()}
+                        >
+                          <Button
+                            type="text"
+                            danger
+                            size="small"
+                            icon={<DeleteOutlined style={{ fontSize: 10 }} />}
+                            onClick={(e) => e.stopPropagation()}
+                            style={{ width: 20, height: 20, padding: 0 }}
+                          />
+                        </Popconfirm>
+                      </span>
                     </div>
                   );
                 })
               )}
             </div>
+            <div style={{ padding: 8, borderTop: '1px solid var(--border-color)' }}>
+              <Button
+                type="text"
+                size="small"
+                block
+                icon={<PlusOutlined />}
+                onClick={handleAddBlock}
+                data-testid="add-column-block-btn"
+                style={{ justifyContent: 'flex-start', color: 'var(--text-secondary)', fontWeight: 500 }}
+              >
+                Новый блок
+              </Button>
+            </div>
           </div>
 
-          {/* Состав выбранного блока */}
-          <div
-            style={{
-              flex: 1,
-              minWidth: 0,
-              display: 'flex',
-              flexDirection: 'column',
-              border: '1px solid var(--border-color)',
-              borderRadius: 6,
-              overflow: 'hidden',
-            }}
-          >
+          {/* Редактор выбранного блока */}
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
             {selectedBlock ? (
               <>
-                <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--border-color)' }}>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>
+                <div style={{ padding: '14px 16px 10px', borderBottom: '1px solid var(--border-color)' }}>
+                  <div style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--text-secondary)', marginBottom: 4 }}>
                     Название блока
                   </div>
                   <Input
@@ -1091,17 +1131,11 @@ const ColumnSettingsModal = React.memo(
                     placeholder="Например: Воронка найма"
                     status={!selectedBlock.label?.trim() ? 'error' : undefined}
                   />
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 8,
-                      marginTop: 8,
-                    }}
-                  >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 10 }}>
                     <Input
                       size="small"
                       allowClear
+                      prefix={<SearchOutlined style={{ color: 'var(--text-secondary)', fontSize: 12 }} />}
                       value={blockColSearch}
                       onChange={(e) => setBlockColSearch(e.target.value)}
                       placeholder="Поиск столбца..."
@@ -1115,12 +1149,10 @@ const ColumnSettingsModal = React.memo(
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      {selectedKeys.size} из {allColumnsMeta.length}
+                      {selectedKeys.size} / {allColumnsMeta.length}
                     </span>
-                    <Button
-                      type="link"
-                      size="small"
-                      style={{ padding: 0, fontSize: 12 }}
+                    <button
+                      type="button"
                       onClick={() =>
                         handleSetBlockColumns(
                           selectedBlock.id,
@@ -1129,37 +1161,59 @@ const ColumnSettingsModal = React.memo(
                             : allColumnsMeta.map((c) => c.key)
                         )
                       }
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        padding: 0,
+                        fontSize: 12,
+                        fontWeight: 500,
+                        color: 'var(--accent-color, #4f46e5)',
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
                     >
                       {selectedKeys.size === allColumnsMeta.length ? 'Снять все' : 'Выбрать все'}
-                    </Button>
+                    </button>
                   </div>
                 </div>
-                <div style={{ flex: 1, overflowY: 'auto', padding: '6px 10px' }}>
-                  {filteredCols.map((col) => {
-                    const checked = selectedKeys.has(col.key);
-                    return (
-                      <div
-                        key={col.key}
-                        onClick={() => handleToggleBlockColumn(selectedBlock.id, col.key)}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 8,
-                          padding: '5px 6px',
-                          borderRadius: 4,
-                          cursor: 'pointer',
-                          userSelect: 'none',
-                        }}
-                      >
-                        <Checkbox
-                          checked={checked}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={() => handleToggleBlockColumn(selectedBlock.id, col.key)}
-                        />
-                        <span style={{ fontSize: 13, color: 'var(--text-color)' }}>{col.label}</span>
-                      </div>
-                    );
-                  })}
+
+                <div style={{ flex: 1, overflowY: 'auto', padding: '10px 12px' }}>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                      gap: '2px 10px',
+                    }}
+                  >
+                    {filteredCols.map((col) => {
+                      const checked = selectedKeys.has(col.key);
+                      return (
+                        <div
+                          key={col.key}
+                          className="rms-csm-check-item"
+                          onClick={() => handleToggleBlockColumn(selectedBlock.id, col.key)}
+                          title={col.label}
+                        >
+                          <Checkbox
+                            checked={checked}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => handleToggleBlockColumn(selectedBlock.id, col.key)}
+                          />
+                          <span
+                            style={{
+                              fontSize: 13,
+                              color: 'var(--text-color)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {col.label}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </>
             ) : (
@@ -1173,7 +1227,7 @@ const ColumnSettingsModal = React.memo(
                   fontSize: 13,
                 }}
               >
-                Выберите блок слева или добавьте новый
+                Выберите блок или создайте новый
               </div>
             )}
           </div>
@@ -1192,32 +1246,28 @@ const ColumnSettingsModal = React.memo(
         : allColumnsMeta;
 
       return (
-        <div style={{ display: 'flex', gap: 12, height: 430 }}>
-          {/* Список видов */}
+        <div
+          style={{
+            display: 'flex',
+            height: 430,
+            border: '1px solid var(--border-color)',
+            borderRadius: 8,
+            overflow: 'hidden',
+            background: 'var(--card-bg)',
+          }}
+        >
+          {/* Левый список видов */}
           <div
             style={{
-              width: 235,
+              width: 224,
               flexShrink: 0,
               display: 'flex',
               flexDirection: 'column',
-              border: '1px solid var(--border-color)',
-              borderRadius: 6,
-              overflow: 'hidden',
+              background: 'var(--table-header-bg)',
+              borderRight: '1px solid var(--border-color)',
             }}
           >
-            <div style={{ padding: 8, borderBottom: '1px solid var(--border-color)' }}>
-              <Button
-                size="small"
-                type="dashed"
-                block
-                icon={<PlusOutlined />}
-                onClick={handleAddPreset}
-                data-testid="add-table-view-btn"
-              >
-                Добавить вид
-              </Button>
-            </div>
-            <div style={{ flex: 1, overflowY: 'auto', padding: 6, display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <div style={{ flex: 1, overflowY: 'auto', padding: 8, display: 'flex', flexDirection: 'column', gap: 2 }}>
               <div
                 style={{
                   display: 'flex',
@@ -1225,13 +1275,13 @@ const ColumnSettingsModal = React.memo(
                   justifyContent: 'space-between',
                   padding: '6px 8px',
                   borderRadius: 6,
-                  opacity: 0.65,
+                  opacity: 0.6,
                   userSelect: 'none',
                 }}
                 title="Встроенный вид: отображает все столбцы"
               >
-                <span style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--text-color)' }}>Все</span>
-                <span style={{ fontSize: 11, color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
+                <span style={{ fontSize: 13, color: 'var(--text-color)' }}>Все</span>
+                <span style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
                   {allColumnsMeta.length}
                 </span>
               </div>
@@ -1241,25 +1291,14 @@ const ColumnSettingsModal = React.memo(
                 return (
                   <div
                     key={preset.id}
+                    className={`rms-csm-nav-item${active ? ' rms-csm-nav-item--active' : ''}`}
                     onClick={() => setSelectedPresetId(preset.id)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 4,
-                      padding: '6px 8px',
-                      borderRadius: 6,
-                      cursor: 'pointer',
-                      background: active ? 'var(--table-header-bg)' : 'transparent',
-                      border: active
-                        ? '1px solid var(--accent-color, #4f46e5)'
-                        : '1px solid transparent',
-                    }}
                   >
                     <span
                       style={{
                         flex: 1,
                         minWidth: 0,
-                        fontSize: 12.5,
+                        fontSize: 13,
                         fontWeight: active ? 600 : 400,
                         color: 'var(--text-color)',
                         overflow: 'hidden',
@@ -1272,77 +1311,82 @@ const ColumnSettingsModal = React.memo(
                     </span>
                     <span
                       style={{
-                        fontSize: 11,
+                        fontSize: 11.5,
                         color: 'var(--text-secondary)',
                         fontVariantNumeric: 'tabular-nums',
-                        marginRight: 2,
+                        padding: '0 2px',
                       }}
                     >
                       {(preset.columns || []).length}
                     </span>
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<ArrowUpOutlined style={{ fontSize: 11 }} />}
-                      disabled={idx === 0}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleMovePreset(idx, -1);
-                      }}
-                      style={{ width: 20, height: 20, padding: 0 }}
-                    />
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<ArrowDownOutlined style={{ fontSize: 11 }} />}
-                      disabled={idx === presets.length - 1}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleMovePreset(idx, 1);
-                      }}
-                      style={{ width: 20, height: 20, padding: 0 }}
-                    />
-                    <Popconfirm
-                      title={`Удалить вид «${preset.label || 'Без названия'}»?`}
-                      okText="Удалить"
-                      cancelText="Отмена"
-                      onConfirm={(e) => {
-                        e?.stopPropagation();
-                        handleDeletePreset(preset.id);
-                      }}
-                      onCancel={(e) => e?.stopPropagation()}
-                    >
+                    <span className="rms-csm-nav-actions">
                       <Button
                         type="text"
-                        danger
                         size="small"
-                        icon={<DeleteOutlined style={{ fontSize: 11 }} />}
-                        onClick={(e) => e.stopPropagation()}
+                        icon={<ArrowUpOutlined style={{ fontSize: 10 }} />}
+                        disabled={idx === 0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleMovePreset(idx, -1);
+                        }}
                         style={{ width: 20, height: 20, padding: 0 }}
                       />
-                    </Popconfirm>
+                      <Button
+                        type="text"
+                        size="small"
+                        icon={<ArrowDownOutlined style={{ fontSize: 10 }} />}
+                        disabled={idx === presets.length - 1}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleMovePreset(idx, 1);
+                        }}
+                        style={{ width: 20, height: 20, padding: 0 }}
+                      />
+                      <Popconfirm
+                        title={`Удалить вид «${preset.label || 'Без названия'}»?`}
+                        okText="Удалить"
+                        cancelText="Отмена"
+                        onConfirm={(e) => {
+                          e?.stopPropagation();
+                          handleDeletePreset(preset.id);
+                        }}
+                        onCancel={(e) => e?.stopPropagation()}
+                      >
+                        <Button
+                          type="text"
+                          danger
+                          size="small"
+                          icon={<DeleteOutlined style={{ fontSize: 10 }} />}
+                          onClick={(e) => e.stopPropagation()}
+                          style={{ width: 20, height: 20, padding: 0 }}
+                        />
+                      </Popconfirm>
+                    </span>
                   </div>
                 );
               })}
             </div>
+            <div style={{ padding: 8, borderTop: '1px solid var(--border-color)' }}>
+              <Button
+                type="text"
+                size="small"
+                block
+                icon={<PlusOutlined />}
+                onClick={handleAddPreset}
+                data-testid="add-table-view-btn"
+                style={{ justifyContent: 'flex-start', color: 'var(--text-secondary)', fontWeight: 500 }}
+              >
+                Новый вид
+              </Button>
+            </div>
           </div>
 
-          {/* Настройка выбранного вида */}
-          <div
-            style={{
-              flex: 1,
-              minWidth: 0,
-              display: 'flex',
-              flexDirection: 'column',
-              border: '1px solid var(--border-color)',
-              borderRadius: 6,
-              overflow: 'hidden',
-            }}
-          >
+          {/* Редактор выбранного вида */}
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
             {selectedPreset ? (
               <>
-                <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--border-color)' }}>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>
+                <div style={{ padding: '14px 16px 10px', borderBottom: '1px solid var(--border-color)' }}>
+                  <div style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--text-secondary)', marginBottom: 4 }}>
                     Название вида
                   </div>
                   <Input
@@ -1355,52 +1399,43 @@ const ColumnSettingsModal = React.memo(
                   />
 
                   {blocks.length > 0 && (
-                    <div style={{ marginTop: 8 }}>
-                      <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginBottom: 4 }}>
-                        Быстро добавить или убрать блоком:
-                      </div>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                        {blocks.map((block) => {
-                          const bKeys = block.keys || [];
-                          const inCount = bKeys.filter((k) => selectedColSet.has(k)).length;
-                          const allIn = bKeys.length > 0 && inCount === bKeys.length;
-                          const someIn = inCount > 0 && inCount < bKeys.length;
-                          return (
-                            <button
-                              key={block.id}
-                              type="button"
-                              disabled={bKeys.length === 0}
-                              onClick={() => handleTogglePresetBlock(selectedPreset.id, bKeys)}
-                              style={{
-                                border: allIn
-                                  ? '1px solid var(--accent-color, #4f46e5)'
-                                  : '1px solid var(--border-color)',
-                                background: allIn
-                                  ? 'rgba(79, 70, 229, 0.08)'
-                                  : someIn
-                                    ? 'var(--table-header-bg)'
-                                    : 'transparent',
-                                color: allIn ? 'var(--accent-color, #4f46e5)' : 'var(--text-color)',
-                                borderRadius: 4,
-                                padding: '2px 7px',
-                                fontSize: 11.5,
-                                fontWeight: allIn ? 600 : 400,
-                                cursor: bKeys.length > 0 ? 'pointer' : 'not-allowed',
-                                opacity: bKeys.length > 0 ? 1 : 0.45,
-                              }}
-                            >
-                              {block.label} {someIn ? `(${inCount}/${bKeys.length})` : `(${bKeys.length})`}
-                            </button>
-                          );
-                        })}
-                      </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, marginTop: 10 }}>
+                      <span style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginRight: 2 }}>
+                        Блоки:
+                      </span>
+                      {blocks.map((block) => {
+                        const bKeys = block.keys || [];
+                        const inCount = bKeys.filter((k) => selectedColSet.has(k)).length;
+                        const allIn = bKeys.length > 0 && inCount === bKeys.length;
+                        const someIn = inCount > 0 && inCount < bKeys.length;
+                        const cls = [
+                          'rms-csm-block-chip',
+                          allIn ? 'rms-csm-block-chip--all' : someIn ? 'rms-csm-block-chip--some' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ');
+                        return (
+                          <button
+                            key={block.id}
+                            type="button"
+                            disabled={bKeys.length === 0}
+                            className={cls}
+                            onClick={() => handleTogglePresetBlock(selectedPreset.id, bKeys)}
+                            style={{ opacity: bKeys.length > 0 ? 1 : 0.45 }}
+                          >
+                            {block.label}
+                            {someIn ? ` ${inCount}/${bKeys.length}` : ''}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 10 }}>
                     <Input
                       size="small"
                       allowClear
+                      prefix={<SearchOutlined style={{ color: 'var(--text-secondary)', fontSize: 12 }} />}
                       value={presetColSearch}
                       onChange={(e) => setPresetColSearch(e.target.value)}
                       placeholder="Поиск столбца..."
@@ -1414,12 +1449,10 @@ const ColumnSettingsModal = React.memo(
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      {selectedColSet.size} из {allColumnsMeta.length}
+                      {selectedColSet.size} / {allColumnsMeta.length}
                     </span>
-                    <Button
-                      type="link"
-                      size="small"
-                      style={{ padding: 0, fontSize: 12 }}
+                    <button
+                      type="button"
                       onClick={() =>
                         handleSetPresetColumns(
                           selectedPreset.id,
@@ -1428,38 +1461,59 @@ const ColumnSettingsModal = React.memo(
                             : allColumnsMeta.map((c) => c.key)
                         )
                       }
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        padding: 0,
+                        fontSize: 12,
+                        fontWeight: 500,
+                        color: 'var(--accent-color, #4f46e5)',
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
                     >
                       {selectedColSet.size === allColumnsMeta.length ? 'Снять все' : 'Выбрать все'}
-                    </Button>
+                    </button>
                   </div>
                 </div>
 
-                <div style={{ flex: 1, overflowY: 'auto', padding: '6px 10px' }}>
-                  {filteredCols.map((col) => {
-                    const checked = selectedColSet.has(col.key);
-                    return (
-                      <div
-                        key={col.key}
-                        onClick={() => handleTogglePresetColumn(selectedPreset.id, col.key)}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 8,
-                          padding: '5px 6px',
-                          borderRadius: 4,
-                          cursor: 'pointer',
-                          userSelect: 'none',
-                        }}
-                      >
-                        <Checkbox
-                          checked={checked}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={() => handleTogglePresetColumn(selectedPreset.id, col.key)}
-                        />
-                        <span style={{ fontSize: 13, color: 'var(--text-color)' }}>{col.label}</span>
-                      </div>
-                    );
-                  })}
+                <div style={{ flex: 1, overflowY: 'auto', padding: '10px 12px' }}>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                      gap: '2px 10px',
+                    }}
+                  >
+                    {filteredCols.map((col) => {
+                      const checked = selectedColSet.has(col.key);
+                      return (
+                        <div
+                          key={col.key}
+                          className="rms-csm-check-item"
+                          onClick={() => handleTogglePresetColumn(selectedPreset.id, col.key)}
+                          title={col.label}
+                        >
+                          <Checkbox
+                            checked={checked}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => handleTogglePresetColumn(selectedPreset.id, col.key)}
+                          />
+                          <span
+                            style={{
+                              fontSize: 13,
+                              color: 'var(--text-color)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {col.label}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </>
             ) : (
@@ -1473,13 +1527,45 @@ const ColumnSettingsModal = React.memo(
                   fontSize: 13,
                 }}
               >
-                Выберите вид слева или добавьте новый
+                Выберите вид или создайте новый
               </div>
             )}
           </div>
         </div>
       );
     };
+
+    const modalTitle = hasViewTabs ? (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingRight: 28 }}>
+        <span style={{ fontSize: 15, fontWeight: 600 }}>Настройка таблицы</span>
+        <div className="rms-csm-seg" role="tablist" aria-label="Разделы настройки">
+          {[
+            { key: 'columns', label: 'Столбцы' },
+            { key: 'blocks', label: 'Блоки', count: (viewConfigDraft?.blocks || []).length },
+            { key: 'presets', label: 'Виды', count: (viewConfigDraft?.presets || []).length },
+          ].map((tab) => {
+            const active = activeTab === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`rms-csm-seg-btn${active ? ' rms-csm-seg-btn--active' : ''}`}
+                onClick={() => setActiveTab(tab.key)}
+              >
+                <span>{tab.label}</span>
+                {tab.count !== undefined && (
+                  <span className="rms-csm-seg-count">{tab.count}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    ) : (
+      'Настройка столбцов'
+    );
 
     const footerContent = hasViewTabs ? (
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
@@ -1491,8 +1577,13 @@ const ColumnSettingsModal = React.memo(
               cancelText="Отмена"
               onConfirm={onResetViewConfig}
             >
-              <Button size="small" icon={<UndoOutlined />} disabled={savingViewConfig}>
-                Сбросить блоки и виды
+              <Button
+                type="text"
+                size="small"
+                disabled={savingViewConfig}
+                style={{ color: 'var(--text-secondary)', padding: '0 6px' }}
+              >
+                Сбросить по умолчанию
               </Button>
             </Popconfirm>
           )}
@@ -1510,7 +1601,7 @@ const ColumnSettingsModal = React.memo(
 
     return (
       <Modal
-        title={hasViewTabs ? 'Настройка столбцов, блоков и видов' : 'Настройка столбцов'}
+        title={modalTitle}
         open={visible}
         onCancel={onClose}
         onOk={handleModalOk}
@@ -1518,36 +1609,21 @@ const ColumnSettingsModal = React.memo(
         cancelText="Отмена"
         confirmLoading={savingViewConfig}
         footer={footerContent}
-        width={hasViewTabs ? 740 : 480}
+        width={hasViewTabs ? 780 : 500}
         data-testid="columns-settings-modal"
         destroyOnClose
+        styles={{
+          header: { marginBottom: 12 },
+          footer: { marginTop: 14 },
+        }}
       >
-        {hasViewTabs ? (
-          <Tabs
-            activeKey={activeTab}
-            onChange={setActiveTab}
-            size="small"
-            items={[
-              {
-                key: 'columns',
-                label: 'Столбцы',
-                children: renderColumnsTab(),
-              },
-              {
-                key: 'blocks',
-                label: `Блоки (${(viewConfigDraft?.blocks || []).length})`,
-                children: renderBlocksTab(),
-              },
-              {
-                key: 'presets',
-                label: `Виды (${(viewConfigDraft?.presets || []).length})`,
-                children: renderPresetsTab(),
-              },
-            ]}
-          />
-        ) : (
-          renderColumnsTab()
-        )}
+        {!hasViewTabs
+          ? renderColumnsTab()
+          : activeTab === 'blocks'
+            ? renderBlocksTab()
+            : activeTab === 'presets'
+              ? renderPresetsTab()
+              : renderColumnsTab()}
       </Modal>
     );
   }
