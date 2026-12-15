@@ -4,8 +4,8 @@ import { AppstoreOutlined, FilterFilled } from '@ant-design/icons';
 import { ThemeContext } from '../App';
 
 /**
- * Единая карта логических групп столбцов для таблиц «Вакансии» и «Отчёты».
- * Группа `core` всегда остаётся видимой; остальные 5 групп сворачиваются в 1 клик.
+ * Единая карта логических групп столбцов по умолчанию для таблиц «Вакансии» и «Отчёты».
+ * Для «Вакансий» суперадмин может переопределять блоки и виды глобально через API.
  */
 export const COLUMN_GROUPS = [
   {
@@ -95,8 +95,10 @@ export const COLUMN_GROUPS = [
 export const TOGGLEABLE_GROUPS = COLUMN_GROUPS.filter((g) => !g.locked);
 export const TOGGLEABLE_GROUP_IDS = TOGGLEABLE_GROUPS.map((g) => g.id);
 
+export const ALL_VACANCY_COLUMN_KEYS = COLUMN_GROUPS.flatMap((g) => g.keys.vacancies || []);
+
 /**
- * Готовые виды (пресеты) таблицы в 1 клик.
+ * Готовые виды (пресеты) таблицы по умолчанию (legacy формат для Отчётов).
  */
 export const COLUMN_VIEW_PRESETS = [
   { id: 'all',       label: 'Все',       collapsed: [] },
@@ -104,6 +106,31 @@ export const COLUMN_VIEW_PRESETS = [
   { id: 'funnel',    label: 'Воронка',   collapsed: ['org', 'candidate', 'meta'] },
   { id: 'finalists', label: 'Финалисты', collapsed: ['funnel', 'org', 'meta'] },
 ];
+
+/**
+ * Конфигурация блоков и видов по умолчанию для таблицы «Вакансии».
+ * Каждый вид (кроме встроенного «Все») хранит точный список отображаемых столбцов.
+ */
+export const getDefaultVacancyViewConfig = () => {
+  const blocks = TOGGLEABLE_GROUPS.map((g) => ({
+    id: g.id,
+    label: g.label,
+    keys: [...(g.keys.vacancies || [])],
+  }));
+
+  const presets = COLUMN_VIEW_PRESETS
+    .filter((p) => p.id !== 'all')
+    .map((p) => {
+      const hidden = getHiddenKeysByCollapsedGroups(p.collapsed, 'vacancies');
+      return {
+        id: p.id,
+        label: p.label,
+        columns: ALL_VACANCY_COLUMN_KEYS.filter((k) => !hidden.has(k)),
+      };
+    });
+
+  return { blocks, presets };
+};
 
 export const getHiddenKeysByCollapsedGroups = (collapsedGroups = [], tableType = 'vacancies') => {
   const hidden = new Set();
@@ -116,6 +143,28 @@ export const getHiddenKeysByCollapsedGroups = (collapsedGroups = [], tableType =
     }
   });
   return hidden;
+};
+
+/**
+ * Вычисляет Set скрытых ключей столбцов из динамической конфигурации видов/блоков «Вакансий».
+ */
+export const resolveVacancyHiddenKeys = (viewState, viewConfig, allColumnKeys = ALL_VACANCY_COLUMN_KEYS) => {
+  const allList = allColumnKeys && allColumnKeys.length > 0 ? allColumnKeys : ALL_VACANCY_COLUMN_KEYS;
+  if (!viewState || viewState.mode === 'all') return new Set();
+
+  if (viewState.mode === 'preset') {
+    const preset = (viewConfig?.presets || []).find((p) => p.id === viewState.presetId);
+    if (!preset) return new Set();
+    const visibleSet = new Set(preset.columns || []);
+    return new Set(allList.filter((k) => !visibleSet.has(k)));
+  }
+
+  if (viewState.mode === 'custom') {
+    const allSet = new Set(allList);
+    return new Set((viewState.hiddenKeys || []).filter((k) => allSet.has(k)));
+  }
+
+  return new Set();
 };
 
 export const loadCollapsedGroups = (storagePrefix, userId) => {
@@ -137,32 +186,133 @@ export const saveCollapsedGroups = (storagePrefix, userId, groups) => {
   } catch {}
 };
 
+export const loadVacancyViewState = (userId) => {
+  const key = `rms_vacancy_view_state_${userId || 'anonymous'}`;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && ['all', 'preset', 'custom'].includes(parsed.mode)) {
+        return parsed;
+      }
+    }
+  } catch {}
+
+  // Миграция со старого ключа collapsedGroups (если был)
+  const legacy = loadCollapsedGroups('rms_vacancy_collapsed_groups_', userId);
+  if (legacy.length > 0) {
+    const matched = COLUMN_VIEW_PRESETS.find((p) => p.id !== 'all' && _sameSet(p.collapsed, legacy));
+    if (matched) return { mode: 'preset', presetId: matched.id };
+    const hidden = Array.from(getHiddenKeysByCollapsedGroups(legacy, 'vacancies'));
+    return { mode: 'custom', hiddenKeys: hidden };
+  }
+  return { mode: 'all' };
+};
+
+export const saveVacancyViewState = (userId, state) => {
+  try {
+    localStorage.setItem(`rms_vacancy_view_state_${userId || 'anonymous'}`, JSON.stringify(state || { mode: 'all' }));
+  } catch {}
+};
+
 const _sameSet = (arrA, arrB) => {
   if (arrA.length !== arrB.length) return false;
   const setA = new Set(arrA);
   return arrB.every((x) => setA.has(x));
 };
 
+const _sameSetOfSets = (setA, setB) => {
+  if (setA.size !== setB.size) return false;
+  for (const x of setA) {
+    if (!setB.has(x)) return false;
+  }
+  return true;
+};
+
 /**
  * Компактный, спокойный контрол вида таблицы + выпадающий список блоков столбцов.
- * Встраивается прямо в строку тулбара без добавления второй панели и цветного шума.
+ * Поддерживает как динамическую серверную конфигурацию (viewConfig + viewState для «Вакансий»),
+ * так и статический режим (collapsedGroups для «Отчётов»).
  */
 export const ColumnViewControls = ({
   tableType = 'vacancies',
   collapsedGroups = [],
   onChangeCollapsed,
+  viewConfig = null,
+  viewState = null,
+  onChangeViewState = null,
+  allColumnKeys = null,
   filteredInfo = {},
 }) => {
   const { isDarkMode } = useContext(ThemeContext);
   const [popoverOpen, setPopoverOpen] = useState(false);
 
+  const isDynamic = Boolean(viewConfig && onChangeViewState);
   const t = tableType === 'reports' ? 'reports' : 'vacancies';
+
+  const effectiveAllKeys = useMemo(
+    () => (allColumnKeys && allColumnKeys.length > 0 ? allColumnKeys : ALL_VACANCY_COLUMN_KEYS),
+    [allColumnKeys]
+  );
+  const allKeySet = useMemo(() => new Set(effectiveAllKeys), [effectiveAllKeys]);
+
+  // Активные блоки для отображения в поповере
+  const blocks = useMemo(() => {
+    if (isDynamic) {
+      return (viewConfig.blocks || []).map((b) => ({
+        id: b.id,
+        label: b.label,
+        keys: (b.keys || []).filter((k) => allKeySet.has(k)),
+      }));
+    }
+    return TOGGLEABLE_GROUPS.map((g) => ({
+      id: g.id,
+      label: g.label,
+      keys: g.keys[t] || [],
+    }));
+  }, [isDynamic, viewConfig, allKeySet, t]);
+
+  // Активные виды для сегментного переключателя
+  const presets = useMemo(() => {
+    if (isDynamic) {
+      return [
+        { id: 'all', label: 'Все', isAll: true },
+        ...(viewConfig.presets || []).map((p) => ({
+          id: p.id,
+          label: p.label,
+          columns: (p.columns || []).filter((k) => allKeySet.has(k)),
+        })),
+      ];
+    }
+    return COLUMN_VIEW_PRESETS;
+  }, [isDynamic, viewConfig, allKeySet]);
+
   const collapsedSet = useMemo(() => new Set(collapsedGroups || []), [collapsedGroups]);
 
+  const hiddenSet = useMemo(() => {
+    if (isDynamic) {
+      return resolveVacancyHiddenKeys(viewState, viewConfig, effectiveAllKeys);
+    }
+    return getHiddenKeysByCollapsedGroups(collapsedGroups, t);
+  }, [isDynamic, viewState, viewConfig, effectiveAllKeys, collapsedGroups, t]);
+
   const activePresetId = useMemo(() => {
+    if (isDynamic) {
+      if (hiddenSet.size === 0) return 'all';
+      if (viewState?.mode === 'preset') {
+        const exists = (viewConfig?.presets || []).some((p) => p.id === viewState.presetId);
+        if (exists) return viewState.presetId;
+      }
+      const match = (viewConfig?.presets || []).find((p) => {
+        const vis = new Set((p.columns || []).filter((k) => allKeySet.has(k)));
+        const presetHidden = new Set(effectiveAllKeys.filter((k) => !vis.has(k)));
+        return _sameSetOfSets(presetHidden, hiddenSet);
+      });
+      return match ? match.id : null;
+    }
     const match = COLUMN_VIEW_PRESETS.find((p) => _sameSet(p.collapsed, collapsedGroups || []));
     return match ? match.id : null;
-  }, [collapsedGroups]);
+  }, [isDynamic, hiddenSet, viewState, viewConfig, allKeySet, effectiveAllKeys, collapsedGroups]);
 
   const activeFilterKeys = useMemo(() => {
     const keys = new Set();
@@ -176,26 +326,83 @@ export const ColumnViewControls = ({
 
   const hiddenFilterCount = useMemo(() => {
     let cnt = 0;
-    TOGGLEABLE_GROUPS.forEach((g) => {
-      if (!collapsedSet.has(g.id)) return;
-      (g.keys[t] || []).forEach((k) => {
-        if (activeFilterKeys.has(k)) cnt += 1;
-      });
+    hiddenSet.forEach((k) => {
+      if (activeFilterKeys.has(k)) cnt += 1;
     });
     return cnt;
-  }, [collapsedSet, activeFilterKeys, t]);
+  }, [hiddenSet, activeFilterKeys]);
 
-  const visibleBlockCount = TOGGLEABLE_GROUPS.length - collapsedSet.size;
-  const hasHiddenBlocks = collapsedSet.size > 0;
+  const blockStats = useMemo(() => {
+    let fullyVisible = 0;
+    blocks.forEach((b) => {
+      if (b.keys.length === 0) {
+        fullyVisible += 1;
+        return;
+      }
+      const vis = b.keys.filter((k) => !hiddenSet.has(k)).length;
+      if (vis === b.keys.length) fullyVisible += 1;
+    });
+    return { fullyVisible, total: blocks.length };
+  }, [blocks, hiddenSet]);
 
-  const handleToggleGroup = (groupId) => {
-    const next = new Set(collapsedSet);
-    if (next.has(groupId)) {
-      next.delete(groupId);
-    } else {
-      next.add(groupId);
+  const hasHiddenAnything = hiddenSet.size > 0;
+
+  const handleSelectPreset = (preset) => {
+    if (isDynamic) {
+      if (preset.isAll || preset.id === 'all') {
+        onChangeViewState({ mode: 'all' });
+      } else {
+        onChangeViewState({ mode: 'preset', presetId: preset.id });
+      }
+      return;
     }
-    onChangeCollapsed(Array.from(next));
+    onChangeCollapsed([...preset.collapsed]);
+  };
+
+  const handleResetAll = () => {
+    if (isDynamic) {
+      onChangeViewState({ mode: 'all' });
+    } else {
+      onChangeCollapsed([]);
+    }
+  };
+
+  const handleToggleBlock = (block) => {
+    if (!isDynamic) {
+      const next = new Set(collapsedSet);
+      if (next.has(block.id)) {
+        next.delete(block.id);
+      } else {
+        next.add(block.id);
+      }
+      onChangeCollapsed(Array.from(next));
+      return;
+    }
+
+    const keys = block.keys || [];
+    if (keys.length === 0) return;
+    const allVisibleNow = keys.every((k) => !hiddenSet.has(k));
+    const nextHidden = new Set(hiddenSet);
+    if (allVisibleNow) {
+      keys.forEach((k) => nextHidden.add(k));
+    } else {
+      keys.forEach((k) => nextHidden.delete(k));
+    }
+
+    if (nextHidden.size === 0) {
+      onChangeViewState({ mode: 'all' });
+      return;
+    }
+    const matchedPreset = (viewConfig?.presets || []).find((p) => {
+      const vis = new Set((p.columns || []).filter((k) => allKeySet.has(k)));
+      const presetHidden = new Set(effectiveAllKeys.filter((k) => !vis.has(k)));
+      return _sameSetOfSets(presetHidden, nextHidden);
+    });
+    if (matchedPreset) {
+      onChangeViewState({ mode: 'preset', presetId: matchedPreset.id });
+    } else {
+      onChangeViewState({ mode: 'custom', hiddenKeys: Array.from(nextHidden) });
+    }
   };
 
   const trackBg = isDarkMode ? 'rgba(255, 255, 255, 0.06)' : '#f1f5f9';
@@ -206,7 +413,7 @@ export const ColumnViewControls = ({
   const accent = isDarkMode ? '#58a6ff' : '#4f46e5';
 
   const popoverContent = (
-    <div style={{ width: 224 }}>
+    <div style={{ width: 244 }}>
       <div
         style={{
           display: 'flex',
@@ -220,10 +427,10 @@ export const ColumnViewControls = ({
         <span style={{ fontSize: 12, fontWeight: 600, color: textPrimary }}>
           Блоки столбцов
         </span>
-        {hasHiddenBlocks && (
+        {hasHiddenAnything && (
           <button
             type="button"
-            onClick={() => onChangeCollapsed([])}
+            onClick={handleResetAll}
             style={{
               border: 'none',
               background: 'transparent',
@@ -240,22 +447,26 @@ export const ColumnViewControls = ({
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-        {TOGGLEABLE_GROUPS.map((group) => {
-          const groupKeys = group.keys[t] || [];
-          const isVisible = !collapsedSet.has(group.id);
-          const filtersInGroup = groupKeys.filter((k) => activeFilterKeys.has(k)).length;
+        {blocks.map((block) => {
+          const groupKeys = block.keys || [];
+          const visCount = groupKeys.filter((k) => !hiddenSet.has(k)).length;
+          const isAllVisible = groupKeys.length > 0 && visCount === groupKeys.length;
+          const isPartial = visCount > 0 && visCount < groupKeys.length;
+          const hiddenFiltersInGroup = groupKeys.filter(
+            (k) => hiddenSet.has(k) && activeFilterKeys.has(k)
+          ).length;
 
           return (
             <div
-              key={group.id}
+              key={block.id}
               role="menuitemcheckbox"
-              aria-checked={isVisible}
+              aria-checked={isPartial ? 'mixed' : isAllVisible}
               tabIndex={0}
-              onClick={() => handleToggleGroup(group.id)}
+              onClick={() => handleToggleBlock(block)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
-                  handleToggleGroup(group.id);
+                  handleToggleBlock(block);
                 }
               }}
               style={{
@@ -264,11 +475,13 @@ export const ColumnViewControls = ({
                 justifyContent: 'space-between',
                 padding: '6px 6px',
                 borderRadius: 6,
-                cursor: 'pointer',
+                cursor: groupKeys.length > 0 ? 'pointer' : 'default',
                 userSelect: 'none',
+                opacity: groupKeys.length > 0 ? 1 : 0.55,
                 transition: 'background-color 0.12s ease',
               }}
               onMouseEnter={(e) => {
+                if (groupKeys.length === 0) return;
                 e.currentTarget.style.backgroundColor = isDarkMode
                   ? 'rgba(255,255,255,0.05)'
                   : '#f8fafc';
@@ -279,18 +492,29 @@ export const ColumnViewControls = ({
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                 <Checkbox
-                  checked={isVisible}
+                  checked={isAllVisible}
+                  indeterminate={isPartial}
+                  disabled={groupKeys.length === 0}
                   onClick={(e) => e.stopPropagation()}
-                  onChange={() => handleToggleGroup(group.id)}
+                  onChange={() => handleToggleBlock(block)}
                 />
-                <span style={{ fontSize: 13, color: textPrimary, fontWeight: 400 }}>
-                  {group.label}
+                <span
+                  style={{
+                    fontSize: 13,
+                    color: textPrimary,
+                    fontWeight: 400,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {block.label}
                 </span>
               </span>
 
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                {!isVisible && filtersInGroup > 0 && (
-                  <Tooltip title={`Активных фильтров в блоке: ${filtersInGroup}`}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                {hiddenFiltersInGroup > 0 && (
+                  <Tooltip title={`Активных скрытых фильтров в блоке: ${hiddenFiltersInGroup}`}>
                     <FilterFilled style={{ fontSize: 11, color: accent }} />
                   </Tooltip>
                 )}
@@ -299,11 +523,11 @@ export const ColumnViewControls = ({
                     fontSize: 12,
                     color: textMuted,
                     fontVariantNumeric: 'tabular-nums',
-                    minWidth: 16,
+                    minWidth: 20,
                     textAlign: 'right',
                   }}
                 >
-                  {groupKeys.length}
+                  {isPartial ? `${visCount}/${groupKeys.length}` : groupKeys.length}
                 </span>
               </span>
             </div>
@@ -330,13 +554,13 @@ export const ColumnViewControls = ({
           border: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.06)'}`,
         }}
       >
-        {COLUMN_VIEW_PRESETS.map((preset) => {
+        {presets.map((preset) => {
           const isActive = activePresetId === preset.id;
           return (
             <button
               key={preset.id}
               type="button"
-              onClick={() => onChangeCollapsed([...preset.collapsed])}
+              onClick={() => handleSelectPreset(preset)}
               style={{
                 border: 'none',
                 outline: 'none',
@@ -359,46 +583,48 @@ export const ColumnViewControls = ({
         })}
       </div>
 
-      <Popover
-        content={popoverContent}
-        trigger="click"
-        placement="bottomLeft"
-        open={popoverOpen}
-        onOpenChange={setPopoverOpen}
-        overlayInnerStyle={{ padding: '10px 12px', borderRadius: 8 }}
-      >
-        <button
-          type="button"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            height: 26,
-            padding: '0 10px',
-            borderRadius: 6,
-            fontSize: 12,
-            fontWeight: 500,
-            cursor: 'pointer',
-            border: `1px solid ${hasHiddenBlocks ? `${accent}55` : borderCol}`,
-            background: hasHiddenBlocks
-              ? (isDarkMode ? 'rgba(88, 166, 255, 0.1)' : 'rgba(79, 70, 229, 0.05)')
-              : (isDarkMode ? '#161b22' : '#ffffff'),
-            color: hasHiddenBlocks ? accent : textPrimary,
-            transition: 'border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease',
-          }}
+      {blocks.length > 0 && (
+        <Popover
+          content={popoverContent}
+          trigger="click"
+          placement="bottomLeft"
+          open={popoverOpen}
+          onOpenChange={setPopoverOpen}
+          overlayInnerStyle={{ padding: '10px 12px', borderRadius: 8 }}
         >
-          <AppstoreOutlined style={{ fontSize: 13 }} />
-          <span>Блоки</span>
-          {hasHiddenBlocks && (
-            <span style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums', opacity: 0.9 }}>
-              {visibleBlockCount}/{TOGGLEABLE_GROUPS.length}
-            </span>
-          )}
-          {hiddenFilterCount > 0 && (
-            <FilterFilled style={{ fontSize: 10, color: accent }} />
-          )}
-        </button>
-      </Popover>
+          <button
+            type="button"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              height: 26,
+              padding: '0 10px',
+              borderRadius: 6,
+              fontSize: 12,
+              fontWeight: 500,
+              cursor: 'pointer',
+              border: `1px solid ${hasHiddenAnything ? `${accent}55` : borderCol}`,
+              background: hasHiddenAnything
+                ? (isDarkMode ? 'rgba(88, 166, 255, 0.1)' : 'rgba(79, 70, 229, 0.05)')
+                : (isDarkMode ? '#161b22' : '#ffffff'),
+              color: hasHiddenAnything ? accent : textPrimary,
+              transition: 'border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease',
+            }}
+          >
+            <AppstoreOutlined style={{ fontSize: 13 }} />
+            <span>Блоки</span>
+            {hasHiddenAnything && (
+              <span style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums', opacity: 0.9 }}>
+                {blockStats.fullyVisible}/{blockStats.total}
+              </span>
+            )}
+            {hiddenFilterCount > 0 && (
+              <FilterFilled style={{ fontSize: 10, color: accent }} />
+            )}
+          </button>
+        </Popover>
+      )}
     </div>
   );
 };

@@ -16,8 +16,17 @@ import pandas as pd
 from fastapi_cache import FastAPICache
 
 from database import get_db
-from models import User, Dictionary, DictionaryType, UserRole, Vacancy, WeeklyReport
-from schemas import VacancyCreate, VacancyUpdate, VacancyResponse, VacancyListResponse, BulkDeleteRequest, BulkAssignRecruiterRequest
+from models import User, Dictionary, DictionaryType, UserRole, Vacancy, WeeklyReport, SystemSetting
+from schemas import (
+    VacancyCreate,
+    VacancyUpdate,
+    VacancyResponse,
+    VacancyListResponse,
+    BulkDeleteRequest,
+    BulkAssignRecruiterRequest,
+    VacancyTableViewConfig,
+    VacancyTableViewConfigResponse,
+)
 from auth import get_current_user, get_password_hash
 from services.vacancy_service import VacancyService, vacancy_to_dict, get_current_week_info, get_current_week_monday
 from datetime import datetime, timezone, date
@@ -388,6 +397,124 @@ async def get_vacancy_filter_options(
         field_specs=_VACANCY_FACET_SPECS,
         exclude_status_ids=set(exclude_status_id or []),
     )
+
+
+VACANCY_TABLE_VIEW_CONFIG_KEY = "VACANCY_TABLE_VIEW_CONFIG"
+
+
+def _normalize_table_view_config(payload: VacancyTableViewConfig) -> VacancyTableViewConfig:
+    seen_block_ids = set()
+    clean_blocks = []
+    for block in payload.blocks:
+        bid = block.id.strip()
+        blabel = block.label.strip()
+        if not bid or not blabel:
+            raise HTTPException(status_code=422, detail="Идентификатор и название блока не могут быть пустыми")
+        if bid in seen_block_ids:
+            raise HTTPException(status_code=422, detail=f"Дублирующийся идентификатор блока: {bid}")
+        seen_block_ids.add(bid)
+        dedup_keys = list(dict.fromkeys(k.strip() for k in block.keys if isinstance(k, str) and k.strip()))
+        clean_blocks.append({"id": bid, "label": blabel, "keys": dedup_keys})
+
+    seen_preset_ids = set()
+    clean_presets = []
+    for preset in payload.presets:
+        pid = preset.id.strip()
+        plabel = preset.label.strip()
+        if not pid or not plabel:
+            raise HTTPException(status_code=422, detail="Идентификатор и название вида не могут быть пустыми")
+        if pid == "all":
+            raise HTTPException(status_code=422, detail="Идентификатор 'all' зарезервирован для вида «Все»")
+        if pid in seen_preset_ids:
+            raise HTTPException(status_code=422, detail=f"Дублирующийся идентификатор вида: {pid}")
+        seen_preset_ids.add(pid)
+        dedup_cols = list(dict.fromkeys(c.strip() for c in preset.columns if isinstance(c, str) and c.strip()))
+        clean_presets.append({"id": pid, "label": plabel, "columns": dedup_cols})
+
+    return VacancyTableViewConfig(blocks=clean_blocks, presets=clean_presets)
+
+
+@router.get("/table-view-config", response_model=VacancyTableViewConfigResponse)
+async def get_vacancy_table_view_config(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    res = await db.execute(
+        select(SystemSetting).where(SystemSetting.key == VACANCY_TABLE_VIEW_CONFIG_KEY)
+    )
+    row = res.scalar_one_or_none()
+    if not row or not row.value:
+        return VacancyTableViewConfigResponse(config=None, updated_at=None, updated_by=None)
+    try:
+        parsed = VacancyTableViewConfig.model_validate(json.loads(row.value))
+    except Exception:
+        logger.warning("Invalid JSON in %s; falling back to default config", VACANCY_TABLE_VIEW_CONFIG_KEY)
+        return VacancyTableViewConfigResponse(config=None, updated_at=row.updated_at, updated_by=row.updated_by)
+    return VacancyTableViewConfigResponse(
+        config=parsed,
+        updated_at=row.updated_at,
+        updated_by=row.updated_by,
+    )
+
+
+@router.put("/table-view-config", response_model=VacancyTableViewConfigResponse)
+async def update_vacancy_table_view_config(
+    payload: VacancyTableViewConfig,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role != UserRole.SUPERADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Настраивать блоки столбцов и виды таблицы может только суперадминистратор",
+        )
+    normalized = _normalize_table_view_config(payload)
+    serialized = json.dumps(normalized.model_dump(), ensure_ascii=False)
+    res = await db.execute(
+        select(SystemSetting).where(SystemSetting.key == VACANCY_TABLE_VIEW_CONFIG_KEY)
+    )
+    row = res.scalar_one_or_none()
+    now = datetime.now(timezone.utc)
+    if row:
+        row.value = serialized
+        row.updated_at = now
+        row.updated_by = current_user.email
+    else:
+        row = SystemSetting(
+            key=VACANCY_TABLE_VIEW_CONFIG_KEY,
+            value=serialized,
+            description="Глобальная конфигурация блоков столбцов и видов таблицы вакансий",
+            updated_at=now,
+            updated_by=current_user.email,
+        )
+        db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return VacancyTableViewConfigResponse(
+        config=normalized,
+        updated_at=row.updated_at,
+        updated_by=row.updated_by,
+    )
+
+
+@router.delete("/table-view-config", response_model=VacancyTableViewConfigResponse)
+async def reset_vacancy_table_view_config(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role != UserRole.SUPERADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Сбрасывать блоки столбцов и виды таблицы может только суперадминистратор",
+        )
+    res = await db.execute(
+        select(SystemSetting).where(SystemSetting.key == VACANCY_TABLE_VIEW_CONFIG_KEY)
+    )
+    row = res.scalar_one_or_none()
+    if row:
+        await db.delete(row)
+        await db.commit()
+    return VacancyTableViewConfigResponse(config=None, updated_at=None, updated_by=None)
 
 
 @router.get("/{vacancy_id}", response_model=VacancyResponse)
