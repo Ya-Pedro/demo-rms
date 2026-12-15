@@ -34,8 +34,11 @@ export const buildOrderedColumns = ({
   isAdmin = false,
   handleResize,
   disabledPinKeys = [],
+  hiddenColumnKeys = null,
+  getGroupColor = null,
 }) => {
   const disabledSet = new Set(disabledPinKeys);
+  const hiddenSet = hiddenColumnKeys instanceof Set ? hiddenColumnKeys : null;
   const alwaysPinned = rawColumns.filter((c) => c.hideInSetting);
   const settable = rawColumns.filter((c) => !c.hideInSetting);
 
@@ -44,6 +47,7 @@ export const buildOrderedColumns = ({
 
   const pushColumn = (col, showItem, explicitFixed, extraKey) => {
     if (isAdmin && showItem === false) return;
+    if (hiddenSet && hiddenSet.has(col.key)) return;
     const key = col.key;
     const savedWidth =
       columnsStateMap[key]?.width ?? (extraKey ? columnsStateMap[extraKey]?.width : undefined);
@@ -110,12 +114,14 @@ export const buildOrderedColumns = ({
   }
 
   return [...alwaysPinned, ...leftFixed, ...normal].map((col) => {
-    if (!col.key || col.hideInSetting || !handleResize) return col;
+    if (!col.key || col.hideInSetting) return col;
+    const accentColor = getGroupColor ? getGroupColor(col.key) : null;
+    if (!handleResize && !accentColor) return col;
     return {
       ...col,
       onHeaderCell: (c) => ({
-        width: c.width,
-        onResize: (width) => handleResize(col.key, width),
+        ...(handleResize ? { width: c.width, onResize: (width) => handleResize(col.key, width) } : {}),
+        ...(accentColor ? { accentColor } : {}),
       }),
     };
   });
@@ -182,12 +188,22 @@ export const buildColumnSettingsOrderList = ({
 };
 
 export const ResizableHeaderCell = (props) => {
-  const { onResize, width, onClick, ...restProps } = props;
+  const { onResize, width, accentColor, onClick, ...restProps } = props;
   const [hovered, setHovered] = useState(false);
   const suppressClickRef = useRef(false);
 
+  const accentStyle = accentColor
+    ? { boxShadow: `inset 0 3px 0 0 ${accentColor}` }
+    : {};
+
   if (!width) {
-    return <th {...restProps} onClick={onClick} />;
+    return (
+      <th
+        {...restProps}
+        style={{ ...restProps.style, ...accentStyle }}
+        onClick={onClick}
+      />
+    );
   }
 
   const isSticky =
@@ -196,6 +212,7 @@ export const ResizableHeaderCell = (props) => {
 
   const cellStyle = {
     ...restProps.style,
+    ...accentStyle,
     position: isSticky ? restProps.style?.position || 'sticky' : 'relative',
   };
 

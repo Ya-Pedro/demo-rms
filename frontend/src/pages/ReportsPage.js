@@ -17,6 +17,13 @@ import ColumnSettingsModal, {
   buildColumnSettingsOrderList,
   buildOrderedColumns,
 } from '../components/ColumnSettingsModal';
+import {
+  ColumnGroupBar,
+  getColumnGroupColor,
+  getHiddenKeysByCollapsedGroups,
+  loadCollapsedGroups,
+  saveCollapsedGroups,
+} from '../components/ColumnGroupControls';
 import useIsMobile from '../hooks/useIsMobile';
 import { OFFER_REJECTION_REASONS, FINALIST_REJECTION_REASONS } from './DashboardPage';
 import {
@@ -271,6 +278,14 @@ const ReportsPage = () => {
     const saved = loadReportsTableSettings(userId);
     return saved?.columnOrder || null;
   });
+  const [collapsedGroups, setCollapsedGroups] = useState(() =>
+    loadCollapsedGroups('rms_reports_collapsed_groups_', userId)
+  );
+  useEffect(() => {
+    if (userId) {
+      saveCollapsedGroups('rms_reports_collapsed_groups_', userId, collapsedGroups);
+    }
+  }, [collapsedGroups, userId]);
   const [colModalVisible, setColModalVisible] = useState(false);
   const [colModalLocalOrder, setColModalLocalOrder] = useState([]);
 
@@ -962,6 +977,11 @@ const ReportsPage = () => {
     return merged;
   }, [columnsStateMap, columnWidths]);
 
+  const hiddenGroupKeys = useMemo(
+    () => getHiddenKeysByCollapsedGroups(collapsedGroups, 'reports'),
+    [collapsedGroups]
+  );
+
   const columns = useMemo(() => buildOrderedColumns({
     rawColumns,
     rawColMap,
@@ -969,7 +989,9 @@ const ReportsPage = () => {
     columnsStateMap: mergedColumnsStateMap,
     isAdmin,
     handleResize,
-  }), [rawColumns, rawColMap, columnOrder, mergedColumnsStateMap, isAdmin, handleResize]);
+    hiddenColumnKeys: hiddenGroupKeys,
+    getGroupColor: (k) => getColumnGroupColor(k, 'reports'),
+  }), [rawColumns, rawColMap, columnOrder, mergedColumnsStateMap, isAdmin, handleResize, hiddenGroupKeys]);
 
   const openColumnSettings = useCallback(() => {
     setColModalLocalOrder(buildColumnSettingsOrderList({
@@ -1112,7 +1134,13 @@ const ReportsPage = () => {
       </div>
 
       {/* ── Таблица ── */}
-      <div data-tour-reports="table" style={{ flex:1, overflow:'hidden', background:'var(--card-bg)', borderRadius:6 }}>
+      <div data-tour-reports="table" style={{ flex:1, overflow:'hidden', background:'var(--card-bg)', borderRadius:6, display:'flex', flexDirection:'column' }}>
+        <ColumnGroupBar
+          tableType="reports"
+          collapsedGroups={collapsedGroups}
+          onChangeCollapsed={setCollapsedGroups}
+          filteredInfo={filteredInfo}
+        />
         {/* Строка активных фильтров столбцов */}
         {activeTableFiltersCount > 0 && (
           <div style={{
@@ -1160,7 +1188,7 @@ const ReportsPage = () => {
             showTotal: t => `Всего: ${t}`,
           }}
           onChange={handleTableChange}
-          scroll={{ x: tableWidth, y: activeTableFiltersCount > 0 ? 'calc(100vh - 300px)' : 'calc(100vh - 268px)' }}
+          scroll={{ x: tableWidth, y: activeTableFiltersCount > 0 ? 'calc(100vh - 342px)' : 'calc(100vh - 308px)' }}
         />
       </div>
 

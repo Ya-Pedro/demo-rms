@@ -38,6 +38,13 @@ import ColumnSettingsModal, {
   buildColumnSettingsOrderList,
   buildOrderedColumns,
 } from '../components/ColumnSettingsModal';
+import {
+  ColumnGroupBar,
+  getColumnGroupColor,
+  getHiddenKeysByCollapsedGroups,
+  loadCollapsedGroups,
+  saveCollapsedGroups,
+} from '../components/ColumnGroupControls';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { api } from '../App';
@@ -249,6 +256,14 @@ const VacancyTable = ({
     const saved = loadTableSettings(userId);
     return saved?.pageSize || DEFAULT_PAGE_SIZE;
   });
+  const [collapsedGroups, setCollapsedGroups] = useState(() =>
+    loadCollapsedGroups('rms_vacancy_collapsed_groups_', userId)
+  );
+  useEffect(() => {
+    if (userId) {
+      saveCollapsedGroups('rms_vacancy_collapsed_groups_', userId, collapsedGroups);
+    }
+  }, [collapsedGroups, userId]);
   const [sortedInfo, setSortedInfo] = useState(() => {
     const saved = loadTableSettings(userId);
     return saved?.sortedInfo || {};
@@ -1120,6 +1135,11 @@ const VacancyTable = ({
     return m;
   }, [rawColumns]);
 
+  const hiddenGroupKeys = useMemo(
+    () => getHiddenKeysByCollapsedGroups(collapsedGroups, 'vacancies'),
+    [collapsedGroups]
+  );
+
   // [БАГ 1 FIX] hideInSetting-колонки (№, Действия) всегда идут ПЕРВЫМИ.
   // Раньше при непустом columnOrder они попадали в fallback-хвост и теряли
   // позицию и fixed:'left', так как не входят в columnOrder.
@@ -1131,7 +1151,9 @@ const VacancyTable = ({
     isAdmin,
     handleResize,
     disabledPinKeys: ['feasibility_id'],
-  }), [rawColumns, rawColMap, columnOrder, columnsStateMap, handleResize, isAdmin]);
+    hiddenColumnKeys: hiddenGroupKeys,
+    getGroupColor: (k) => getColumnGroupColor(k, 'vacancies'),
+  }), [rawColumns, rawColMap, columnOrder, columnsStateMap, handleResize, isAdmin, hiddenGroupKeys]);
 
   const tableWidth = useMemo(() => {
     return columns.reduce((acc, col) => acc + (col.width || 100), 0);
@@ -1235,6 +1257,13 @@ const VacancyTable = ({
         )}
       </div>
 
+      <ColumnGroupBar
+        tableType="vacancies"
+        collapsedGroups={collapsedGroups}
+        onChangeCollapsed={setCollapsedGroups}
+        filteredInfo={filteredInfo}
+      />
+
       <div style={{ flex: 1, overflow: 'hidden' }}>
         <Table
           components={{
@@ -1271,7 +1300,7 @@ const VacancyTable = ({
               }
             }
           } : undefined}
-          scroll={{ x: tableWidth, y: 'calc(100vh - 340px)' }}
+          scroll={{ x: tableWidth, y: 'calc(100vh - 380px)' }}
           pagination={{
             current:         curPage,
             pageSize,
