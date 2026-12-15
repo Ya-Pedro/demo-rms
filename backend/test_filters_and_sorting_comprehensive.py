@@ -541,7 +541,12 @@ async def run_api_tests():
                 assert rs.status_code == 200, f"Vacancy sort {sf} {so} failed: {rs.text}"
         print(f"[PASS] All {len(vac_sort_fields)} Vacancy columns sorted ASC & DESC cleanly!")
 
-        # 8. REPORTS (/api/reports/all & /api/reports/filter-options) — current SQL path
+        # 8. REPORTS (/api/reports/all, /api/reports/filter-options & /api/reports/all/export) — current SQL path
+        r_rf_opts = await client.get(f"/api/reports/filter-options?year={cur_yr}&week_number={cur_wk}", headers=headers)
+        assert r_rf_opts.status_code == 200, f"/reports/filter-options failed: {r_rf_opts.text}"
+        r_rf_exp = await client.get(f"/api/reports/all/export?year={cur_yr}&week_number={cur_wk}&sort_field=work_duration_days&sort_order=desc", headers=headers)
+        assert r_rf_exp.status_code == 200, f"/reports/all/export failed: {r_rf_exp.text}"
+
         # Verify status_id IS NULL (v9157) is NOT dropped when period is selected!
         r_rep_cur = await client.get(f"/api/reports/all?year={cur_yr}&week_number={cur_wk}", headers=headers)
         assert r_rep_cur.status_code == 200

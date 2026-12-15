@@ -1247,6 +1247,7 @@ async def get_report_filter_options(
     search_vacancy_id: Optional[str] = Query(None),
     search_vacancy_name: Optional[str] = Query(None),
     search_recruiter: Optional[str] = Query(None),
+    search_status: Optional[str] = Query(None),
     search_candidate: Optional[str] = Query(None),
 ):
     """
@@ -1430,6 +1431,7 @@ async def export_all_reports(
     sort_order: Optional[str] = Query("desc"),
     search_vacancy_id: Optional[str] = Query(None),
     search_vacancy_name: Optional[str] = Query(None),
+    search_status: Optional[str] = Query(None),
     search_candidate: Optional[str] = Query(None),
 ):
     fspec = _parse_reports_filter_spec(
@@ -1438,7 +1440,8 @@ async def export_all_reports(
         start_date=start_date, end_date=end_date, date_from=date_from, date_to=date_to,
         recruiter_id=recruiter_id, project_id=project_id,
         vacancy_search=vacancy_search, search_vacancy_id=search_vacancy_id,
-        search_vacancy_name=search_vacancy_name, search_candidate=search_candidate,
+        search_vacancy_name=search_vacancy_name, search_status=search_status,
+        search_candidate=search_candidate,
     )
 
     if fspec["cutoff_date"] is not None:
