@@ -861,7 +861,7 @@ const VacancyTable = ({
       },
       {
         title: 'Действия', dataIndex: '_actions', key: '_actions',
-        width: 200, fixed: 'left', hideInSetting: true,
+        width: isAdmin ? 232 : 196, fixed: 'left', align: 'center', hideInSetting: true,
         render: (_, record) => (
           <VacancyActionCell
             record={record}
