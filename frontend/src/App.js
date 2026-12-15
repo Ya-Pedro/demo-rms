@@ -553,8 +553,15 @@ const MainLayout = ({ children }) => {
     },
   ];
 
+  const isFullHeightTable = !isMobile && (location.pathname === '/' || location.pathname === '/reports');
+
   return (
-    <Layout style={{ minHeight: '100vh', background: 'var(--layout-bg)' }}>
+    <Layout style={{
+      ...(isFullHeightTable ? { height: '100vh', overflow: 'hidden' } : { minHeight: '100vh' }),
+      background: 'var(--layout-bg)',
+      display: 'flex',
+      flexDirection: 'column',
+    }}>
       <Header style={{ 
         position: 'sticky',
         top: 0,
@@ -664,11 +671,13 @@ const MainLayout = ({ children }) => {
       )}
 
       <Content style={{ 
-        padding: isMobile ? '16px' : '24px', 
+        padding: isMobile ? '12px' : (isFullHeightTable ? '10px 16px' : '24px'), 
         width: '100%',
         maxWidth: '100%',
         margin: '0 auto',
-        minHeight: 280,
+        ...(isFullHeightTable
+          ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }
+          : { minHeight: 280 }),
       }}>
         {children}
       </Content>

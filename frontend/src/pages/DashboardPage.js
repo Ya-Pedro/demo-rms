@@ -722,7 +722,7 @@ const DashboardPage = () => {
   };
 
   return (
-    <div data-testid="dashboard-page" className="vacancy-table-container">
+    <div data-testid="dashboard-page" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', height: '100%' }}>
       <VacancyTable
         excludeStatusIds={excludedStatuses}
         actionRef={actionRef}

@@ -67,3 +67,27 @@
 .vt-row--red:hover > td.ant-table-cell-fix-right {
   background: var(--row-red-hover) !important;
 }
+
+/* ======================================================================
+   REPORTS TABLE CARD — компактные отступы и чистые переносы шапки
+   ====================================================================== */
+.reports-table-card .ant-table-small .ant-table-thead > tr > th {
+  padding: 7px 8px !important;
+  font-size: 12.5px;
+  word-break: normal !important;
+  overflow-wrap: break-word !important;
+}
+
+.reports-table-card .ant-table-thead > tr > th .ant-table-column-title {
+  word-break: normal !important;
+  overflow-wrap: break-word !important;
+  line-height: 1.25 !important;
+}
+
+.reports-table-card .ant-table-small .ant-table-tbody > tr > td {
+  padding: 6px 10px !important;
+}
+
+.reports-table-card .ant-table-pagination.ant-pagination {
+  margin: 8px 12px !important;
+}

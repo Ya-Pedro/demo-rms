@@ -18,8 +18,7 @@ import ColumnSettingsModal, {
   buildOrderedColumns,
 } from '../components/ColumnSettingsModal';
 import {
-  ColumnGroupBar,
-  getColumnGroupColor,
+  ColumnViewControls,
   getHiddenKeysByCollapsedGroups,
   loadCollapsedGroups,
   saveCollapsedGroups,
@@ -666,7 +665,7 @@ const ReportsPage = () => {
         render: v => v ?? '-',
       },
       {
-        title:'Уровень специалиста', dataIndex:'level_name', key:'level_name', width:130,
+        title:'Уровень', dataIndex:'level_name', key:'level_name', width:120,
         ...mkSort('level_name'),
         filteredValue: fi['level_name'] || null,
         ...dictFilter('level_name', dictionaries?.specialist_level),
@@ -990,8 +989,45 @@ const ReportsPage = () => {
     isAdmin,
     handleResize,
     hiddenColumnKeys: hiddenGroupKeys,
-    getGroupColor: (k) => getColumnGroupColor(k, 'reports'),
   }), [rawColumns, rawColMap, columnOrder, mergedColumnsStateMap, isAdmin, handleResize, hiddenGroupKeys]);
+
+  const tableWrapRef = useRef(null);
+  const [tableScrollY, setTableScrollY] = useState(520);
+
+  useEffect(() => {
+    if (isMobile) return undefined;
+    const el = tableWrapRef.current;
+    if (!el) return undefined;
+    const recalc = () => {
+      const wrapH = el.clientHeight;
+      if (!wrapH) return;
+      const headEl = el.querySelector('.ant-table-thead');
+      const pagEl = el.querySelector('.ant-table-pagination');
+      const headH = headEl ? headEl.getBoundingClientRect().height : 44;
+      let pagH = 0;
+      if (pagEl) {
+        const cs = window.getComputedStyle(pagEl);
+        pagH = pagEl.getBoundingClientRect().height
+          + (parseFloat(cs.marginTop) || 0)
+          + (parseFloat(cs.marginBottom) || 0);
+      }
+      const nextY = Math.max(220, Math.floor(wrapH - headH - pagH - 2));
+      setTableScrollY((prev) => (Math.abs(prev - nextY) > 1 ? nextY : prev));
+    };
+    const rafId = requestAnimationFrame(recalc);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(recalc) : null;
+    if (ro) {
+      ro.observe(el);
+      const headEl = el.querySelector('.ant-table-thead');
+      if (headEl) ro.observe(headEl);
+    }
+    window.addEventListener('resize', recalc);
+    return () => {
+      cancelAnimationFrame(rafId);
+      if (ro) ro.disconnect();
+      window.removeEventListener('resize', recalc);
+    };
+  }, [columns, data.length, total, isMobile]);
 
   const openColumnSettings = useCallback(() => {
     setColModalLocalOrder(buildColumnSettingsOrderList({
@@ -1031,13 +1067,14 @@ const ReportsPage = () => {
   const hasTopFilters = selYear || selMonth || selWeek || dateRange || searchVacancyId?.trim() || onlyActiveWork;
 
   return (
-    <div style={{ display:'flex', flexDirection:'column', height:'100%', gap:10 }}>
+    <div style={{ display:'flex', flexDirection:'column', flex: 1, minHeight: 0, height:'100%', gap: 8 }}>
 
       {/* ── Верхняя панель фильтров ── */}
       <div className="table-toolbar" style={{
-        padding:'10px 14px', borderRadius:6,
+        padding:'8px 12px', borderRadius: 8,
         display:'flex', flexWrap:'wrap', alignItems:'center', gap:8,
-        boxShadow:'0 1px 3px rgba(0,0,0,0.06)', flexShrink:0,
+        border: '1px solid var(--border-color)',
+        boxShadow:'0 1px 3px rgba(15, 23, 42, 0.05)', flexShrink:0,
       }}>
         <div
           data-tour-reports="filters"
@@ -1134,38 +1171,57 @@ const ReportsPage = () => {
       </div>
 
       {/* ── Таблица ── */}
-      <div data-tour-reports="table" style={{ flex:1, overflow:'hidden', background:'var(--card-bg)', borderRadius:6, display:'flex', flexDirection:'column' }}>
-        <ColumnGroupBar
-          tableType="reports"
-          collapsedGroups={collapsedGroups}
-          onChangeCollapsed={setCollapsedGroups}
-          filteredInfo={filteredInfo}
-        />
-        {/* Строка активных фильтров столбцов */}
-        {activeTableFiltersCount > 0 && (
-          <div style={{
-            display: 'flex', alignItems: 'center', gap: 8,
-            padding: '5px 12px',
-            background: 'var(--layout-bg)',
-            borderBottom: '1px solid var(--border-color)',
-            borderRadius: '6px 6px 0 0',
-          }}>
-            <FilterOutlined style={{ color: 'var(--text-color)', fontSize: 13 }} />
-            <span style={{ fontSize: 12, color: 'var(--text-color)', fontWeight: 500 }}>
-              Активных фильтров по столбцам: {activeTableFiltersCount}
-            </span>
-            <Button
-              size="small"
-              type="link"
-              danger
-              icon={<ClearOutlined />}
-              onClick={handleResetTableFilters}
-              style={{ marginLeft: 4, padding: '0 6px', fontSize: 12, height: 22 }}
-            >
-              Сбросить фильтры столбцов
-            </Button>
-          </div>
-        )}
+      <div
+        className="reports-table-card"
+        data-tour-reports="table"
+        style={{
+          flex: 1,
+          minHeight: 0,
+          overflow: 'hidden',
+          background: 'var(--card-bg)',
+          borderRadius: 8,
+          border: '1px solid var(--border-color)',
+          boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)',
+          display: 'flex',
+          flexDirection: 'column',
+        }}
+      >
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 8,
+          padding: '6px 12px',
+          borderBottom: '1px solid var(--border-color)',
+          flexShrink: 0,
+        }}>
+          <ColumnViewControls
+            tableType="reports"
+            collapsedGroups={collapsedGroups}
+            onChangeCollapsed={setCollapsedGroups}
+            filteredInfo={filteredInfo}
+          />
+          {activeTableFiltersCount > 0 && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <FilterOutlined style={{ color: 'var(--text-secondary)', fontSize: 12 }} />
+              <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 500 }}>
+                Фильтров по столбцам: {activeTableFiltersCount}
+              </span>
+              <Button
+                size="small"
+                type="link"
+                danger
+                icon={<ClearOutlined />}
+                onClick={handleResetTableFilters}
+                style={{ padding: '0 4px', fontSize: 12, height: 22 }}
+              >
+                Сбросить
+              </Button>
+            </div>
+          )}
+        </div>
+        <div ref={tableWrapRef} style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
         <Table
           components={{
             header: {
@@ -1188,8 +1244,9 @@ const ReportsPage = () => {
             showTotal: t => `Всего: ${t}`,
           }}
           onChange={handleTableChange}
-          scroll={{ x: tableWidth, y: activeTableFiltersCount > 0 ? 'calc(100vh - 342px)' : 'calc(100vh - 308px)' }}
+          scroll={{ x: tableWidth, y: isMobile ? 'calc(100vh - 280px)' : tableScrollY }}
         />
+        </div>
       </div>
 
       <Modal

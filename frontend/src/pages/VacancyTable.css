@@ -82,8 +82,9 @@
   justify-content: center !important;
   text-align: center !important;
   white-space: normal !important;
-  word-break: break-word !important;
-  line-height: 1.2 !important;
+  word-break: normal !important;
+  overflow-wrap: break-word !important;
+  line-height: 1.25 !important;
   flex: 1;
 }
 
@@ -109,11 +110,29 @@
 
 .vacancy-table-container {
   background: var(--card-bg);
-  border-radius: 20px;
-  box-shadow: 0 10px 40px -10px rgba(0,0,0,0.05);
+  border-radius: 8px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
   overflow: hidden;
-  padding: 16px;
+  padding: 0;
   border: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
+.vacancy-table-container .ant-table-small .ant-table-thead > tr > th {
+  padding: 7px 8px !important;
+  font-size: 12.5px;
+}
+
+.vacancy-table-container .ant-table-small .ant-table-tbody > tr > td {
+  padding: 6px 10px !important;
+}
+
+.vacancy-table-container .ant-table-pagination.ant-pagination {
+  margin: 8px 12px !important;
 }
 
 .vacancy-table-container .ant-tag {

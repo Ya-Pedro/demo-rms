@@ -39,8 +39,7 @@ import ColumnSettingsModal, {
   buildOrderedColumns,
 } from '../components/ColumnSettingsModal';
 import {
-  ColumnGroupBar,
-  getColumnGroupColor,
+  ColumnViewControls,
   getHiddenKeysByCollapsedGroups,
   loadCollapsedGroups,
   saveCollapsedGroups,
@@ -52,6 +51,7 @@ import { api } from '../App';
 dayjs.extend(isoWeek);
 
 import DelegationModal from '../components/DelegationModal';
+import useIsMobile from '../hooks/useIsMobile';
 import { OFFER_REJECTION_REASONS, FINALIST_REJECTION_REASONS } from './DashboardPage';
 import {
   createDateFilterDropdown,
@@ -225,6 +225,7 @@ const VacancyTable = ({
   const userId       = user?.id;
   const isSuperAdmin = user?.role === 'superadmin';
   const isAdmin      = user?.role === 'admin' || user?.role === 'superadmin';
+  const isMobile     = useIsMobile();
 
   // Делегирование вакансий
   const [delegationModal, setDelegationModal] = useState({ open: false, vacancy: null });
@@ -292,6 +293,8 @@ const VacancyTable = ({
   const [historyDrawer, setHistoryDrawer] = useState({ open: false, vacancy: null });
   const openHistoryDrawer  = useCallback((record) => setHistoryDrawer({ open: true,  vacancy: record }), []);
   const closeHistoryDrawer = useCallback(() => setHistoryDrawer({ open: false, vacancy: null }), []);
+  const tableWrapRef = useRef(null);
+  const [tableScrollY, setTableScrollY] = useState(520);
 
   const [importOpen,                 setImportOpen]                 = useState(false);
   const [importFile,                 setImportFile]                 = useState(null);
@@ -806,25 +809,25 @@ const VacancyTable = ({
       },
       {
         title: 'ID вакансии', dataIndex: 'vacancy_id', key: 'vacancy_id', ...mkSort('vacancy_id'),
-        width: 120, ...(isAdmin ? { fixed: 'left' } : {}),
+        width: 125, ...(isAdmin ? { fixed: 'left' } : {}),
         filteredValue: fi.vacancy_id || null,
         ...TEXT_FILTER_DROPDOWN,
       },
       {
         title: 'Дата открытия', dataIndex: 'open_date', key: 'open_date', ...mkSort('open_date'),
-        width: 110,
+        width: 125,
         render: (d) => d ? dayjs(d).format('DD.MM.YY') : '-',
          filteredValue: fi.open_date || null,
         ...DATE_FILTER_DROPDOWN,
       },
       {
-        title: WH('Количество'), dataIndex: 'quantity', key: 'quantity', ...mkSort('quantity'),
-        width: 100, align: 'center',
+        title: WH('Кол-во'), dataIndex: 'quantity', key: 'quantity', ...mkSort('quantity'),
+        width: 88, align: 'center',
         filteredValue: fi.quantity || null,
         ...NUMBER_FILTER_DROPDOWN,
       },
       {
-        title: 'Уровень специалиста', dataIndex: 'level_id', key: 'level_id', ...mkSort('level_id'), width: 120,
+        title: 'Уровень', dataIndex: 'level_id', key: 'level_id', ...mkSort('level_id'), width: 120,
         render: (_, r) => r.level_name || r.level?.value || '-',
         filteredValue: fi.level_id || null,
         ...dictFilter('level_id', dictionaries.specialist_level),
@@ -1152,8 +1155,42 @@ const VacancyTable = ({
     handleResize,
     disabledPinKeys: ['feasibility_id'],
     hiddenColumnKeys: hiddenGroupKeys,
-    getGroupColor: (k) => getColumnGroupColor(k, 'vacancies'),
   }), [rawColumns, rawColMap, columnOrder, columnsStateMap, handleResize, isAdmin, hiddenGroupKeys]);
+
+  useEffect(() => {
+    if (isMobile) return undefined;
+    const el = tableWrapRef.current;
+    if (!el) return undefined;
+    const recalc = () => {
+      const wrapH = el.clientHeight;
+      if (!wrapH) return;
+      const headEl = el.querySelector('.ant-table-thead');
+      const pagEl = el.querySelector('.ant-table-pagination');
+      const headH = headEl ? headEl.getBoundingClientRect().height : 44;
+      let pagH = 0;
+      if (pagEl) {
+        const cs = window.getComputedStyle(pagEl);
+        pagH = pagEl.getBoundingClientRect().height
+          + (parseFloat(cs.marginTop) || 0)
+          + (parseFloat(cs.marginBottom) || 0);
+      }
+      const nextY = Math.max(220, Math.floor(wrapH - headH - pagH - 2));
+      setTableScrollY((prev) => (Math.abs(prev - nextY) > 1 ? nextY : prev));
+    };
+    const rafId = requestAnimationFrame(recalc);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(recalc) : null;
+    if (ro) {
+      ro.observe(el);
+      const headEl = el.querySelector('.ant-table-thead');
+      if (headEl) ro.observe(headEl);
+    }
+    window.addEventListener('resize', recalc);
+    return () => {
+      cancelAnimationFrame(rafId);
+      if (ro) ro.disconnect();
+      window.removeEventListener('resize', recalc);
+    };
+  }, [columns, data.length, total, isMobile]);
 
   const tableWidth = useMemo(() => {
     return columns.reduce((acc, col) => acc + (col.width || 100), 0);
@@ -1203,8 +1240,15 @@ const VacancyTable = ({
       <div className="table-toolbar" style={{
         display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8,
         padding: '8px 12px', flexShrink: 0,
+        borderBottom: '1px solid var(--border-color)',
       }}>
-        <span style={{ fontWeight: 600, fontSize: 14, color: 'var(--text-color)' }}>Вакансии</span>
+        <span style={{ fontWeight: 600, fontSize: 14, color: 'var(--text-color)', marginRight: 4 }}>Вакансии</span>
+        <ColumnViewControls
+          tableType="vacancies"
+          collapsedGroups={collapsedGroups}
+          onChangeCollapsed={setCollapsedGroups}
+          filteredInfo={filteredInfo}
+        />
         <div style={{ flex: 1 }} />
         {isSuperAdmin && (
           <Button icon={<UploadOutlined />} size="small"
@@ -1257,14 +1301,7 @@ const VacancyTable = ({
         )}
       </div>
 
-      <ColumnGroupBar
-        tableType="vacancies"
-        collapsedGroups={collapsedGroups}
-        onChangeCollapsed={setCollapsedGroups}
-        filteredInfo={filteredInfo}
-      />
-
-      <div style={{ flex: 1, overflow: 'hidden' }}>
+      <div ref={tableWrapRef} style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
         <Table
           components={{
             header: {
@@ -1300,7 +1337,7 @@ const VacancyTable = ({
               }
             }
           } : undefined}
-          scroll={{ x: tableWidth, y: 'calc(100vh - 380px)' }}
+          scroll={{ x: tableWidth, y: isMobile ? 'calc(100vh - 280px)' : tableScrollY }}
           pagination={{
             current:         curPage,
             pageSize,
