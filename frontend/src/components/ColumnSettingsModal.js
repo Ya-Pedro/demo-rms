@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useRef } from 'react';
 import { Button, Checkbox, Modal, Tag, Tooltip } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined, PushpinOutlined } from '@ant-design/icons';
 
@@ -185,22 +185,14 @@ export const buildColumnSettingsOrderList = ({
 };
 
 export const ResizableHeaderCell = (props) => {
-  const { onResize, width, onClick, ...restProps } = props;
-  const [hovered, setHovered] = useState(false);
+  const { onResize, width, onClick, className, ...restProps } = props;
   const suppressClickRef = useRef(false);
 
-  if (!width) {
-    return <th {...restProps} onClick={onClick} />;
+  if (!width || !onResize) {
+    return <th {...restProps} className={className} onClick={onClick} />;
   }
 
-  const isSticky =
-    restProps.style?.position === 'sticky' ||
-    (restProps.className && restProps.className.includes('ant-table-cell-fix'));
-
-  const cellStyle = {
-    ...restProps.style,
-    position: isSticky ? restProps.style?.position || 'sticky' : 'relative',
-  };
+  const mergedClassName = className ? `${className} rms-resizable-th` : 'rms-resizable-th';
 
   const handleHeaderClick = (e) => {
     if (suppressClickRef.current) {
@@ -211,49 +203,91 @@ export const ResizableHeaderCell = (props) => {
     if (onClick) onClick(e);
   };
 
+  const handleMouseDown = (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    suppressClickRef.current = true;
+
+    const handleEl = e.currentTarget;
+    const thEl = handleEl.closest('th');
+    const thRect = thEl ? thEl.getBoundingClientRect() : null;
+    const tableEl = thEl
+      ? thEl.closest('.ant-table-content') || thEl.closest('.ant-table-container') || thEl.closest('table')
+      : null;
+    const tableRect = tableEl ? tableEl.getBoundingClientRect() : null;
+
+    const startX = e.clientX;
+    const baseWidth = Math.round(thRect?.width || width);
+    const leftEdge = thRect ? thRect.left : startX - baseWidth;
+    let finalWidth = baseWidth;
+    let rafId = null;
+    let latestClientX = startX;
+
+    handleEl.classList.add('rms-col-resize-handle--active');
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const guide = document.createElement('div');
+    guide.className = 'rms-col-resize-guide';
+    const guideTop = tableRect ? Math.max(0, tableRect.top) : (thRect ? thRect.top : 0);
+    const guideHeight = tableRect
+      ? Math.max(40, Math.min(tableRect.height, window.innerHeight - guideTop))
+      : Math.max(200, window.innerHeight - guideTop);
+    guide.style.top = `${guideTop}px`;
+    guide.style.height = `${guideHeight}px`;
+    guide.style.transform = `translate3d(${leftEdge + baseWidth}px, 0, 0)`;
+    document.body.appendChild(guide);
+
+    const updateGuide = () => {
+      rafId = null;
+      finalWidth = Math.round(Math.min(800, Math.max(80, baseWidth + (latestClientX - startX))));
+      guide.style.transform = `translate3d(${leftEdge + finalWidth}px, 0, 0)`;
+    };
+
+    const handleMouseMove = (moveEvent) => {
+      latestClientX = moveEvent.clientX;
+      if (rafId === null) {
+        rafId = requestAnimationFrame(updateGuide);
+      }
+    };
+
+    const finishDrag = () => {
+      document.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseup', finishDrag);
+      window.removeEventListener('blur', finishDrag);
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (guide.parentNode) guide.parentNode.removeChild(guide);
+      handleEl.classList.remove('rms-col-resize-handle--active');
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+
+      finalWidth = Math.round(Math.min(800, Math.max(80, baseWidth + (latestClientX - startX))));
+      if (finalWidth !== width) {
+        onResize(finalWidth);
+      }
+      setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 0);
+    };
+
+    document.addEventListener('mousemove', handleMouseMove, { passive: true });
+    document.addEventListener('mouseup', finishDrag);
+    window.addEventListener('blur', finishDrag);
+  };
+
   return (
-    <th {...restProps} style={cellStyle} onClick={handleHeaderClick}>
+    <th {...restProps} className={mergedClassName} onClick={handleHeaderClick}>
       {restProps.children}
       <div
-        style={{
-          position: 'absolute',
-          right: 0,
-          top: 0,
-          width: 8,
-          height: '100%',
-          cursor: 'col-resize',
-          zIndex: 10,
-          transition: 'background 0.2s',
-          background: hovered ? 'rgba(0, 80, 179, 0.3)' : 'transparent',
-        }}
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
-        onClick={(e) => {
-          e.stopPropagation();
-        }}
-        onMouseDown={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          suppressClickRef.current = true;
-          const startX = e.clientX;
-          const startWidth = width;
-
-          const handleMouseMove = (moveEvent) => {
-            const newWidth = Math.min(800, Math.max(80, startWidth + (moveEvent.clientX - startX)));
-            onResize(newWidth);
-          };
-
-          const handleMouseUp = () => {
-            document.removeEventListener('mousemove', handleMouseMove);
-            document.removeEventListener('mouseup', handleMouseUp);
-            setTimeout(() => {
-              suppressClickRef.current = false;
-            }, 0);
-          };
-
-          document.addEventListener('mousemove', handleMouseMove);
-          document.addEventListener('mouseup', handleMouseUp);
-        }}
+        className="rms-col-resize-handle"
+        onClick={(e) => e.stopPropagation()}
+        onMouseDown={handleMouseDown}
       />
     </th>
   );

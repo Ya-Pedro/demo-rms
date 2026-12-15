@@ -63,6 +63,7 @@ import './VacancyTable.css';
 
 const STORAGE_KEY_PREFIX = 'rms_table_settings_';
 const DEFAULT_PAGE_SIZE  = 25;
+const TABLE_COMPONENTS   = { header: { cell: ResizableHeaderCell } };
 
 const getStorageKey = (uid) => `${STORAGE_KEY_PREFIX}${uid || 'anonymous'}`;
 
@@ -142,7 +143,75 @@ const NUMBER_FILTER_KEYS = new Set([
 const DATE_FILTER_KEYS = new Set(['open_date', 'close_date', 'status_changed_at']);
 
 
-const EditableCommentCell = ({ record, onSaveComment }) => {
+const VacancyActionCell = React.memo(({
+  record,
+  isAdmin,
+  onReportClick,
+  openHistoryDrawer,
+  openDelegationModal,
+  openCommentModal,
+  onEdit,
+  onDelete,
+}) => (
+  <Space size="small">
+    <Button
+      type="text"
+      size="small"
+      title="Добавить отчет"
+      icon={<FileTextOutlined />}
+      onClick={() => onReportClick?.(record)}
+      data-tour="report-btn"
+    />
+    <Button
+      type="text"
+      size="small"
+      title="История изменений"
+      icon={<HistoryOutlined />}
+      style={{ color: '#722ed1' }}
+      onClick={() => openHistoryDrawer(record)}
+      data-tour="history-btn"
+    />
+    <Button
+      type="text"
+      size="small"
+      title="Делегировать"
+      icon={<UserSwitchOutlined />}
+      style={{ color: record.delegation ? '#fa8c16' : undefined }}
+      onClick={() => openDelegationModal(record)}
+      data-tour="delegate-btn"
+    />
+    <Button
+      type="text"
+      size="small"
+      title="Комментарий"
+      icon={<CommentOutlined />}
+      style={{ color: '#1890ff' }}
+      onClick={() => openCommentModal(record)}
+      data-tour="comment-btn"
+    />
+    <Button
+      type="text"
+      size="small"
+      title="Редактировать"
+      icon={<EditOutlined />}
+      onClick={() => onEdit(record)}
+      data-tour="edit-btn"
+    />
+    {isAdmin && (
+      <Button
+        type="text"
+        size="small"
+        danger
+        title="Удалить"
+        icon={<DeleteOutlined />}
+        onClick={() => onDelete(record.id)}
+        data-tour="delete-btn"
+      />
+    )}
+  </Space>
+));
+
+const EditableCommentCell = React.memo(({ record, onSaveComment }) => {
   const [isEditing, setIsEditing] = useState(false);
   const [value, setValue] = useState(record.comment || '');
 
@@ -204,7 +273,7 @@ const EditableCommentCell = ({ record, onSaveComment }) => {
       )}
     </div>
   );
-};
+});
 
 const VacancyTable = ({
   actionRef,
@@ -294,7 +363,6 @@ const VacancyTable = ({
   const openHistoryDrawer  = useCallback((record) => setHistoryDrawer({ open: true,  vacancy: record }), []);
   const closeHistoryDrawer = useCallback(() => setHistoryDrawer({ open: false, vacancy: null }), []);
   const tableWrapRef = useRef(null);
-  const [tableScrollY, setTableScrollY] = useState(520);
 
   const [importOpen,                 setImportOpen]                 = useState(false);
   const [importFile,                 setImportFile]                 = useState(null);
@@ -332,14 +400,19 @@ const VacancyTable = ({
 
   useEffect(() => {
     const el = containerRef.current;
-    if (!el) return;
+    if (!el) return undefined;
     let off = () => {};
     const timer = setTimeout(() => {
-      const body = el.querySelector('.ant-table-body');
-      if (!body) return;
-      const close = () => document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-      body.addEventListener('scroll', close);
-      off = () => body.removeEventListener('scroll', close);
+      const scroller = el.querySelector('.ant-table-content') || el.querySelector('.ant-table-body');
+      if (!scroller) return;
+      const close = () => {
+        const openPopup = document.querySelector('.ant-dropdown:not(.ant-dropdown-hidden)');
+        if (openPopup && openPopup.offsetParent !== null) {
+          document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        }
+      };
+      scroller.addEventListener('scroll', close, { passive: true });
+      off = () => scroller.removeEventListener('scroll', close);
     }, 100);
     return () => { clearTimeout(timer); off(); };
   }, [tableKey]);
@@ -774,37 +847,16 @@ const VacancyTable = ({
         title: 'Действия', dataIndex: '_actions', key: '_actions',
         width: 200, fixed: 'left', hideInSetting: true,
         render: (_, record) => (
-          <Space size="small">
-            <Tooltip title="Добавить отчет">
-              <Button type="text" size="small" icon={<FileTextOutlined />}
-                onClick={() => onReportClick?.(record)} data-tour="report-btn" />
-            </Tooltip>
-            <Tooltip title="История изменений">
-              <Button type="text" size="small" icon={<HistoryOutlined />}
-                style={{ color: '#722ed1' }}
-                onClick={() => openHistoryDrawer(record)} data-tour="history-btn" />
-            </Tooltip>
-            <Tooltip title="Делегировать">
-              <Button type="text" size="small" icon={<UserSwitchOutlined />}
-                style={{ color: record.delegation ? '#fa8c16' : undefined }}
-                onClick={() => openDelegationModal(record)} data-tour="delegate-btn" />
-            </Tooltip>
-            <Tooltip title="Комментарий">
-              <Button type="text" size="small" icon={<CommentOutlined />}
-                style={{ color: '#1890ff' }}
-                onClick={() => openCommentModal(record)} data-tour="comment-btn" />
-            </Tooltip>
-            <Tooltip title="Редактировать">
-              <Button type="text" size="small" icon={<EditOutlined />}
-                onClick={() => onEdit(record)} data-tour="edit-btn" />
-            </Tooltip>
-            {isAdmin && (
-              <Tooltip title="Удалить">
-                <Button type="text" size="small" danger icon={<DeleteOutlined />}
-                  onClick={() => onDelete(record.id)} data-tour="delete-btn" />
-              </Tooltip>
-            )}
-          </Space>
+          <VacancyActionCell
+            record={record}
+            isAdmin={isAdmin}
+            onReportClick={onReportClick}
+            openHistoryDrawer={openHistoryDrawer}
+            openDelegationModal={openDelegationModal}
+            openCommentModal={openCommentModal}
+            onEdit={onEdit}
+            onDelete={onDelete}
+          />
         ),
       },
       {
@@ -1158,15 +1210,16 @@ const VacancyTable = ({
   }), [rawColumns, rawColMap, columnOrder, columnsStateMap, handleResize, isAdmin, hiddenGroupKeys]);
 
   useEffect(() => {
-    if (isMobile) return undefined;
     const el = tableWrapRef.current;
     if (!el) return undefined;
+    if (isMobile) {
+      el.style.setProperty('--rms-table-max-h', 'calc(100vh - 220px)');
+      return undefined;
+    }
     const recalc = () => {
       const wrapH = el.clientHeight;
       if (!wrapH) return;
-      const headEl = el.querySelector('.ant-table-thead');
       const pagEl = el.querySelector('.ant-table-pagination');
-      const headH = headEl ? headEl.getBoundingClientRect().height : 44;
       let pagH = 0;
       if (pagEl) {
         const cs = window.getComputedStyle(pagEl);
@@ -1174,27 +1227,57 @@ const VacancyTable = ({
           + (parseFloat(cs.marginTop) || 0)
           + (parseFloat(cs.marginBottom) || 0);
       }
-      const nextY = Math.max(220, Math.floor(wrapH - headH - pagH - 2));
-      setTableScrollY((prev) => (Math.abs(prev - nextY) > 1 ? nextY : prev));
+      const nextMaxH = Math.max(260, Math.floor(wrapH - pagH - 2));
+      el.style.setProperty('--rms-table-max-h', `${nextMaxH}px`);
     };
     const rafId = requestAnimationFrame(recalc);
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(recalc) : null;
-    if (ro) {
-      ro.observe(el);
-      const headEl = el.querySelector('.ant-table-thead');
-      if (headEl) ro.observe(headEl);
-    }
-    window.addEventListener('resize', recalc);
+    if (ro) ro.observe(el);
+    window.addEventListener('resize', recalc, { passive: true });
     return () => {
       cancelAnimationFrame(rafId);
       if (ro) ro.disconnect();
       window.removeEventListener('resize', recalc);
     };
-  }, [columns, data.length, total, isMobile]);
+  }, [data.length, total, isMobile]);
 
   const tableWidth = useMemo(() => {
     return columns.reduce((acc, col) => acc + (col.width || 100), 0);
   }, [columns]);
+
+  const tableScroll = useMemo(() => ({ x: tableWidth }), [tableWidth]);
+
+  const tablePagination = useMemo(() => ({
+    current:         curPage,
+    pageSize,
+    total,
+    showSizeChanger: true,
+    pageSizeOptions: ['25', '50', '100'],
+    showTotal:       (t, r) => `${r[0]}-${r[1]} из ${t}`,
+  }), [curPage, pageSize, total]);
+
+  const rowSelection = useMemo(() => (isAdmin ? {
+    fixed: true,
+    selectedRowKeys,
+    onChange: (keys) => {
+      setSelectedRowKeys(keys);
+      if (keys.length === 0) setSelectAllSystem(false);
+    },
+    onSelectAll: (selected) => {
+      if (selected && isSuperAdmin && total > data.length) {
+        modal.confirm({
+          title: 'Выбор вакансий',
+          content: `Вы выбрали все вакансии на этой странице (${data.length}). Хотите выбрать вообще все вакансии в системе (${total}) для удаления?`,
+          okText: `Выбрать все (${total})`,
+          cancelText: `Только на странице (${data.length})`,
+          onOk: () => setSelectAllSystem(true),
+          onCancel: () => setSelectAllSystem(false),
+        });
+      } else {
+        setSelectAllSystem(false);
+      }
+    },
+  } : undefined), [isAdmin, isSuperAdmin, selectedRowKeys, total, data.length, modal]);
 
   const openColumnSettings = useCallback(() => {
     setColModalLocalOrder(buildColumnSettingsOrderList({
@@ -1303,11 +1386,7 @@ const VacancyTable = ({
 
       <div ref={tableWrapRef} style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
         <Table
-          components={{
-            header: {
-              cell: ResizableHeaderCell,
-            },
-          }}
+          components={TABLE_COMPONENTS}
           dataSource={data}
           columns={columns}
           rowKey="id"
@@ -1315,37 +1394,9 @@ const VacancyTable = ({
           bordered
           loading={loading}
           rowClassName={getRowClassName}
-          rowSelection={isAdmin ? {
-            fixed: true,
-            selectedRowKeys,
-            onChange: (keys) => {
-              setSelectedRowKeys(keys);
-              if (keys.length === 0) setSelectAllSystem(false);
-            },
-            onSelectAll: (selected) => {
-              if (selected && isSuperAdmin && total > data.length) {
-                modal.confirm({
-                  title: 'Выбор вакансий',
-                  content: `Вы выбрали все вакансии на этой странице (${data.length}). Хотите выбрать вообще все вакансии в системе (${total}) для удаления?`,
-                  okText: `Выбрать все (${total})`,
-                  cancelText: `Только на странице (${data.length})`,
-                  onOk: () => setSelectAllSystem(true),
-                  onCancel: () => setSelectAllSystem(false)
-                });
-              } else {
-                setSelectAllSystem(false);
-              }
-            }
-          } : undefined}
-          scroll={{ x: tableWidth, y: isMobile ? 'calc(100vh - 280px)' : tableScrollY }}
-          pagination={{
-            current:         curPage,
-            pageSize,
-            total,
-            showSizeChanger: true,
-            pageSizeOptions: ['25', '50', '100'],
-            showTotal:       (t, r) => `${r[0]}-${r[1]} из ${t}`,
-          }}
+          rowSelection={rowSelection}
+          scroll={tableScroll}
+          pagination={tablePagination}
           onChange={handleTableChange}
         />
       </div>

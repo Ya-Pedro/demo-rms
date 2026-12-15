@@ -38,6 +38,7 @@ dayjs.extend(isoWeek);
 const { RangePicker } = DatePicker;
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || '';
 const API_BASE = BACKEND_URL ? `${BACKEND_URL}/api` : '/api';
+const TABLE_COMPONENTS = { header: { cell: ResizableHeaderCell } };
 
 const STATUS_ROW_CLASS = {
   'Открыта':                  'vt-row--open',
@@ -288,10 +289,17 @@ const ReportsPage = () => {
   const [colModalVisible, setColModalVisible] = useState(false);
   const [colModalLocalOrder, setColModalLocalOrder] = useState([]);
 
+  const saveSettingsTimerRef = useRef(null);
+
   useEffect(() => {
-    if (userId) {
+    if (!userId) return undefined;
+    if (saveSettingsTimerRef.current) clearTimeout(saveSettingsTimerRef.current);
+    saveSettingsTimerRef.current = setTimeout(() => {
       saveReportsTableSettings(userId, { columnsStateMap, columnOrder });
-    }
+    }, 300);
+    return () => {
+      if (saveSettingsTimerRef.current) clearTimeout(saveSettingsTimerRef.current);
+    };
   }, [columnsStateMap, columnOrder, userId]);
 
   const handleResize = useCallback((key, width) => {
@@ -992,18 +1000,18 @@ const ReportsPage = () => {
   }), [rawColumns, rawColMap, columnOrder, mergedColumnsStateMap, isAdmin, handleResize, hiddenGroupKeys]);
 
   const tableWrapRef = useRef(null);
-  const [tableScrollY, setTableScrollY] = useState(520);
 
   useEffect(() => {
-    if (isMobile) return undefined;
     const el = tableWrapRef.current;
     if (!el) return undefined;
+    if (isMobile) {
+      el.style.setProperty('--rms-table-max-h', 'calc(100vh - 240px)');
+      return undefined;
+    }
     const recalc = () => {
       const wrapH = el.clientHeight;
       if (!wrapH) return;
-      const headEl = el.querySelector('.ant-table-thead');
       const pagEl = el.querySelector('.ant-table-pagination');
-      const headH = headEl ? headEl.getBoundingClientRect().height : 44;
       let pagH = 0;
       if (pagEl) {
         const cs = window.getComputedStyle(pagEl);
@@ -1011,23 +1019,19 @@ const ReportsPage = () => {
           + (parseFloat(cs.marginTop) || 0)
           + (parseFloat(cs.marginBottom) || 0);
       }
-      const nextY = Math.max(220, Math.floor(wrapH - headH - pagH - 2));
-      setTableScrollY((prev) => (Math.abs(prev - nextY) > 1 ? nextY : prev));
+      const nextMaxH = Math.max(260, Math.floor(wrapH - pagH - 2));
+      el.style.setProperty('--rms-table-max-h', `${nextMaxH}px`);
     };
     const rafId = requestAnimationFrame(recalc);
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(recalc) : null;
-    if (ro) {
-      ro.observe(el);
-      const headEl = el.querySelector('.ant-table-thead');
-      if (headEl) ro.observe(headEl);
-    }
-    window.addEventListener('resize', recalc);
+    if (ro) ro.observe(el);
+    window.addEventListener('resize', recalc, { passive: true });
     return () => {
       cancelAnimationFrame(rafId);
       if (ro) ro.disconnect();
       window.removeEventListener('resize', recalc);
     };
-  }, [columns, data.length, total, isMobile]);
+  }, [data.length, total, isMobile]);
 
   const openColumnSettings = useCallback(() => {
     setColModalLocalOrder(buildColumnSettingsOrderList({
@@ -1063,6 +1067,17 @@ const ReportsPage = () => {
   const tableWidth = useMemo(() => {
     return columns.reduce((acc, col) => acc + (col.width || 100), 0);
   }, [columns]);
+
+  const tableScroll = useMemo(() => ({ x: tableWidth }), [tableWidth]);
+
+  const tablePagination = useMemo(() => ({
+    current: curPage,
+    pageSize,
+    total,
+    showSizeChanger: true,
+    pageSizeOptions: ['25', '50', '100'],
+    showTotal: (t) => `Всего: ${t}`,
+  }), [curPage, pageSize, total]);
 
   const hasTopFilters = selYear || selMonth || selWeek || dateRange || searchVacancyId?.trim() || onlyActiveWork;
 
@@ -1223,11 +1238,7 @@ const ReportsPage = () => {
         </div>
         <div ref={tableWrapRef} style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
         <Table
-          components={{
-            header: {
-              cell: ResizableHeaderCell,
-            },
-          }}
+          components={TABLE_COMPONENTS}
           columns={columns}
           dataSource={data}
           rowKey="id"
@@ -1235,16 +1246,9 @@ const ReportsPage = () => {
           size="small"
           bordered
           rowClassName={getRowClassName}
-          pagination={{
-            current: curPage,
-            pageSize,
-            total,
-            showSizeChanger: true,
-            pageSizeOptions: ['25','50','100'],
-            showTotal: t => `Всего: ${t}`,
-          }}
+          pagination={tablePagination}
           onChange={handleTableChange}
-          scroll={{ x: tableWidth, y: isMobile ? 'calc(100vh - 280px)' : tableScrollY }}
+          scroll={tableScroll}
         />
         </div>
       </div>

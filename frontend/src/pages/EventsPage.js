@@ -40,6 +40,8 @@ import CandidateEventModal, { getStageTagColor } from '../components/CandidateEv
 import VacancyHistoryDrawer, { DiffRow } from '../components/VacancyHistoryDrawer';
 import EventsTour, { getTourStorageKey } from '../components/EventsTour';
 import { ResizableHeaderCell, clampColWidth } from '../components/ColumnSettingsModal';
+
+const TABLE_COMPONENTS = { header: { cell: ResizableHeaderCell } };
 import useIsMobile from '../hooks/useIsMobile';
 
 const { Text } = Typography;
@@ -1412,7 +1414,7 @@ const EventsPage = () => {
                 loading={candLoading}
                 dataSource={candRows}
                 columns={candidateColumns}
-                components={{ header: { cell: ResizableHeaderCell } }}
+                components={TABLE_COMPONENTS}
                 scroll={{ x: candScrollX }}
                 onChange={handleCandTableChange}
                 pagination={{
@@ -1576,7 +1578,7 @@ const EventsPage = () => {
               loading={histLoading}
               dataSource={histRows}
               columns={historyColumns}
-              components={{ header: { cell: ResizableHeaderCell } }}
+              components={TABLE_COMPONENTS}
               scroll={{ x: histScrollX }}
               onChange={handleHistTableChange}
               pagination={{

@@ -11,15 +11,23 @@
 }
 
 /* ======================================================================
-   STICKY COLUMNS FIX
-   Ant Design рендерит закреплённые колонки через position:sticky + z-index.
-   Проблема «съезжания» возникает когда внешний CSS перезаписывает z-index
-   на all th/td, нивелируя sticky-логику библиотеки.
-   Решение: задаём z-index точечно только для sticky-ячеек.
+   SINGLE-TABLE NATIVE STICKY HEADER & PINNED COLUMNS
+   Шапка и тело находятся в одном <table> внутри .ant-table-content:
+   горизонтальный скролл синхронизирован аппаратно (0ms lag),
+   вертикальный sticky-заголовок и fixed-столбцы работают через CSS sticky.
    ====================================================================== */
 
-/* Обычные заголовки — БЕЗ z-index, чтобы не конфликтовать со sticky */
+.vacancy-table-container .ant-table-content {
+  overflow-x: auto !important;
+  overflow-y: auto !important;
+  max-height: var(--rms-table-max-h, calc(100vh - 200px)) !important;
+  overscroll-behavior: contain;
+}
+
 .vacancy-table-container .ant-table-thead > tr > th {
+  position: sticky !important;
+  top: 0;
+  z-index: 20 !important;
   white-space: normal !important;
   word-wrap: break-word !important;
   line-height: 1.2 !important;
@@ -29,29 +37,27 @@
   overflow: visible !important;
 }
 
-/* Sticky-заголовки (fixed left/right) — выше обычных заголовков */
+/* Sticky-заголовки (fixed left/right) — выше обычных заголовков и тела */
+.vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix,
 .vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix-left,
 .vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix-right {
-  z-index: 4 !important;
+  z-index: calc(var(--z-offset-reverse, 0) + 30) !important;
   background: var(--table-header-bg) !important;
 }
 
 /* Sticky-ячейки тела — перекрывают обычные при горизонтальном скролле */
+.vacancy-table-container .ant-table-tbody > tr > td.ant-table-cell-fix,
 .vacancy-table-container .ant-table-tbody > tr > td.ant-table-cell-fix-left,
 .vacancy-table-container .ant-table-tbody > tr > td.ant-table-cell-fix-right {
-  z-index: 2 !important;
+  z-index: calc(var(--z-offset-reverse, 0) + 2) !important;
   background: var(--card-bg) !important;
 }
 
 /* Hover-состояние sticky-ячеек (дефолт — для строк без статус-класса) */
+.vacancy-table-container .ant-table-tbody > tr:not([class*="vt-row--"]):hover > td.ant-table-cell-fix,
 .vacancy-table-container .ant-table-tbody > tr:not([class*="vt-row--"]):hover > td.ant-table-cell-fix-left,
 .vacancy-table-container .ant-table-tbody > tr:not([class*="vt-row--"]):hover > td.ant-table-cell-fix-right {
   background: var(--table-header-bg) !important;
-}
-
-/* Вся шапка поверх тела (но ниже dropdown-ов) */
-.vacancy-table-container .ant-table-header {
-  z-index: 3 !important;
 }
 
 /* ======================================================================
@@ -166,21 +172,6 @@
   .vacancy-table-container .ant-table-tbody > tr:not(.ant-table-measure-row) > td.ant-table-cell {
     padding: 3px 4px !important;
     font-size: 11px !important;
-  }
-
-  /* Sticky column z-index adjustments for mobile to avoid conflicts */
-  .vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix-left,
-  .vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix-right {
-    z-index: 3 !important;
-  }
-
-  .vacancy-table-container .ant-table-tbody > tr > td.ant-table-cell-fix-left,
-  .vacancy-table-container .ant-table-tbody > tr > td.ant-table-cell-fix-right {
-    z-index: 1 !important;
-  }
-
-  .vacancy-table-container .ant-table-header {
-    z-index: 2 !important;
   }
 
   /* Stack action buttons vertically on mobile */
