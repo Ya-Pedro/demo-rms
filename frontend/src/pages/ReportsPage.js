@@ -1095,7 +1095,7 @@ const ReportsPage = () => {
           data-tour-reports="filters"
           style={{ display:'flex', flexWrap:'wrap', alignItems:'center', gap:8 }}
         >
-          <span style={{ fontSize:12, color:'#595959', fontWeight:500 }}>Период:</span>
+          <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 500 }}>Период:</span>
 
           <Select placeholder="Год" value={selYear}
             onChange={v => { setSelYear(v); setSelWeek(null); }}

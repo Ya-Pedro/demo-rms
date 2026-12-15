@@ -293,16 +293,26 @@ const getThemeConfig = (isDark) => ({
     Button: {
       borderRadius: 6,
       controlHeight: 36,
+      controlHeightSM: 26,
+      contentFontSizeSM: 12,
       fontWeight: 500,
     },
     Input: {
       borderRadius: 6,
       controlHeight: 36,
+      controlHeightSM: 26,
+      inputFontSizeSM: 12,
     },
     Select: {
       borderRadius: 6,
       controlHeight: 36,
-    }
+      controlHeightSM: 26,
+      fontSizeSM: 12,
+    },
+    DatePicker: {
+      controlHeightSM: 26,
+      inputFontSizeSM: 12,
+    },
   } : {
     Layout: {
       siderBg: '#ffffff',
@@ -331,18 +341,28 @@ const getThemeConfig = (isDark) => ({
     Button: {
       borderRadius: 6,
       controlHeight: 36,
+      controlHeightSM: 26,
+      contentFontSizeSM: 12,
       fontWeight: 500,
     },
     Input: {
       borderRadius: 6,
       controlHeight: 36,
+      controlHeightSM: 26,
+      inputFontSizeSM: 12,
       hoverBorderColor: '#4f46e5',
       activeBorderColor: '#4f46e5',
     },
     Select: {
       borderRadius: 6,
       controlHeight: 36,
-    }
+      controlHeightSM: 26,
+      fontSizeSM: 12,
+    },
+    DatePicker: {
+      controlHeightSM: 26,
+      inputFontSizeSM: 12,
+    },
   }
 });
 
