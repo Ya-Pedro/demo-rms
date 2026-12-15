@@ -184,6 +184,71 @@ export const buildColumnSettingsOrderList = ({
   return orderList;
 };
 
+const measureAutoFitColumnWidth = (thEl, fallbackWidth = 120) => {
+  if (!thEl) return fallbackWidth;
+  const colIndex = thEl.cellIndex;
+  const tableDom = thEl.closest('table');
+  if (!tableDom || colIndex < 0) return fallbackWidth;
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return fallbackWidth;
+
+  const measureTextMaxLine = (text, font) => {
+    if (!text) return 0;
+    ctx.font = font;
+    let maxW = 0;
+    const lines = String(text).split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      const w = ctx.measureText(line).width;
+      if (w > maxW) maxW = w;
+    }
+    return maxW;
+  };
+
+  // 1. Заголовок столбца + место под иконки сортировки/фильтра и padding
+  const thStyle = window.getComputedStyle(thEl);
+  const thFont = thStyle.font || `${thStyle.fontWeight} ${thStyle.fontSize} ${thStyle.fontFamily}`;
+  const titleEl = thEl.querySelector('.ant-table-column-title') || thEl;
+  const headerText = (titleEl.textContent || '').trim();
+  const hasSorter = Boolean(thEl.querySelector('.ant-table-column-sorter'));
+  const hasFilter = Boolean(thEl.querySelector('.ant-table-filter-trigger'));
+  const thPad = (parseFloat(thStyle.paddingLeft) || 8) + (parseFloat(thStyle.paddingRight) || 8);
+  const iconsExtra = (hasSorter ? 20 : 0) + (hasFilter ? 24 : 0);
+  let ideal = measureTextMaxLine(headerText, thFont) + thPad + iconsExtra + 10;
+
+  // 2. Все отрендеренные ячейки этого столбца (и в единой, и в split-таблице)
+  const headerWrap = tableDom.closest('.ant-table-header');
+  const bodyTable = headerWrap?.parentElement?.querySelector('.ant-table-body table') || tableDom;
+  const rows = bodyTable.tBodies?.[0]?.rows;
+  if (rows && rows.length > 0) {
+    let tdFont = null;
+    let tdPad = 20;
+    for (let r = 0; r < rows.length; r += 1) {
+      const row = rows[r];
+      if (row.classList.contains('ant-table-measure-row') || row.classList.contains('ant-table-placeholder')) {
+        continue;
+      }
+      const cell = row.cells[colIndex];
+      if (!cell) continue;
+      if (!tdFont) {
+        const cs = window.getComputedStyle(cell);
+        tdFont = cs.font || `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+        tdPad = (parseFloat(cs.paddingLeft) || 10) + (parseFloat(cs.paddingRight) || 10);
+      }
+      const text = (cell.innerText || cell.textContent || '').trim();
+      if (!text || text === '-') continue;
+      const tagExtra = cell.querySelector('.ant-tag') ? 24 : 0;
+      const cellW = measureTextMaxLine(text, tdFont) + tdPad + tagExtra + 8;
+      if (cellW > ideal) ideal = cellW;
+    }
+  }
+
+  return Math.round(Math.min(600, Math.max(80, ideal)));
+};
+
 export const ResizableHeaderCell = (props) => {
   const { onResize, width, onClick, className, ...restProps } = props;
   const suppressClickRef = useRef(false);
@@ -286,7 +351,13 @@ export const ResizableHeaderCell = (props) => {
     }
 
     const startX = e.clientX;
-    const baseWidth = Math.round((thEl ? thEl.getBoundingClientRect().width : 0) || width);
+    const thRect = thEl ? thEl.getBoundingClientRect() : null;
+    const baseWidth = Math.round(thRect?.width || width);
+    const leftEdge = thRect ? thRect.left : startX - baseWidth;
+    const tableWrap = thEl
+      ? thEl.closest('.ant-table-content') || thEl.closest('.ant-table-container') || tableDom
+      : null;
+    const wrapRect = tableWrap ? tableWrap.getBoundingClientRect() : null;
     let latestClientX = startX;
     let moved = false;
     let rafId = null;
@@ -296,6 +367,31 @@ export const ResizableHeaderCell = (props) => {
     const prevUserSelect = document.body.style.userSelect;
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
+
+    // Направляющая пунктирная линия и индикатор ширины как в Excel
+    const guide = document.createElement('div');
+    guide.className = 'rms-excel-resize-guide';
+    const guideTop = wrapRect ? Math.max(0, wrapRect.top) : (thRect ? thRect.top : 0);
+    const guideHeight = wrapRect
+      ? Math.max(40, Math.min(wrapRect.height, window.innerHeight - guideTop))
+      : Math.max(200, window.innerHeight - guideTop);
+    guide.style.top = `${guideTop}px`;
+    guide.style.height = `${guideHeight}px`;
+    guide.style.transform = `translate3d(${Math.round(leftEdge + baseWidth)}px, 0, 0)`;
+
+    const badge = document.createElement('div');
+    badge.className = 'rms-excel-resize-badge';
+    const badgeTop = Math.max(6, guideTop - 26);
+    badge.style.top = `${badgeTop}px`;
+    badge.textContent = `Ширина: ${baseWidth} px`;
+    const positionBadge = (edgeX) => {
+      const clampedX = Math.max(8, Math.min(window.innerWidth - 120, Math.round(edgeX) - 46));
+      badge.style.transform = `translate3d(${clampedX}px, 0, 0)`;
+    };
+    positionBadge(leftEdge + baseWidth);
+
+    document.body.appendChild(guide);
+    document.body.appendChild(badge);
 
     const applyLiveWidth = () => {
       rafId = null;
@@ -314,6 +410,10 @@ export const ResizableHeaderCell = (props) => {
           item.el.style.left = `${item.baseStart + delta}px`;
         }
       }
+      const edgeX = thEl ? thEl.getBoundingClientRect().right : leftEdge + nextWidth;
+      guide.style.transform = `translate3d(${Math.round(edgeX)}px, 0, 0)`;
+      badge.textContent = `Ширина: ${nextWidth} px`;
+      positionBadge(edgeX);
     };
 
     const handleMouseMove = (moveEvent) => {
@@ -340,6 +440,8 @@ export const ResizableHeaderCell = (props) => {
         cancelAnimationFrame(rafId);
         rafId = null;
       }
+      if (guide.parentNode) guide.parentNode.removeChild(guide);
+      if (badge.parentNode) badge.parentNode.removeChild(badge);
       handleEl.classList.remove('rms-col-resize-handle--active');
       document.body.style.cursor = prevCursor;
       document.body.style.userSelect = prevUserSelect;
@@ -370,13 +472,29 @@ export const ResizableHeaderCell = (props) => {
     window.addEventListener('blur', finishDrag);
   };
 
+  const handleDoubleClick = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    suppressClickRef.current = true;
+    const thEl = e.currentTarget.closest('th');
+    const idealWidth = measureAutoFitColumnWidth(thEl, width);
+    if (idealWidth && idealWidth !== width) {
+      onResize(idealWidth);
+    }
+    setTimeout(() => {
+      suppressClickRef.current = false;
+    }, 0);
+  };
+
   return (
     <th {...restProps} className={mergedClassName} onClick={handleHeaderClick}>
       {restProps.children}
       <div
         className="rms-col-resize-handle"
+        title="Потяните для изменения ширины · Двойной клик — автоподбор по содержимому"
         onClick={(e) => e.stopPropagation()}
         onMouseDown={handleMouseDown}
+        onDoubleClick={handleDoubleClick}
       />
     </th>
   );

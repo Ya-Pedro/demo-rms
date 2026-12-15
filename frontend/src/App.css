@@ -871,7 +871,7 @@ th.ant-table-cell-ellipsis .ant-table-column-title {
   visibility: hidden !important;
 }
 
-/* Smooth column resize handle (original look, zero React hover state) */
+/* Excel-style column resize handle, dashed vertical guide, and width badge */
 .rms-resizable-th:not(.ant-table-cell-fix) {
   position: relative;
 }
@@ -880,15 +880,54 @@ th.ant-table-cell-ellipsis .ant-table-column-title {
   position: absolute;
   right: 0;
   top: 0;
-  width: 8px;
+  width: 7px;
   height: 100%;
   cursor: col-resize;
   z-index: 10;
   background: transparent;
-  transition: background-color 0.2s;
 }
 
-.rms-col-resize-handle:hover,
-.rms-col-resize-handle--active {
-  background: rgba(0, 80, 179, 0.3);
+.rms-col-resize-handle::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: transparent;
+  transition: background-color 0.12s ease;
+}
+
+.rms-col-resize-handle:hover::after,
+.rms-col-resize-handle--active::after {
+  background: var(--accent-color, #4f46e5);
+}
+
+.rms-excel-resize-guide {
+  position: fixed;
+  left: 0;
+  width: 0;
+  border-left: 1px dashed var(--accent-color, #4f46e5);
+  pointer-events: none;
+  z-index: 10000;
+  will-change: transform;
+}
+
+.rms-excel-resize-badge {
+  position: fixed;
+  left: 0;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  background: var(--card-bg, #ffffff);
+  color: var(--text-color, #0f172a);
+  border: 1px solid var(--border-hover, rgba(15, 23, 42, 0.2));
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
+  pointer-events: none;
+  z-index: 10001;
+  will-change: transform;
 }

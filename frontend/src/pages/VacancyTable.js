@@ -100,7 +100,7 @@ const getRowClassName = (record) =>
   STATUS_ROW_CLASS[record.status_name || record.status?.value] || '';
 
 const WH = (text) => (
-  <div style={{ whiteSpace: 'normal', lineHeight: '1.2', textAlign: 'center' }}>{text}</div>
+  <div style={{ whiteSpace: 'normal', lineHeight: '1.2', textAlign: 'center', minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere' }}>{text}</div>
 );
 
 const TEXT_FILTER_DROPDOWN = createTextFilterDropdown({ width: 188, buttonWidth: 90 });
@@ -924,42 +924,42 @@ const VacancyTable = ({
       },
       {
         title: WH('Передано заказчику'), dataIndex: 'resume_at_customer', key: 'resume_at_customer', ...mkSort('resume_at_customer'),
-        width: 110, align: 'center',
+        width: 135, align: 'center',
         filteredValue: fi.resume_at_customer || null,
         ...NUMBER_FILTER_DROPDOWN,
         render: (v) => <span style={{ fontWeight: 500, color: '#1890FF' }}>{v || 0}</span>,
       },
       {
         title: WH('Резюме одобрено'), dataIndex: 'resume_approved', key: 'resume_approved', ...mkSort('resume_approved'),
-        width: 110, align: 'center',
+        width: 135, align: 'center',
         filteredValue: fi.resume_approved || null,
         ...NUMBER_FILTER_DROPDOWN,
         render: (v) => <span style={{ fontWeight: 500, color: '#52C41A' }}>{v || 0}</span>,
       },
       {
         title: WH('Собеседования факт'), dataIndex: 'interviews_fact', key: 'interviews_fact', ...mkSort('interviews_fact'),
-        width: 110, align: 'center',
+        width: 155, align: 'center',
         filteredValue: fi.interviews_fact || null,
         ...NUMBER_FILTER_DROPDOWN,
         render: (v) => <span style={{ fontWeight: 500, color: '#722ED1' }}>{v || 0}</span>,
       },
       {
         title: WH('Собеседования план'), dataIndex: 'interviews_plan', key: 'interviews_plan', ...mkSort('interviews_plan'),
-        width: 110, align: 'center',
+        width: 155, align: 'center',
         filteredValue: fi.interviews_plan || null,
         ...NUMBER_FILTER_DROPDOWN,
         render: (v) => <span style={{ fontWeight: 500, color: '#FA8C16' }}>{v || 0}</span>,
       },
       {
         title: WH('Оффер сделан'), dataIndex: 'offer_made', key: 'offer_made', ...mkSort('offer_made'),
-        width: 100, align: 'center',
+        width: 125, align: 'center',
         filteredValue: fi.offer_made || null,
         ...NUMBER_FILTER_DROPDOWN,
         render: (v) => <span style={{ fontWeight: 500, color: '#EB2F96' }}>{v || 0}</span>,
       },
       {
         title: WH('Оффер принят'), dataIndex: 'offer_accepted', key: 'offer_accepted', ...mkSort('offer_accepted'),
-        width: 100, align: 'center',
+        width: 125, align: 'center',
         filteredValue: fi.offer_accepted || null,
         ...NUMBER_FILTER_DROPDOWN,
         render: (v) => <span style={{ fontWeight: 500, color: '#52C41A' }}>{v || 0}</span>,
@@ -997,13 +997,13 @@ const VacancyTable = ({
         ...TEXT_FILTER_DROPDOWN,
       },
       {
-        title: 'Источник найма', dataIndex: 'source_id', key: 'source_id', ...mkSort('source_id'), width: 120,
+        title: 'Источник найма', dataIndex: 'source_id', key: 'source_id', ...mkSort('source_id'), width: 135,
         render: (_, r) => r.source_name || r.source?.value || '-',
         filteredValue: fi.source_id || null,
         ...dictFilter('source_id', dictionaries.source),
       },
       {
-        title: 'Внутренний перевод', dataIndex: 'internal_transfer_id', key: 'internal_transfer_id', ...mkSort('internal_transfer_id'), width: 120,
+        title: 'Внутренний перевод', dataIndex: 'internal_transfer_id', key: 'internal_transfer_id', ...mkSort('internal_transfer_id'), width: 135,
         render: (_, r) => r.internal_transfer_name || r.internal_transfer?.value || '-',
         filteredValue: fi.internal_transfer_id || null,
         ...dictFilter('internal_transfer_id', dictionaries.internal_transfer),

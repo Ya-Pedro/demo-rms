@@ -34,7 +34,7 @@
   vertical-align: middle !important;
   text-align: center !important;
   background: var(--table-header-bg) !important;
-  overflow: visible !important;
+  overflow: hidden !important;
 }
 
 /* Sticky-заголовки (fixed left/right) — выше обычных заголовков и тела */
@@ -43,6 +43,7 @@
 .vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix-right {
   z-index: calc(var(--z-offset-reverse, 0) + 30) !important;
   background: var(--table-header-bg) !important;
+  overflow: visible !important;
 }
 
 /* Sticky-ячейки тела — перекрывают обычные при горизонтальном скролле */
@@ -86,18 +87,33 @@
 }
 
 /* ======================================================================
-   COLUMN TITLE
+   COLUMN TITLE — текст строго внутри ячейки, не налезает на иконки и соседей
    ====================================================================== */
+.vacancy-table-container .ant-table-thead > tr > th .ant-table-column-sorters,
+.vacancy-table-container .ant-table-thead > tr > th .ant-table-filter-column {
+  min-width: 0 !important;
+  max-width: 100% !important;
+  overflow: hidden !important;
+}
+
 .vacancy-table-container .ant-table-thead > tr > th .ant-table-column-title {
   display: flex !important;
   align-items: center !important;
   justify-content: center !important;
   text-align: center !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  overflow: hidden !important;
   white-space: normal !important;
   word-break: normal !important;
-  overflow-wrap: break-word !important;
-  line-height: 1.25 !important;
-  flex: 1;
+  overflow-wrap: anywhere !important;
+  line-height: 1.2 !important;
+  flex: 1 1 0%;
+}
+
+.vacancy-table-container .ant-table-thead > tr > th .ant-table-column-sorter,
+.vacancy-table-container .ant-table-thead > tr > th .ant-table-filter-trigger {
+  flex-shrink: 0 !important;
 }
 
 /* ======================================================================

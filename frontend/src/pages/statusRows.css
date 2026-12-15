@@ -95,7 +95,7 @@
   top: 0;
   z-index: 20 !important;
   background: var(--table-header-bg) !important;
-  overflow: visible !important;
+  overflow: hidden !important;
 }
 
 .reports-table-card .ant-table-thead > tr > th.ant-table-cell-fix,
@@ -103,6 +103,7 @@
 .reports-table-card .ant-table-thead > tr > th.ant-table-cell-fix-right {
   z-index: calc(var(--z-offset-reverse, 0) + 30) !important;
   background: var(--table-header-bg) !important;
+  overflow: visible !important;
 }
 
 .reports-table-card .ant-table-tbody > tr > td.ant-table-cell-fix,
@@ -124,10 +125,25 @@
   overflow-wrap: break-word !important;
 }
 
+.reports-table-card .ant-table-thead > tr > th .ant-table-column-sorters,
+.reports-table-card .ant-table-thead > tr > th .ant-table-filter-column {
+  min-width: 0 !important;
+  max-width: 100% !important;
+  overflow: hidden !important;
+}
+
 .reports-table-card .ant-table-thead > tr > th .ant-table-column-title {
+  min-width: 0 !important;
+  max-width: 100% !important;
+  overflow: hidden !important;
   word-break: normal !important;
-  overflow-wrap: break-word !important;
-  line-height: 1.25 !important;
+  overflow-wrap: anywhere !important;
+  line-height: 1.2 !important;
+}
+
+.reports-table-card .ant-table-thead > tr > th .ant-table-column-sorter,
+.reports-table-card .ant-table-thead > tr > th .ant-table-filter-trigger {
+  flex-shrink: 0 !important;
 }
 
 .reports-table-card .ant-table-small .ant-table-tbody > tr:not(.ant-table-measure-row) > td.ant-table-cell {

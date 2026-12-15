@@ -58,7 +58,7 @@ const getRowClassName = (record) =>
   STATUS_ROW_CLASS[record.status_name] || '';
 
 const WH = (text) => (
-  <div style={{ whiteSpace: 'normal', lineHeight: '1.3', textAlign: 'center' }}>
+  <div style={{ whiteSpace: 'normal', lineHeight: '1.2', textAlign: 'center', minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere' }}>
     {text}
   </div>
 );
