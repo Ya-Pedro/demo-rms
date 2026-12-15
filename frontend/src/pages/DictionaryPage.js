@@ -1,5 +1,5 @@
 import { tokenStorage } from '../tokenStorage';
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Table, Button, Select, Space, Tag, Modal, Form, Input, InputNumber, message, Popconfirm, Alert, Checkbox, App } from 'antd';
 import { PlusOutlined, EditOutlined, DeleteOutlined, LockOutlined } from '@ant-design/icons';
 import { api } from '../App';
@@ -32,6 +32,33 @@ const DictionaryPage = () => {
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState([]);
   const [tableLoading, setTableLoading] = useState(false);
+  const tableWrapRef = useRef(null);
+  const [tableScrollY, setTableScrollY] = useState(540);
+
+  useEffect(() => {
+    if (isMobile) return undefined;
+    const el = tableWrapRef.current;
+    if (!el) return undefined;
+    const recalc = () => {
+      const wrapH = el.clientHeight;
+      if (!wrapH) return;
+      const titleEl = el.querySelector('.ant-table-title');
+      const headEl = el.querySelector('.ant-table-thead');
+      const titleH = titleEl ? titleEl.getBoundingClientRect().height : 0;
+      const headH = headEl ? headEl.getBoundingClientRect().height : 40;
+      const nextY = Math.max(220, Math.floor(wrapH - titleH - headH - 4));
+      setTableScrollY((prev) => (Math.abs(prev - nextY) > 1 ? nextY : prev));
+    };
+    const rafId = requestAnimationFrame(recalc);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(recalc) : null;
+    if (ro) ro.observe(el);
+    window.addEventListener('resize', recalc, { passive: true });
+    return () => {
+      cancelAnimationFrame(rafId);
+      if (ro) ro.disconnect();
+      window.removeEventListener('resize', recalc);
+    };
+  }, [data.length, selectedType, isMobile]);
 
   const user = tokenStorage.getUser() || {};
   const isAdmin = user.role === 'admin' || user.role === 'superadmin';
@@ -274,8 +301,15 @@ const DictionaryPage = () => {
   };
 
   return (
-    <div data-testid="dictionary-page">
-      <div className="page-header">
+    <div
+      data-testid="dictionary-page"
+      style={
+        isMobile
+          ? undefined
+          : { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, height: '100%' }
+      }
+    >
+      <div className="page-header" style={isMobile ? undefined : { marginBottom: 10, paddingBottom: 10, flexShrink: 0 }}>
         <h1>Справочники</h1>
         <Space>
           <span>Тип:</span>
@@ -306,22 +340,23 @@ const DictionaryPage = () => {
           type="info"
           showIcon
           icon={<LockOutlined />}
-          style={{ marginBottom: 16 }}
+          style={{ marginBottom: 10, flexShrink: 0 }}
         />
       )}
 
-      {}
-      <Table
-        columns={columns}
-        dataSource={data}
-        rowKey="id"
-        size="small"
-        bordered
-        loading={tableLoading}
-        pagination={false}
-        scroll={{ x: isMobile ? 600 : undefined, y: 'calc(100vh - 300px)' }}
-        title={() => <strong>{getCurrentTypeLabel()}</strong>}
-      />
+      <div ref={tableWrapRef} style={isMobile ? undefined : { flex: 1, minHeight: 0, overflow: 'hidden' }}>
+        <Table
+          columns={columns}
+          dataSource={data}
+          rowKey="id"
+          size="small"
+          bordered
+          loading={tableLoading}
+          pagination={false}
+          scroll={{ x: isMobile ? 600 : undefined, y: isMobile ? 'calc(100vh - 240px)' : tableScrollY }}
+          title={() => <strong>{getCurrentTypeLabel()}</strong>}
+        />
+      </div>
 
       <Modal
         title={editingItem ? 'Редактирование элемента' : 'Новый элемент'}

@@ -8,11 +8,6 @@ import {
   PushpinOutlined,
   UndoOutlined,
 } from '@ant-design/icons';
-import {
-  BLOCK_COLOR_PALETTE,
-  getBlockColor,
-  hexToTintRgba,
-} from './ColumnGroupControls';
 
 export const PIN_LABEL = { left: 'Слева', none: 'Нет' };
 export const PIN_COLOR = { left: '#1890FF', none: undefined };
@@ -47,7 +42,6 @@ export const buildOrderedColumns = ({
   handleResize,
   disabledPinKeys = [],
   hiddenColumnKeys = null,
-  columnColorMap = null,
 }) => {
   const disabledSet = new Set(disabledPinKeys);
   const hiddenSet = hiddenColumnKeys instanceof Set ? hiddenColumnKeys : null;
@@ -126,15 +120,12 @@ export const buildOrderedColumns = ({
   }
 
   return [...alwaysPinned, ...leftFixed, ...normal].map((col) => {
-    if (!col.key || col.hideInSetting) return col;
-    const blockColor = columnColorMap ? (columnColorMap[col.key] || null) : null;
-    if (!handleResize && !blockColor) return col;
+    if (!col.key || col.hideInSetting || !handleResize) return col;
     return {
       ...col,
       onHeaderCell: (c) => ({
-        width: handleResize ? c.width : undefined,
-        onResize: handleResize ? (width) => handleResize(col.key, width) : undefined,
-        blockColor,
+        width: c.width,
+        onResize: (width) => handleResize(col.key, width),
       }),
     };
   });
@@ -266,27 +257,14 @@ const measureAutoFitColumnWidth = (thEl, fallbackWidth = 120) => {
 };
 
 export const ResizableHeaderCell = (props) => {
-  const { onResize, width, blockColor, onClick, className, style, ...restProps } = props;
+  const { onResize, width, onClick, className, ...restProps } = props;
   const suppressClickRef = useRef(false);
 
-  const tintStyle = blockColor
-    ? {
-        ...style,
-        '--col-block-color': blockColor,
-        '--col-block-tint': hexToTintRgba(blockColor, 0.08),
-        '--col-block-tint-dark': hexToTintRgba(blockColor, 0.14),
-      }
-    : style;
-
-  const baseClassName = [className, blockColor ? 'rms-block-tinted' : '']
-    .filter(Boolean)
-    .join(' ') || undefined;
-
   if (!width || !onResize) {
-    return <th {...restProps} className={baseClassName} style={tintStyle} onClick={onClick} />;
+    return <th {...restProps} className={className} onClick={onClick} />;
   }
 
-  const mergedClassName = baseClassName ? `${baseClassName} rms-resizable-th` : 'rms-resizable-th';
+  const mergedClassName = className ? `${className} rms-resizable-th` : 'rms-resizable-th';
 
   const handleHeaderClick = (e) => {
     if (suppressClickRef.current) {
@@ -516,7 +494,7 @@ export const ResizableHeaderCell = (props) => {
   };
 
   return (
-    <th {...restProps} className={mergedClassName} style={tintStyle} onClick={handleHeaderClick}>
+    <th {...restProps} className={mergedClassName} onClick={handleHeaderClick}>
       {restProps.children}
       <div
         className="rms-col-resize-handle"
@@ -643,14 +621,13 @@ const ColumnSettingsModal = React.memo(
       [localOrder]
     );
 
-    const colKeyToBlocks = useMemo(() => {
+    const colKeyToBlockNames = useMemo(() => {
       const map = {};
       if (!hasViewTabs) return map;
-      (viewConfigDraft?.blocks || []).forEach((b, idx) => {
-        const color = getBlockColor(b, idx);
+      (viewConfigDraft?.blocks || []).forEach((b) => {
         (b.keys || []).forEach((k) => {
           if (!map[k]) map[k] = [];
-          map[k].push({ label: b.label, color });
+          map[k].push(b.label);
         });
       });
       return map;
@@ -660,30 +637,12 @@ const ColumnSettingsModal = React.memo(
     const handleAddBlock = useCallback(() => {
       if (!setViewConfigDraft) return;
       const newId = `block_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      setViewConfigDraft((prev) => {
-        const existing = prev?.blocks || [];
-        const usedColors = new Set(existing.map((b, i) => getBlockColor(b, i)));
-        const nextColor =
-          BLOCK_COLOR_PALETTE.find((c) => !usedColors.has(c)) ||
-          BLOCK_COLOR_PALETTE[existing.length % BLOCK_COLOR_PALETTE.length];
-        return {
-          ...prev,
-          blocks: [...existing, { id: newId, label: 'Новый блок', keys: [], color: nextColor }],
-        };
-      });
+      setViewConfigDraft((prev) => ({
+        ...prev,
+        blocks: [...(prev?.blocks || []), { id: newId, label: 'Новый блок', keys: [] }],
+      }));
       setSelectedBlockId(newId);
     }, [setViewConfigDraft]);
-
-    const handleChangeBlockColor = useCallback(
-      (id, color) => {
-        if (!setViewConfigDraft) return;
-        setViewConfigDraft((prev) => ({
-          ...prev,
-          blocks: (prev?.blocks || []).map((b) => (b.id === id ? { ...b, color } : b)),
-        }));
-      },
-      [setViewConfigDraft]
-    );
 
     const handleDeleteBlock = useCallback(
       (id) => {
@@ -875,7 +834,7 @@ const ColumnSettingsModal = React.memo(
       <div style={{ maxHeight: 440, overflowY: 'auto' }}>
         {localOrder.map((item, idx) => {
           const pinned = item.fixed && item.fixed !== 'none';
-          const colBlocks = colKeyToBlocks[item.key] || [];
+          const blockNames = colKeyToBlockNames[item.key] || [];
           return (
             <div
               key={item.key}
@@ -908,12 +867,9 @@ const ColumnSettingsModal = React.memo(
               >
                 {item.label}
               </span>
-              {hasViewTabs && colBlocks.length > 0 && (
+              {hasViewTabs && blockNames.length > 0 && (
                 <span
                   style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 5,
                     fontSize: 11,
                     color: 'var(--text-secondary)',
                     background: 'var(--table-header-bg)',
@@ -921,25 +877,14 @@ const ColumnSettingsModal = React.memo(
                     borderRadius: 4,
                     padding: '0 6px',
                     lineHeight: '18px',
-                    maxWidth: 165,
+                    maxWidth: 150,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
                   }}
-                  title={colBlocks.map((b) => b.label).join(', ')}
+                  title={blockNames.join(', ')}
                 >
-                  <span
-                    style={{
-                      width: 7,
-                      height: 7,
-                      borderRadius: '50%',
-                      backgroundColor: colBlocks[0].color,
-                      flexShrink: 0,
-                    }}
-                  />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {colBlocks.map((b) => b.label).join(', ')}
-                  </span>
+                  {blockNames.join(', ')}
                 </span>
               )}
               {showReorder && (
@@ -1030,7 +975,6 @@ const ColumnSettingsModal = React.memo(
               ) : (
                 blocks.map((block, idx) => {
                   const active = block.id === selectedBlockId;
-                  const blockColor = getBlockColor(block, idx);
                   return (
                     <div
                       key={block.id}
@@ -1038,7 +982,7 @@ const ColumnSettingsModal = React.memo(
                       style={{
                         display: 'flex',
                         alignItems: 'center',
-                        gap: 6,
+                        gap: 4,
                         padding: '6px 8px',
                         borderRadius: 6,
                         cursor: 'pointer',
@@ -1048,15 +992,6 @@ const ColumnSettingsModal = React.memo(
                           : '1px solid transparent',
                       }}
                     >
-                      <span
-                        style={{
-                          width: 8,
-                          height: 8,
-                          borderRadius: '50%',
-                          backgroundColor: blockColor,
-                          flexShrink: 0,
-                        }}
-                      />
                       <span
                         style={{
                           flex: 1,
@@ -1156,34 +1091,6 @@ const ColumnSettingsModal = React.memo(
                     placeholder="Например: Воронка найма"
                     status={!selectedBlock.label?.trim() ? 'error' : undefined}
                   />
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8 }}>
-                    <span style={{ fontSize: 12, color: 'var(--text-secondary)', marginRight: 2 }}>
-                      Цвет:
-                    </span>
-                    {BLOCK_COLOR_PALETTE.map((swatch) => {
-                      const selIdx = blocks.findIndex((b) => b.id === selectedBlock.id);
-                      const curColor = getBlockColor(selectedBlock, selIdx >= 0 ? selIdx : 0);
-                      const isPicked = curColor.toLowerCase() === swatch.toLowerCase();
-                      return (
-                        <button
-                          key={swatch}
-                          type="button"
-                          onClick={() => handleChangeBlockColor(selectedBlock.id, swatch)}
-                          title={swatch}
-                          style={{
-                            width: 16,
-                            height: 16,
-                            borderRadius: '50%',
-                            backgroundColor: swatch,
-                            border: isPicked ? '2px solid var(--text-color)' : '2px solid transparent',
-                            boxShadow: isPicked ? '0 0 0 1px var(--card-bg) inset' : 'none',
-                            cursor: 'pointer',
-                            padding: 0,
-                          }}
-                        />
-                      );
-                    })}
-                  </div>
                   <div
                     style={{
                       display: 'flex',
@@ -1453,9 +1360,8 @@ const ColumnSettingsModal = React.memo(
                         Быстро добавить или убрать блоком:
                       </div>
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                        {blocks.map((block, bIdx) => {
+                        {blocks.map((block) => {
                           const bKeys = block.keys || [];
-                          const bColor = getBlockColor(block, bIdx);
                           const inCount = bKeys.filter((k) => selectedColSet.has(k)).length;
                           const allIn = bKeys.length > 0 && inCount === bKeys.length;
                           const someIn = inCount > 0 && inCount < bKeys.length;
@@ -1466,18 +1372,15 @@ const ColumnSettingsModal = React.memo(
                               disabled={bKeys.length === 0}
                               onClick={() => handleTogglePresetBlock(selectedPreset.id, bKeys)}
                               style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 5,
                                 border: allIn
-                                  ? `1px solid ${bColor}`
+                                  ? '1px solid var(--accent-color, #4f46e5)'
                                   : '1px solid var(--border-color)',
                                 background: allIn
-                                  ? hexToTintRgba(bColor, 0.1)
+                                  ? 'rgba(79, 70, 229, 0.08)'
                                   : someIn
                                     ? 'var(--table-header-bg)'
                                     : 'transparent',
-                                color: allIn ? bColor : 'var(--text-color)',
+                                color: allIn ? 'var(--accent-color, #4f46e5)' : 'var(--text-color)',
                                 borderRadius: 4,
                                 padding: '2px 7px',
                                 fontSize: 11.5,
@@ -1486,18 +1389,7 @@ const ColumnSettingsModal = React.memo(
                                 opacity: bKeys.length > 0 ? 1 : 0.45,
                               }}
                             >
-                              <span
-                                style={{
-                                  width: 7,
-                                  height: 7,
-                                  borderRadius: '50%',
-                                  backgroundColor: bColor,
-                                  flexShrink: 0,
-                                }}
-                              />
-                              <span>
-                                {block.label} {someIn ? `(${inCount}/${bKeys.length})` : `(${bKeys.length})`}
-                              </span>
+                              {block.label} {someIn ? `(${inCount}/${bKeys.length})` : `(${bKeys.length})`}
                             </button>
                           );
                         })}

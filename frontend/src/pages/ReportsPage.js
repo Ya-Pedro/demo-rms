@@ -19,7 +19,6 @@ import ColumnSettingsModal, {
 } from '../components/ColumnSettingsModal';
 import {
   ColumnViewControls,
-  buildColumnBlockColorMap,
   getHiddenKeysByCollapsedGroups,
   loadCollapsedGroups,
   saveCollapsedGroups,
@@ -990,8 +989,6 @@ const ReportsPage = () => {
     [collapsedGroups]
   );
 
-  const columnColorMap = useMemo(() => buildColumnBlockColorMap(null, 'reports'), []);
-
   const columns = useMemo(() => buildOrderedColumns({
     rawColumns,
     rawColMap,
@@ -1000,8 +997,7 @@ const ReportsPage = () => {
     isAdmin,
     handleResize,
     hiddenColumnKeys: hiddenGroupKeys,
-    columnColorMap,
-  }), [rawColumns, rawColMap, columnOrder, mergedColumnsStateMap, isAdmin, handleResize, hiddenGroupKeys, columnColorMap]);
+  }), [rawColumns, rawColMap, columnOrder, mergedColumnsStateMap, isAdmin, handleResize, hiddenGroupKeys]);
 
   const tableWrapRef = useRef(null);
 

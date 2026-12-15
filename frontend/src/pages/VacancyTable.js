@@ -40,7 +40,6 @@ import ColumnSettingsModal, {
 } from '../components/ColumnSettingsModal';
 import {
   ColumnViewControls,
-  buildColumnBlockColorMap,
   getDefaultVacancyViewConfig,
   resolveVacancyHiddenKeys,
   loadVacancyViewState,
@@ -1217,11 +1216,6 @@ const VacancyTable = ({
     [viewState, tableViewConfig, allSettableColumnKeys]
   );
 
-  const columnColorMap = useMemo(
-    () => buildColumnBlockColorMap(tableViewConfig?.blocks, 'vacancies'),
-    [tableViewConfig]
-  );
-
   // [БАГ 1 FIX] hideInSetting-колонки (№, Действия) всегда идут ПЕРВЫМИ.
   // Раньше при непустом columnOrder они попадали в fallback-хвост и теряли
   // позицию и fixed:'left', так как не входят в columnOrder.
@@ -1234,8 +1228,7 @@ const VacancyTable = ({
     handleResize,
     disabledPinKeys: ['feasibility_id'],
     hiddenColumnKeys: hiddenGroupKeys,
-    columnColorMap,
-  }), [rawColumns, rawColMap, columnOrder, columnsStateMap, handleResize, isAdmin, hiddenGroupKeys, columnColorMap]);
+  }), [rawColumns, rawColMap, columnOrder, columnsStateMap, handleResize, isAdmin, hiddenGroupKeys]);
 
   useEffect(() => {
     const el = tableWrapRef.current;

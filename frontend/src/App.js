@@ -553,7 +553,13 @@ const MainLayout = ({ children }) => {
     },
   ];
 
-  const isFullHeightTable = !isMobile && (location.pathname === '/' || location.pathname === '/reports');
+  const isFullHeightTable = !isMobile && (
+    location.pathname === '/' ||
+    location.pathname === '/dashboard' ||
+    location.pathname === '/reports' ||
+    location.pathname === '/users' ||
+    location.pathname === '/dictionary'
+  );
 
   return (
     <Layout style={{

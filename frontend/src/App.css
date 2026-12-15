@@ -931,11 +931,3 @@ th.ant-table-cell-ellipsis .ant-table-column-title {
   z-index: 10001;
   will-change: transform;
 }
-
-/* Верхняя цветная полоска на заголовках столбцов по принадлежности к блоку (без заливки фона) */
-.vacancy-table-container .ant-table-thead > tr > th.rms-block-tinted,
-.vacancy-table-container .ant-table-thead > tr > th.ant-table-cell-fix.rms-block-tinted,
-.reports-table-card .ant-table-thead > tr > th.rms-block-tinted,
-.reports-table-card .ant-table-thead > tr > th.ant-table-cell-fix.rms-block-tinted {
-  box-shadow: inset 0 3px 0 var(--col-block-color) !important;
-}

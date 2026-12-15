@@ -1,5 +1,5 @@
 import { tokenStorage } from '../tokenStorage';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Table, Button, Space, Tag, Modal, Form, Input, Select, message, Popconfirm } from 'antd';
 import { PlusOutlined, EditOutlined, DeleteOutlined } from '@ant-design/icons';
 import { api } from '../App';
@@ -25,6 +25,31 @@ const UsersPage = () => {
   const [modalVisible, setModalVisible] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
   const [loading, setLoading] = useState(false);
+  const tableWrapRef = useRef(null);
+  const [tableScrollY, setTableScrollY] = useState(560);
+
+  useEffect(() => {
+    if (isMobile) return undefined;
+    const el = tableWrapRef.current;
+    if (!el) return undefined;
+    const recalc = () => {
+      const wrapH = el.clientHeight;
+      if (!wrapH) return;
+      const headEl = el.querySelector('.ant-table-thead');
+      const headH = headEl ? headEl.getBoundingClientRect().height : 40;
+      const nextY = Math.max(220, Math.floor(wrapH - headH - 4));
+      setTableScrollY((prev) => (Math.abs(prev - nextY) > 1 ? nextY : prev));
+    };
+    const rafId = requestAnimationFrame(recalc);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(recalc) : null;
+    if (ro) ro.observe(el);
+    window.addEventListener('resize', recalc, { passive: true });
+    return () => {
+      cancelAnimationFrame(rafId);
+      if (ro) ro.disconnect();
+      window.removeEventListener('resize', recalc);
+    };
+  }, [data.length, isMobile]);
   
 
   const currentUser = tokenStorage.getUser() || {};
@@ -234,8 +259,15 @@ const UsersPage = () => {
   };
 
   return (
-    <div data-testid="users-page">
-      <div className="page-header">
+    <div
+      data-testid="users-page"
+      style={
+        isMobile
+          ? undefined
+          : { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, height: '100%' }
+      }
+    >
+      <div className="page-header" style={isMobile ? undefined : { marginBottom: 10, paddingBottom: 10, flexShrink: 0 }}>
         <h1>Пользователи</h1>
         <Button
           type="primary"
@@ -247,17 +279,18 @@ const UsersPage = () => {
         </Button>
       </div>
 
-      {}
-      <Table
-        columns={columns}
-        dataSource={data}
-        rowKey="id"
-        size="small"
-        bordered
-        loading={tableLoading}
-        pagination={false}
-        scroll={{ x: isMobile ? 900 : undefined, y: 'calc(100vh - 300px)' }}
-      />
+      <div ref={tableWrapRef} style={isMobile ? undefined : { flex: 1, minHeight: 0, overflow: 'hidden' }}>
+        <Table
+          columns={columns}
+          dataSource={data}
+          rowKey="id"
+          size="small"
+          bordered
+          loading={tableLoading}
+          pagination={false}
+          scroll={{ x: isMobile ? 900 : undefined, y: isMobile ? 'calc(100vh - 240px)' : tableScrollY }}
+        />
+      </div>
 
       <Modal
         title={editingUser ? 'Редактирование пользователя' : 'Новый пользователь'}

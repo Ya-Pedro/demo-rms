@@ -577,15 +577,6 @@ export const ColumnViewControls = ({
                 />
                 <span
                   style={{
-                    width: 8,
-                    height: 8,
-                    borderRadius: '50%',
-                    backgroundColor: block.color,
-                    flexShrink: 0,
-                  }}
-                />
-                <span
-                  style={{
                     fontSize: 13,
                     color: textPrimary,
                     fontWeight: 400,
