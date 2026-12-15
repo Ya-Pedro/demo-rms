@@ -102,6 +102,12 @@ const CHART_FORMULAS = {
     description: 'Объём вакансий у каждого рекрутера команды (может превышать число уникальных вакансий при совместном ведении и замещении).',
     rules: 'Учитываются основной, дополнительный (со-рекрутер) и замещающий (по активному делегированию на время отпуска) рекрутеры.',
   },
+  closed_by_recruiter: {
+    title: 'Закрытые вакансии по рекрутерам',
+    formula: 'Количество вакансий со статусом «Закрыта» по дате закрытия (по месяцам, кварталам и году)',
+    description: 'Динамика закрытых вакансий по каждому рекрутеру за выбранный год с разбивкой по месяцам и кварталам (1Q–4Q).',
+    rules: 'Учитывается только основной рекрутер вакансии (без дублирования на дополнительного рекрутера), поэтому строка «Итого» точно совпадает с общим числом закрытых вакансий с заполненной датой закрытия.',
+  },
   open_details: {
     title: 'Детализация «Открытых» вакансий',
     formula: 'Количество вакансий на каждом этапе подбора',
@@ -166,6 +172,7 @@ const DASHBOARD_CARDS_MAP = {
   avg_timeline: { id: 'avg_timeline', title: 'Динамика среднего срока закрытия', defaultSize: 24 },
   jo_conversion: { id: 'jo_conversion', title: 'Конверсия принятия JO', defaultSize: 24 },
   recruiter_load: { id: 'recruiter_load', title: 'Загрузка рекрутеров', defaultSize: 24 },
+  closed_by_recruiter: { id: 'closed_by_recruiter', title: 'Закрытые вакансии по рекрутерам', defaultSize: 24 },
   ivakhin_statuses: { id: 'ivakhin_statuses', title: 'Вакансии по статусам для Ивахина А', defaultSize: 24 },
   statuses_chart: { id: 'statuses_chart', title: 'Вакансии по статусам', defaultSize: 12 },
   open_details: { id: 'open_details', title: 'Детализация «Открытых» вакансий', defaultSize: 12 },
@@ -186,6 +193,7 @@ const DEFAULT_TAB_LAYOUTS = {
     { id: 'avg_timeline', size: 24 },
     { id: 'jo_conversion', size: 24 },
     { id: 'recruiter_load', size: 24 },
+    { id: 'closed_by_recruiter', size: 24 },
     { id: 'ivakhin_statuses', size: 24 },
     { id: 'statuses_chart', size: 12 },
     { id: 'open_details', size: 12 },
@@ -198,6 +206,7 @@ const DEFAULT_TAB_LAYOUTS = {
   ],
   statuses: [
     { id: 'recruiter_load', size: 24 },
+    { id: 'closed_by_recruiter', size: 24 },
     { id: 'ivakhin_statuses', size: 24 },
     { id: 'statuses_chart', size: 12 },
     { id: 'open_details', size: 12 },
@@ -235,11 +244,20 @@ const sanitizeLayout = (savedList, defaultList) => {
       });
     }
   }
-  for (const def of defaultList) {
-    if (!savedIds.has(def.id)) {
-      validCards.push(def);
+  defaultList.forEach((def, idx) => {
+    if (savedIds.has(def.id)) return;
+    let insertAt = validCards.length;
+    for (let p = idx - 1; p >= 0; p--) {
+      const prevId = defaultList[p].id;
+      const foundIdx = validCards.findIndex((c) => c.id === prevId);
+      if (foundIdx !== -1) {
+        insertAt = foundIdx + 1;
+        break;
+      }
     }
-  }
+    validCards.splice(insertAt, 0, def);
+    savedIds.add(def.id);
+  });
   return validCards.length ? validCards : defaultList;
 };
 
@@ -821,6 +839,382 @@ const RecruiterLoadCard = ({
                 {barData.map((_, i) => <BCell key={i} fill={PALETTE[i % PALETTE.length]} />)}
                 <LabelList dataKey="value" position="right"
                   style={{ fontWeight: 700, fontSize: FS_BAR_VAL, fill: T.text }} />
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        )
+      )}
+    </Card>
+  );
+};
+
+const CLOSED_MONTH_FULL_RU = [
+  'Январь', 'Февраль', 'Март',
+  'Апрель', 'Май', 'Июнь',
+  'Июль', 'Август', 'Сентябрь',
+  'Октябрь', 'Ноябрь', 'Декабрь',
+];
+const CLOSED_MONTH_SHORT_RU = [
+  'Янв', 'Фев', 'Мар',
+  'Апр', 'Май', 'Июн',
+  'Июл', 'Авг', 'Сен',
+  'Окт', 'Ноя', 'Дек',
+];
+
+const ClosedByRecruiterCard = ({
+  data = null,
+  isMobile,
+  onFormulaClick,
+  onExportExcel,
+  exportLoading,
+}) => {
+  const { isDarkMode } = React.useContext(ThemeContext);
+  const [viewMode, setViewMode] = useState('table');
+  const [selectedYear, setSelectedYear] = useState(null);
+  const [selectedQuarter, setSelectedQuarter] = useState('all');
+
+  const years = useMemo(() => data?.years || [], [data?.years]);
+  const defaultYear = data?.default_year || dayjs().year();
+  const defaultQuarter = data?.default_quarter || 'all';
+
+  useEffect(() => {
+    setSelectedYear((prev) => {
+      if (prev && years.includes(prev)) return prev;
+      return defaultYear;
+    });
+  }, [defaultYear, years]);
+
+  useEffect(() => {
+    setSelectedQuarter(defaultQuarter);
+  }, [defaultQuarter]);
+
+  const activeYear = selectedYear || defaultYear;
+  const yearBlock = data?.by_year?.[String(activeYear)] || null;
+  const rawRows = useMemo(() => yearBlock?.rows || [], [yearBlock]);
+  const rawTotals = useMemo(
+    () => yearBlock?.totals || { recruiter: 'Итого', months: Array(12).fill(0), quarters: [0, 0, 0, 0], total: 0 },
+    [yearBlock]
+  );
+
+  const isQuarterMode = ['Q1', 'Q2', 'Q3', 'Q4'].includes(selectedQuarter);
+  const qIdx = isQuarterMode ? Number(selectedQuarter.slice(1)) - 1 : -1;
+
+  const visibleRows = useMemo(() => {
+    if (!isQuarterMode) return rawRows;
+    return rawRows.filter((r) => (r.quarters?.[qIdx] || 0) > 0);
+  }, [rawRows, isQuarterMode, qIdx]);
+
+  const barData = useMemo(() => {
+    return visibleRows
+      .map((r) => ({
+        recruiter: r.recruiter,
+        value: isQuarterMode ? (r.quarters?.[qIdx] || 0) : (r.total || 0),
+        months: r.months || [],
+        quarters: r.quarters || [],
+      }))
+      .filter((r) => r.value > 0)
+      .sort((a, b) => b.value - a.value || a.recruiter.localeCompare(b.recruiter, 'ru'));
+  }, [visibleRows, isQuarterMode, qIdx]);
+
+  const qBg = isDarkMode ? 'rgba(16, 185, 129, 0.14)' : '#ecfdf5';
+  const totalBg = isDarkMode ? 'rgba(16, 185, 129, 0.24)' : '#d1fae5';
+  const qText = isDarkMode ? '#34d399' : '#047857';
+  const zeroText = isDarkMode ? '#4b5563' : '#cbd5e1';
+
+  const renderCount = (v, isSummary = false) => {
+    if (!v) {
+      return (
+        <span style={{ color: isSummary ? qText : zeroText, fontWeight: isSummary ? 700 : 400 }}>
+          0
+        </span>
+      );
+    }
+    return (
+      <span style={{ fontWeight: isSummary ? 700 : 500, color: isSummary ? qText : T.text }}>
+        {v}
+      </span>
+    );
+  };
+
+  const columns = useMemo(() => {
+    const base = [
+      {
+        title: 'ФИО рекрутера',
+        dataIndex: 'recruiter',
+        key: 'recruiter',
+        width: isMobile ? 135 : 210,
+        fixed: 'left',
+        render: (text) => <span style={{ fontWeight: 600 }}>{text}</span>,
+      },
+    ];
+
+    if (isQuarterMode) {
+      const mStart = qIdx * 3;
+      for (let offset = 0; offset < 3; offset++) {
+        const m = mStart + offset;
+        base.push({
+          title: CLOSED_MONTH_FULL_RU[m],
+          key: `m_${m}`,
+          align: 'center',
+          width: 95,
+          render: (_, record) => renderCount(record.months?.[m] || 0, false),
+        });
+      }
+      base.push({
+        title: `${qIdx + 1}Q`,
+        key: `q_${qIdx}`,
+        align: 'center',
+        width: 95,
+        onCell: () => ({ style: { background: totalBg } }),
+        render: (_, record) => renderCount(record.quarters?.[qIdx] || 0, true),
+      });
+      return base;
+    }
+
+    for (let qi = 0; qi < 4; qi++) {
+      for (let offset = 0; offset < 3; offset++) {
+        const m = qi * 3 + offset;
+        base.push({
+          title: CLOSED_MONTH_SHORT_RU[m],
+          key: `m_${m}`,
+          align: 'center',
+          width: 56,
+          render: (_, record) => renderCount(record.months?.[m] || 0, false),
+        });
+      }
+      base.push({
+        title: `${qi + 1}Q`,
+        key: `q_${qi}`,
+        align: 'center',
+        width: 62,
+        onCell: () => ({ style: { background: qBg } }),
+        render: (_, record) => renderCount(record.quarters?.[qi] || 0, true),
+      });
+    }
+
+    base.push({
+      title: 'Итого',
+      key: 'total',
+      align: 'center',
+      width: 78,
+      onCell: () => ({ style: { background: totalBg } }),
+      render: (_, record) => renderCount(record.total || 0, true),
+    });
+
+    return base;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMobile, isQuarterMode, qIdx, isDarkMode]);
+
+  const bannerTitle = isQuarterMode
+    ? `Закрытые вакансии по рекрутерам — ${activeYear} (${qIdx + 1}Q)`
+    : `Закрытые вакансии по рекрутерам — ${activeYear}`;
+
+  const yearOptions = (years.length ? years : [activeYear]).map((y) => ({
+    value: y,
+    label: String(y),
+  }));
+
+  return (
+    <Card
+      style={CS}
+      bodyStyle={{ padding: '14px 18px' }}
+      headStyle={CHS}
+      title={
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <CheckOutlined style={{ color: T.green }} />
+          <span>Закрытые вакансии по рекрутерам</span>
+        </div>
+      }
+      extra={
+        <Space size={8} wrap>
+          <Select
+            size="small"
+            value={activeYear}
+            onChange={setSelectedYear}
+            options={yearOptions}
+            style={{ width: 82 }}
+          />
+          <Radio.Group
+            size="small"
+            value={selectedQuarter}
+            onChange={(e) => setSelectedQuarter(e.target.value)}
+            buttonStyle="solid"
+          >
+            <Radio.Button value="Q1">1Q</Radio.Button>
+            <Radio.Button value="Q2">2Q</Radio.Button>
+            <Radio.Button value="Q3">3Q</Radio.Button>
+            <Radio.Button value="Q4">4Q</Radio.Button>
+            <Radio.Button value="all">Год</Radio.Button>
+          </Radio.Group>
+          <Button
+            size="small"
+            icon={<DownloadOutlined />}
+            onClick={() => onExportExcel?.(activeYear, selectedQuarter)}
+            loading={exportLoading}
+            style={{ borderRadius: 6, fontSize: 12, fontWeight: 500 }}
+          >
+            Экспорт в Excel
+          </Button>
+          <Radio.Group
+            size="small"
+            value={viewMode}
+            onChange={(e) => setViewMode(e.target.value)}
+            buttonStyle="solid"
+          >
+            <Radio.Button value="table">Таблица</Radio.Button>
+            <Radio.Button value="chart">График</Radio.Button>
+          </Radio.Group>
+          <FormulaButton chartKey="closed_by_recruiter" onOpen={onFormulaClick} isMobile={isMobile} />
+        </Space>
+      }
+    >
+      {viewMode === 'table' ? (
+        !visibleRows.length ? (
+          <NoData text="Нет закрытых вакансий за выбранный период" />
+        ) : (
+          <div>
+            <div style={{
+              background: isDarkMode ? '#0d4a44' : '#0f766e',
+              color: '#ffffff',
+              fontWeight: 600,
+              fontSize: 15,
+              textAlign: 'center',
+              padding: '10px 16px',
+              borderRadius: '6px 6px 0 0',
+            }}>
+              {bannerTitle}
+            </div>
+            <Table
+              size="small"
+              bordered
+              pagination={false}
+              columns={columns}
+              dataSource={visibleRows.map((r, i) => ({ ...r, key: r.recruiter || i }))}
+              scroll={{ x: 'max-content' }}
+              summary={() => (
+                <Table.Summary fixed>
+                  <Table.Summary.Row style={{
+                    background: isDarkMode ? '#262930' : '#f8f9fa',
+                    fontWeight: 700,
+                    borderTop: '2px solid #595959',
+                  }}>
+                    <Table.Summary.Cell index={0}><Text strong>Итого</Text></Table.Summary.Cell>
+                    {isQuarterMode ? (
+                      <>
+                        {[0, 1, 2].map((offset) => (
+                          <Table.Summary.Cell key={offset} index={offset + 1} align="center">
+                            <Text strong>{rawTotals.months?.[qIdx * 3 + offset] || 0}</Text>
+                          </Table.Summary.Cell>
+                        ))}
+                        <Table.Summary.Cell
+                          index={4}
+                          align="center"
+                          style={{ background: totalBg, borderBottom: `3px double ${qText}` }}
+                        >
+                          <Text strong style={{ color: qText, fontSize: 13 }}>
+                            {rawTotals.quarters?.[qIdx] || 0}
+                          </Text>
+                        </Table.Summary.Cell>
+                      </>
+                    ) : (
+                      <>
+                        {[0, 1, 2, 3].map((qi) => (
+                          <React.Fragment key={qi}>
+                            {[0, 1, 2].map((offset) => (
+                              <Table.Summary.Cell key={`${qi}_${offset}`} index={qi * 4 + offset + 1} align="center">
+                                <Text strong>{rawTotals.months?.[qi * 3 + offset] || 0}</Text>
+                              </Table.Summary.Cell>
+                            ))}
+                            <Table.Summary.Cell
+                              key={`q_${qi}`}
+                              index={qi * 4 + 4}
+                              align="center"
+                              style={{ background: qBg }}
+                            >
+                              <Text strong style={{ color: qText }}>
+                                {rawTotals.quarters?.[qi] || 0}
+                              </Text>
+                            </Table.Summary.Cell>
+                          </React.Fragment>
+                        ))}
+                        <Table.Summary.Cell
+                          index={17}
+                          align="center"
+                          style={{ background: totalBg, borderBottom: `3px double ${qText}` }}
+                        >
+                          <Text strong style={{ color: qText, fontSize: 13 }}>
+                            {rawTotals.total || 0}
+                          </Text>
+                        </Table.Summary.Cell>
+                      </>
+                    )}
+                  </Table.Summary.Row>
+                </Table.Summary>
+              )}
+            />
+          </div>
+        )
+      ) : (
+        !barData.length ? (
+          <NoData text="Нет закрытых вакансий за выбранный период" />
+        ) : (
+          <ResponsiveContainer width="100%" height={Math.max(220, barData.length * 38 + 24)}>
+            <BarChart
+              data={barData}
+              layout="vertical"
+              barSize={18}
+              margin={{ top: 4, right: isMobile ? 24 : 64, bottom: 4, left: 8 }}
+            >
+              <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke={isDarkMode ? '#2c3038' : '#f0f0f0'} />
+              <XAxis
+                type="number"
+                allowDecimals={false}
+                axisLine={false}
+                tickLine={false}
+                style={{ fontSize: FS_AXIS_NUM, fill: T.muted }}
+                domain={[0, (dataMax) => Math.max(1, Math.ceil((barData[0]?.value || dataMax) * 1.18))]}
+              />
+              <YAxis
+                type="category"
+                dataKey="recruiter"
+                width={isMobile ? 110 : 190}
+                axisLine={false}
+                tickLine={false}
+                style={{ fontSize: FS_AXIS_LABEL, fill: T.sub }}
+              />
+              <RTooltip
+                cursor={{ fill: 'rgba(128,128,128,0.12)' }}
+                content={({ active, payload, label }) => {
+                  if (!active || !payload?.length) return null;
+                  const item = payload[0].payload || {};
+                  const breakdown = isQuarterMode
+                    ? [0, 1, 2].map((off) => `${CLOSED_MONTH_FULL_RU[qIdx * 3 + off]}: ${item.months?.[qIdx * 3 + off] || 0}`).join(' · ')
+                    : [0, 1, 2, 3].map((qi) => `${qi + 1}Q: ${item.quarters?.[qi] || 0}`).join(' · ');
+                  return (
+                    <div style={{
+                      background: 'var(--card-bg)',
+                      border: `1px solid ${T.border}`,
+                      borderRadius: 8,
+                      padding: '8px 12px',
+                      fontSize: 12,
+                      boxShadow: '0 4px 12px rgba(0,0,0,.1)',
+                    }}>
+                      <div style={{ fontWeight: 600, marginBottom: 4 }}>{label}</div>
+                      <div style={{ color: T.sub }}>
+                        Закрыто ({isQuarterMode ? `${qIdx + 1}Q ${activeYear}` : activeYear}):{' '}
+                        <b style={{ color: T.green }}>{item.value}</b>
+                      </div>
+                      <div style={{ color: T.muted, fontSize: 11, marginTop: 3 }}>{breakdown}</div>
+                    </div>
+                  );
+                }}
+              />
+              <Bar dataKey="value" fill="#10b981" radius={[0, 5, 5, 0]}>
+                <LabelList
+                  dataKey="value"
+                  position="right"
+                  style={{ fontWeight: 700, fontSize: FS_BAR_VAL, fill: T.text }}
+                />
               </Bar>
             </BarChart>
           </ResponsiveContainer>
@@ -1776,6 +2170,7 @@ export default function DashboardsPage() {
   const [groupBy,        setGroupBy]       = useState(() => savedDashboardsFilters?.groupBy ?? 'it_role');
 
   const [exportingRecruiterLoad, setExportingRecruiterLoad] = useState(false);
+  const [exportingClosedByRecruiter, setExportingClosedByRecruiter] = useState(false);
   const [exportingIvakhinStatuses, setExportingIvakhinStatuses] = useState(false);
 
   // Active formula modal
@@ -1923,6 +2318,33 @@ export default function DashboardsPage() {
     }
   };
 
+  const handleExportClosedByRecruiter = async (yearArg, quarterArg = 'all') => {
+    setExportingClosedByRecruiter(true);
+    try {
+      const params = buildParams();
+      if (yearArg) params.append('year', String(yearArg));
+      if (quarterArg) params.append('quarter', String(quarterArg));
+      const res = await api.get(`/dashboards/export/closed-by-recruiter?${params.toString()}`, {
+        responseType: 'blob',
+      });
+      const url = window.URL.createObjectURL(new Blob([res.data]));
+      const link = document.createElement('a');
+      link.href = url;
+      const qSlug = String(quarterArg || 'all').toLowerCase();
+      link.setAttribute('download', `closed_vacancies_by_recruiter_${yearArg || dayjs().year()}_${qSlug}.xlsx`);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      message.success('Файл успешно выгружен');
+    } catch (err) {
+      console.error('Export error:', err);
+      message.error('Ошибка при выгрузке в Excel');
+    } finally {
+      setExportingClosedByRecruiter(false);
+    }
+  };
+
   const handleExportIvakhinStatuses = async () => {
     setExportingIvakhinStatuses(true);
     try {
@@ -2005,6 +2427,7 @@ export default function DashboardsPage() {
   const chart8 = data?.chart8_recruiter_load || [];
   const recruiterMatrix = data?.recruiter_load_matrix || [];
   const recruiterTotals = data?.recruiter_load_totals || {};
+  const chartClosedByRecruiter = data?.chart_closed_by_recruiter || null;
   const chartLevels      = data?.chart_levels      || [];
   const chartReplacement = data?.chart_replacement || [];
   const chartEmployment  = data?.chart_employment  || [];
@@ -2090,6 +2513,15 @@ export default function DashboardsPage() {
         onFormulaClick={setActiveFormulaKey}
         onExportExcel={handleExportRecruiterLoad}
         exportLoading={exportingRecruiterLoad}
+      />
+    ),
+    closed_by_recruiter: () => (
+      <ClosedByRecruiterCard
+        data={chartClosedByRecruiter}
+        isMobile={isMobile}
+        onFormulaClick={setActiveFormulaKey}
+        onExportExcel={handleExportClosedByRecruiter}
+        exportLoading={exportingClosedByRecruiter}
       />
     ),
     ivakhin_statuses: () => (

@@ -1025,6 +1025,7 @@ async def test_entire_rms_system_from_zero_all_roles_and_modules(full_system_ctx
     # Recruiter blocked (403)
     assert (await client.get("/api/dashboards/metrics", headers=_auth_hdr(rec_a_tok))).status_code == 403
     assert (await client.get("/api/dashboards/export/recruiter-load", headers=_auth_hdr(rec_a_tok))).status_code == 403
+    assert (await client.get("/api/dashboards/export/closed-by-recruiter", headers=_auth_hdr(rec_a_tok))).status_code == 403
     assert (await client.get("/api/dashboards/export/ivakhin-statuses", headers=_auth_hdr(rec_a_tok))).status_code == 403
 
     # Test Fix A (dictionary cache invalidation): fetch metrics, add NEW finalist rejection reason -> immediately visible!
@@ -1161,6 +1162,32 @@ async def test_entire_rms_system_from_zero_all_roles_and_modules(full_system_ctx
 
     ivk_xl = await client.get("/api/dashboards/export/ivakhin-statuses", headers=_auth_hdr(sa_tok))
     assert ivk_xl.status_code == 200
+
+    # Verify chart_closed_by_recruiter structure, exact parity with closed count, and Excel exports (full year & quarter)
+    cbr = dash["chart_closed_by_recruiter"]
+    cbr_year = cbr["default_year"]
+    assert cbr_year in cbr["years"]
+    cbr_blk = cbr["by_year"][str(cbr_year)]
+    assert cbr_blk["totals"]["total"] == dash["chart2_open_closed"]["closed"] == 1
+    assert len(cbr_blk["rows"]) == 1 and cbr_blk["rows"][0]["recruiter"] == rec_a["full_name"]
+    closed_dt = date.fromisoformat(v3_closed["close_date"])
+    closed_q = (closed_dt.month - 1) // 3 + 1
+    assert cbr_blk["rows"][0]["months"][closed_dt.month - 1] == 1
+    assert cbr_blk["rows"][0]["quarters"][closed_q - 1] == 1
+
+    cbr_xl_all = await client.get(f"/api/dashboards/export/closed-by-recruiter?year={cbr_year}&quarter=all", headers=_auth_hdr(sa_tok))
+    assert cbr_xl_all.status_code == 200
+    ws_cbr_all = openpyxl.load_workbook(io.BytesIO(cbr_xl_all.content)).active
+    cbr_all_hdrs = [ws_cbr_all.cell(2, c).value for c in range(1, ws_cbr_all.max_column + 1)]
+    assert len(cbr_all_hdrs) == 18 and cbr_all_hdrs[-1] == "Итого за год"
+    assert ws_cbr_all.cell(ws_cbr_all.max_row, 18).value == 1
+
+    cbr_xl_q = await client.get(f"/api/dashboards/export/closed-by-recruiter?year={cbr_year}&quarter=Q{closed_q}", headers=_auth_hdr(sa_tok))
+    assert cbr_xl_q.status_code == 200
+    ws_cbr_q = openpyxl.load_workbook(io.BytesIO(cbr_xl_q.content)).active
+    cbr_q_hdrs = [ws_cbr_q.cell(2, c).value for c in range(1, ws_cbr_q.max_column + 1)]
+    assert len(cbr_q_hdrs) == 5 and cbr_q_hdrs[-1] == f"{closed_q}Q"
+    assert ws_cbr_q.cell(ws_cbr_q.max_row, 5).value == 1
 
     # =========================================================================
     # 8. HISTORY & OFFERS TAB (/api/events/* — BOTH SUB-TABS)

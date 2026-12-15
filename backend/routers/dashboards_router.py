@@ -531,6 +531,258 @@ def generate_recruiter_load_excel(matrix: list[dict], totals: dict) -> BytesIO:
     return output
 
 
+_CLOSED_MONTH_FULL_RU = [
+    "Январь", "Февраль", "Март",
+    "Апрель", "Май", "Июнь",
+    "Июль", "Август", "Сентябрь",
+    "Октябрь", "Ноябрь", "Декабрь",
+]
+_CLOSED_MONTH_SHORT_RU = [
+    "Янв", "Фев", "Мар",
+    "Апр", "Май", "Июн",
+    "Июл", "Авг", "Сен",
+    "Окт", "Ноя", "Дек",
+]
+
+
+def _calculate_closed_by_recruiter(
+    vacs,
+    user_name_map: dict[int, str],
+    eff_status_fn,
+    dt_start: Optional[_date] = None,
+    dt_end: Optional[_date] = None,
+) -> dict:
+    """
+    Закрытые вакансии по основному рекрутеру с помесячной и квартальной разбивкой по годам.
+    Учитывается только основной рекрутер (без дублирования на доп. рекрутеров),
+    чтобы строка «Итого» точно совпадала с общим числом закрытых вакансий.
+    """
+    today_local = _local_today()
+    UNASSIGNED_LABEL = "Без рекрутера"
+
+    # year -> recruiter_name -> [12 month counts]
+    year_rec_months: dict[int, dict[str, list[int]]] = {}
+    for v in vacs:
+        if eff_status_fn(v) != "Закрыта" or not v.close_date:
+            continue
+        y = v.close_date.year
+        m_idx = v.close_date.month - 1
+        rec_name = user_name_map.get(v.recruiter_id, f"ID {v.recruiter_id}") if v.recruiter_id else UNASSIGNED_LABEL
+        rec_map = year_rec_months.setdefault(y, {})
+        if rec_name not in rec_map:
+            rec_map[rec_name] = [0] * 12
+        rec_map[rec_name][m_idx] += 1
+
+    years = sorted(year_rec_months.keys(), reverse=True)
+    if dt_end or dt_start:
+        pref_year = (dt_end or dt_start).year
+    else:
+        pref_year = today_local.year
+
+    if pref_year in year_rec_months:
+        default_year = pref_year
+    elif years:
+        default_year = years[0]
+    else:
+        default_year = pref_year
+
+    default_quarter = "all"
+    if dt_start and dt_end and dt_start.year == dt_end.year:
+        q_start = (dt_start.month - 1) // 3 + 1
+        q_end = (dt_end.month - 1) // 3 + 1
+        if q_start == q_end:
+            default_quarter = f"Q{q_start}"
+
+    def _rec_sort_key(item: dict) -> tuple:
+        name = item["recruiter"]
+        return (1 if name == UNASSIGNED_LABEL else 0, name.lower())
+
+    by_year: dict[str, dict] = {}
+    for y in years:
+        rec_map = year_rec_months[y]
+        rows = []
+        tot_months = [0] * 12
+        for rec_name, m_arr in rec_map.items():
+            q_arr = [
+                sum(m_arr[0:3]),
+                sum(m_arr[3:6]),
+                sum(m_arr[6:9]),
+                sum(m_arr[9:12]),
+            ]
+            total_y = sum(m_arr)
+            if total_y <= 0:
+                continue
+            for idx in range(12):
+                tot_months[idx] += m_arr[idx]
+            rows.append({
+                "recruiter": rec_name,
+                "months": m_arr,
+                "quarters": q_arr,
+                "total": total_y,
+            })
+        rows.sort(key=_rec_sort_key)
+        tot_quarters = [
+            sum(tot_months[0:3]),
+            sum(tot_months[3:6]),
+            sum(tot_months[6:9]),
+            sum(tot_months[9:12]),
+        ]
+        by_year[str(y)] = {
+            "rows": rows,
+            "totals": {
+                "recruiter": "Итого",
+                "months": tot_months,
+                "quarters": tot_quarters,
+                "total": sum(tot_months),
+            },
+        }
+
+    return {
+        "default_year": default_year,
+        "default_quarter": default_quarter,
+        "years": years,
+        "by_year": by_year,
+    }
+
+
+def generate_closed_by_recruiter_excel(
+    data: dict,
+    year: Optional[int] = None,
+    quarter: Optional[str] = "all",
+) -> BytesIO:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Закрытые по рекрутерам"
+    ws.views.sheetView[0].showGridLines = True
+
+    q_norm = (quarter or "all").strip().upper()
+    if q_norm not in ("Q1", "Q2", "Q3", "Q4"):
+        q_norm = "ALL"
+
+    target_year = year or data.get("default_year") or _local_today().year
+    year_block = (data.get("by_year") or {}).get(str(target_year))
+    if not year_block and data.get("years"):
+        target_year = data["years"][0]
+        year_block = data["by_year"].get(str(target_year))
+
+    rows_raw = (year_block or {}).get("rows", [])
+    totals_raw = (year_block or {}).get("totals", {
+        "recruiter": "Итого", "months": [0] * 12, "quarters": [0] * 4, "total": 0,
+    })
+
+    if q_norm in ("Q1", "Q2", "Q3", "Q4"):
+        q_idx = int(q_norm[1]) - 1
+        m_indices = [q_idx * 3, q_idx * 3 + 1, q_idx * 3 + 2]
+        headers = ["ФИО рекрутера"] + [_CLOSED_MONTH_FULL_RU[m] for m in m_indices] + [f"{q_idx + 1}Q"]
+        title_text = f"Закрытые вакансии по рекрутерам — {target_year} ({q_idx + 1}Q)"
+        filtered_rows = [r for r in rows_raw if (r["quarters"][q_idx] or 0) > 0]
+        summary_col_indices = {5}
+    else:
+        headers = [
+            "ФИО рекрутера",
+            "Янв", "Фев", "Мар", "1Q",
+            "Апр", "Май", "Июн", "2Q",
+            "Июл", "Авг", "Сен", "3Q",
+            "Окт", "Ноя", "Дек", "4Q",
+            "Итого за год",
+        ]
+        title_text = f"Закрытые вакансии по рекрутерам — {target_year}"
+        filtered_rows = rows_raw
+        summary_col_indices = {5, 9, 13, 17, 18}
+
+    total_cols = len(headers)
+    end_col_letter = openpyxl.utils.get_column_letter(total_cols)
+    ws.merge_cells(f"A1:{end_col_letter}1")
+    t_cell = ws["A1"]
+    t_cell.value = title_text
+    t_cell.font = Font(name="Calibri", size=13, bold=True, color="FFFFFF")
+    t_cell.fill = PatternFill(start_color="0F766E", end_color="0F766E", fill_type="solid")
+    t_cell.alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[1].height = 28
+
+    thin_side = Side(style="thin", color="CCCCCC")
+    data_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+    double_bottom_border = Border(
+        top=Side(style="thin", color="000000"),
+        bottom=Side(style="double", color="000000"),
+        left=thin_side,
+        right=thin_side,
+    )
+    q_fill = PatternFill(start_color="D1FAE5", end_color="D1FAE5", fill_type="solid")
+    yr_fill = PatternFill(start_color="A7F3D0", end_color="A7F3D0", fill_type="solid")
+
+    for col_idx, h in enumerate(headers, 1):
+        c = ws.cell(row=2, column=col_idx, value=h)
+        c.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+        c.fill = PatternFill(
+            start_color="059669" if col_idx in summary_col_indices else "475569",
+            end_color="059669" if col_idx in summary_col_indices else "475569",
+            fill_type="solid",
+        )
+        c.alignment = Alignment(horizontal="center" if col_idx > 1 else "left", vertical="center", wrap_text=True)
+        c.border = data_border
+    ws.row_dimensions[2].height = 26
+
+    def _row_values(entry: dict) -> list[int]:
+        if q_norm in ("Q1", "Q2", "Q3", "Q4"):
+            q_i = int(q_norm[1]) - 1
+            m_ids = [q_i * 3, q_i * 3 + 1, q_i * 3 + 2]
+            return [entry["months"][m] for m in m_ids] + [entry["quarters"][q_i]]
+        vals = []
+        for q_i in range(4):
+            for m in range(q_i * 3, q_i * 3 + 3):
+                vals.append(entry["months"][m])
+            vals.append(entry["quarters"][q_i])
+        vals.append(entry["total"])
+        return vals
+
+    for row_idx, r in enumerate(filtered_rows, 3):
+        ws.row_dimensions[row_idx].height = 20
+        c_rec = ws.cell(row=row_idx, column=1, value=r["recruiter"])
+        c_rec.font = Font(name="Calibri", size=10)
+        c_rec.alignment = Alignment(horizontal="left", vertical="center")
+        c_rec.border = data_border
+
+        for col_idx, val in enumerate(_row_values(r), 2):
+            is_sum = col_idx in summary_col_indices
+            cell = ws.cell(row=row_idx, column=col_idx, value=val if (val > 0 or is_sum) else 0)
+            cell.font = Font(name="Calibri", size=10, bold=is_sum)
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            cell.border = data_border
+            if col_idx == total_cols and q_norm == "ALL":
+                cell.fill = yr_fill
+            elif is_sum:
+                cell.fill = q_fill
+
+    tot_row = len(filtered_rows) + 3
+    ws.row_dimensions[tot_row].height = 22
+    c_tot_lbl = ws.cell(row=tot_row, column=1, value="Итого")
+    c_tot_lbl.font = Font(name="Calibri", size=10, bold=True)
+    c_tot_lbl.alignment = Alignment(horizontal="left", vertical="center")
+    c_tot_lbl.border = double_bottom_border
+
+    for col_idx, val in enumerate(_row_values(totals_raw), 2):
+        is_sum = col_idx in summary_col_indices
+        cell = ws.cell(row=tot_row, column=col_idx, value=val)
+        cell.font = Font(name="Calibri", size=10, bold=True)
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.border = double_bottom_border
+        if col_idx == total_cols and q_norm == "ALL":
+            cell.fill = yr_fill
+        elif is_sum:
+            cell.fill = q_fill
+
+    ws.column_dimensions["A"].width = 28
+    for col_idx in range(2, total_cols + 1):
+        letter = openpyxl.utils.get_column_letter(col_idx)
+        ws.column_dimensions[letter].width = 14 if (col_idx == total_cols and q_norm == "ALL") else (12 if q_norm != "ALL" else 7.5)
+
+    output = BytesIO()
+    wb.save(output)
+    output.seek(0)
+    return output
+
+
 IVAKHIN_PREFERRED_BLOCKS = [
     "эксплуатация",
     "блокразвитиеит",
@@ -1165,6 +1417,14 @@ async def get_dashboard_metrics(
         f_recruiters=f_recruiters,
     )
 
+    chart_closed_by_recruiter = _calculate_closed_by_recruiter(
+        vacs,
+        user_name_map,
+        eff_status_fn=get_effective_status,
+        dt_start=dt_start,
+        dt_end=dt_end,
+    )
+
     # Levels, Replacement, Employment
     lvl_cnt: Counter = Counter()
     for v in vacs:
@@ -1497,8 +1757,9 @@ async def get_dashboard_metrics(
         "chart6_statuses":         chart6,
         "chart7_jo_rate":          chart7,
         "chart8_recruiter_load":   chart8,
-        "recruiter_load_matrix":   recruiter_load_matrix,
-        "recruiter_load_totals":   recruiter_load_totals,
+        "recruiter_load_matrix":     recruiter_load_matrix,
+        "recruiter_load_totals":     recruiter_load_totals,
+        "chart_closed_by_recruiter": chart_closed_by_recruiter,
         "chart_levels":            chart_levels,
         "chart_replacement":       chart_replacement,
         "chart_employment":        chart_employment,
@@ -1695,4 +1956,104 @@ async def export_ivakhin_statuses(
         excel_stream,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="vacancies_by_status_ivakhin.xlsx"'},
+    )
+
+
+@router.get("/export/closed-by-recruiter")
+async def export_closed_by_recruiter(
+    start_date:         Optional[str] = Query(None),
+    end_date:           Optional[str] = Query(None),
+    it_role_ids:        Optional[str] = Query(None),
+    level_ids:          Optional[str] = Query(None),
+    admin_manager_ids:  Optional[str] = Query(None),
+    project_ids:        Optional[str] = Query(None),
+    recruiter_ids:      Optional[str] = Query(None),
+    block_ids:          Optional[str] = Query(None),
+    status_ids:         Optional[str] = Query(None),
+    vacancy_ids:        Optional[str] = Query(None),
+    block_id:           Optional[int] = Query(None),
+    project_id:         Optional[int] = Query(None),
+    year:               Optional[int] = Query(None),
+    quarter:            Optional[str] = Query("all"),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role not in (UserRole.ADMIN, UserRole.SUPERADMIN):
+        raise HTTPException(
+            status_code=403,
+            detail="Доступ к дашбордам разрешен только администраторам и супер-администраторам",
+        )
+
+    flt = _parse_dashboard_filters(
+        start_date, end_date, it_role_ids, level_ids, admin_manager_ids,
+        project_ids, recruiter_ids, block_ids, status_ids, vacancy_ids,
+        block_id, project_id,
+    )
+    dt_start, dt_end = flt["dt_start"], flt["dt_end"]
+    f_it_roles = flt["f_it_roles"]
+    f_levels = flt["f_levels"]
+    f_admin_mgrs = flt["f_admin_mgrs"]
+    f_projects = flt["f_projects"]
+    f_recruiters = flt["f_recruiters"]
+    f_blocks = flt["f_blocks"]
+    f_statuses = flt["f_statuses"]
+    f_vac_tokens = flt["f_vac_tokens"]
+
+    status_map = await _dict_map(db, DictionaryType.VACANCY_STATUS)
+    hold_intervals = await _load_hold_intervals(db)
+
+    all_vacs = (await db.execute(
+        select(
+            Vacancy.id, Vacancy.vacancy_id, Vacancy.status_id,
+            Vacancy.block_id, Vacancy.project_id,
+            Vacancy.it_role_id, Vacancy.level_id,
+            Vacancy.admin_manager_id, Vacancy.recruiter_id,
+            Vacancy.co_recruiter_id,
+            Vacancy.open_date, Vacancy.close_date,
+            Vacancy.status_changed_at, Vacancy.quantity,
+        )
+    )).all()
+
+    cutoff_date = dt_end or _local_today()
+    active_delegations = await _load_active_delegations(db, cutoff_date)
+    user_name_map, _ = await _load_recruiters_lookup(db, all_vacs, active_delegations)
+    all_pk_strs = {str(v.id) for v in all_vacs}
+    allowed_status_names = (
+        {status_map[sid] for sid in f_statuses if sid in status_map}
+        if f_statuses else None
+    )
+
+    eff_cache = {
+        v.id: _compute_effective_status(v, dt_start, dt_end, status_map, hold_intervals)
+        for v in all_vacs
+    }
+
+    filtered_vacs = [
+        v for v in all_vacs
+        if eff_cache.get(v.id) is not None and
+        (not f_vac_tokens or _matches_vac_tokens(v, f_vac_tokens, all_pk_strs)) and
+        (not f_it_roles or v.it_role_id in f_it_roles) and
+        (not f_levels or v.level_id in f_levels) and
+        (not f_admin_mgrs or v.admin_manager_id in f_admin_mgrs) and
+        (not f_projects or v.project_id in f_projects) and
+        (not f_recruiters or v.recruiter_id in f_recruiters) and
+        (not f_blocks or v.block_id in f_blocks) and
+        (allowed_status_names is None or eff_cache.get(v.id) in allowed_status_names)
+    ]
+
+    closed_data = _calculate_closed_by_recruiter(
+        filtered_vacs,
+        user_name_map,
+        eff_status_fn=lambda v: eff_cache.get(v.id),
+        dt_start=dt_start,
+        dt_end=dt_end,
+    )
+    excel_stream = generate_closed_by_recruiter_excel(closed_data, year=year, quarter=quarter)
+    q_slug = (quarter or "all").strip().lower()
+    yr_slug = year or closed_data.get("default_year") or _local_today().year
+    filename = f"closed_vacancies_by_recruiter_{yr_slug}_{q_slug}.xlsx"
+    return StreamingResponse(
+        excel_stream,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
