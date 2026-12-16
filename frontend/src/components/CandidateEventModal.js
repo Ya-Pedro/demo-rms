@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Modal,
   Form,
@@ -63,6 +63,13 @@ const parseSingleReason = (val) => {
   return s || undefined;
 };
 
+const isInternalTransferSource = (sourcesOptions, srcId) => {
+  if (!srcId) return false;
+  const src = (sourcesOptions || []).find((s) => s.id === srcId);
+  const val = (src?.value || '').trim().toLowerCase();
+  return val.includes('внутренний перевод');
+};
+
 const CandidateEventModal = ({
   open,
   onCancel,
@@ -72,6 +79,7 @@ const CandidateEventModal = ({
   vacanciesOptions = [],
   recruitersOptions = [],
   sourcesOptions = [],
+  internalTransferOptions = [],
   rejectionReasonsOptions = [],
   finalistRejectionReasonsOptions = [],
   stagesOptions = CANDIDATE_STAGE_OPTIONS,
@@ -84,9 +92,12 @@ const CandidateEventModal = ({
   const { token } = theme.useToken();
   const [form] = Form.useForm();
   const [saving, setSaving] = useState(false);
+  const sourcesRef = useRef(sourcesOptions);
+  sourcesRef.current = sourcesOptions;
 
   const selectedVacId = Form.useWatch('vacancy_id', form);
   const selectedStage = Form.useWatch('stage', form);
+  const selectedSourceId = Form.useWatch('source_id', form);
 
   const isEdit = Boolean(initialEvent?.id);
   const isRecruiter = currentUser?.role === 'recruiter';
@@ -96,6 +107,8 @@ const CandidateEventModal = ({
   const isRejectionStage = (st) => isOfferRejectionStage(st) || isFinalistRejectionStage(st);
   const showRejectionReason = isRejectionStage(selectedStage);
   const isFinalistRejection = isFinalistRejectionStage(selectedStage);
+
+  const showInternalTransfer = isInternalTransferSource(sourcesOptions, selectedSourceId);
 
   const stageItems = (stagesOptions || CANDIDATE_STAGE_OPTIONS).map((s) =>
     typeof s === 'string' ? { value: s, label: s } : s
@@ -134,6 +147,11 @@ const CandidateEventModal = ({
         recommender_name: initialEvent.recommender_name,
         city_text: initialEvent.city_text,
         source_id: initialEvent.source_id,
+        internal_transfer_id:
+          initialEvent.internal_transfer_id ??
+          (isInternalTransferSource(sourcesRef.current, initialEvent.source_id)
+            ? (presetVacancy?.internal_transfer_id ?? undefined)
+            : undefined),
         salary_gross: initialEvent.salary_gross,
         owner_recruiter_id: initialEvent.owner_recruiter_id,
         stage:
@@ -161,6 +179,7 @@ const CandidateEventModal = ({
       recommender_name: fromReport ? '' : (v?.recommender_name || ''),
       city_text: fromReport ? '' : (v?.city_text || v?.city?.value || ''),
       source_id: fromReport ? undefined : (v?.source_id || undefined),
+      internal_transfer_id: fromReport ? undefined : (v?.internal_transfer_id || undefined),
       salary_gross: fromReport ? undefined : (v?.salary_gross || undefined),
       owner_recruiter_id: defaultOwner,
       stage: presetReason ? 'Отказ от оффера' : 'Оффер',
@@ -183,6 +202,9 @@ const CandidateEventModal = ({
     }
     if (!form.getFieldValue('source_id') && vac.source_id) {
       patch.source_id = vac.source_id;
+    }
+    if (!form.getFieldValue('internal_transfer_id') && vac.internal_transfer_id) {
+      patch.internal_transfer_id = vac.internal_transfer_id;
     }
     if (!form.getFieldValue('salary_gross') && vac.salary_gross) {
       patch.salary_gross = vac.salary_gross;
@@ -214,6 +236,9 @@ const CandidateEventModal = ({
         recommender_name: values.recommender_name?.trim() || null,
         city_text: values.city_text?.trim() || null,
         source_id: values.source_id ?? null,
+        internal_transfer_id: isInternalTransferSource(sourcesOptions, values.source_id)
+          ? (values.internal_transfer_id ?? null)
+          : null,
         salary_gross: values.salary_gross ?? null,
         ...(isRecruiter ? {} : { owner_recruiter_id: values.owner_recruiter_id ?? null }),
         stage: values.stage,
@@ -310,6 +335,9 @@ const CandidateEventModal = ({
         onValuesChange={(changed) => {
           if ('stage' in changed) {
             form.setFieldValue('offer_rejection_reason', undefined);
+          }
+          if ('source_id' in changed && !isInternalTransferSource(sourcesOptions, changed.source_id)) {
+            form.setFieldValue('internal_transfer_id', undefined);
           }
         }}
       >
@@ -413,6 +441,25 @@ const CandidateEventModal = ({
             </Form.Item>
           </Col>
         </Row>
+
+        {showInternalTransfer && (
+          <Form.Item
+            name="internal_transfer_id"
+            label="Внутренний перевод"
+            rules={[{ required: true, message: 'Выберите тип внутреннего перевода' }]}
+          >
+            <Select
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder="Выберите тип внутреннего перевода"
+              options={(internalTransferOptions || []).map((item) => ({
+                value: item.id,
+                label: item.value,
+              }))}
+            />
+          </Form.Item>
+        )}
 
         <Row gutter={12}>
           <Col xs={24} sm={12}>

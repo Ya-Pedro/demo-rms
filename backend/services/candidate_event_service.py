@@ -437,6 +437,12 @@ def _history_matches_search(
     return any(q_cf in str(val).casefold() for val in fields if val)
 
 
+def _is_internal_transfer_source(source_name: Optional[str]) -> bool:
+    if not source_name:
+        return False
+    return "внутренний перевод" in str(source_name).strip().lower()
+
+
 class CandidateEventService:
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -462,6 +468,7 @@ class CandidateEventService:
                 selectinload(Vacancy.block),
                 selectinload(Vacancy.admin_manager),
                 selectinload(Vacancy.source),
+                selectinload(Vacancy.internal_transfer),
                 selectinload(Vacancy.recruiter),
                 selectinload(Vacancy.co_recruiter),
             )
@@ -807,6 +814,7 @@ class CandidateEventService:
         exit_date: Optional[date] = None,
         recommender_name: Optional[str] = None,
         city_text: Optional[str] = None,
+        internal_transfer_id: Optional[int] = None,
         explicit_fields: Optional[set[str]] = None,
     ) -> None:
         exp = explicit_fields or set()
@@ -824,6 +832,7 @@ class CandidateEventService:
             vacancy.recommender_name = None
             vacancy.city_text = None
             vacancy.source_id = None
+            vacancy.internal_transfer_id = None
             vacancy.salary_gross = None
             vacancy.close_date = None
             if stage == "Отказ от оффера" and offer_rejection_reason:
@@ -842,6 +851,8 @@ class CandidateEventService:
             vacancy.candidate_company = candidate_company
         if source_id is not None or "source_id" in exp:
             vacancy.source_id = source_id
+        if internal_transfer_id is not None or "internal_transfer_id" in exp:
+            vacancy.internal_transfer_id = internal_transfer_id
         if salary_gross is not None or "salary_gross" in exp:
             vacancy.salary_gross = salary_gross
         if recommender_name is not None or "recommender_name" in exp:
@@ -883,6 +894,7 @@ class CandidateEventService:
                 recommender_name=latest_remaining.recommender_name,
                 city_text=latest_remaining.city_text,
                 source_id=latest_remaining.source_id,
+                internal_transfer_id=latest_remaining.internal_transfer_id,
                 salary_gross=latest_remaining.salary_gross,
                 stage=latest_remaining.stage,
                 offer_rejection_reason=latest_remaining.offer_rejection_reason,
@@ -893,6 +905,7 @@ class CandidateEventService:
                     "recommender_name",
                     "city_text",
                     "source_id",
+                    "internal_transfer_id",
                     "salary_gross",
                     "exit_date",
                 },
@@ -904,6 +917,7 @@ class CandidateEventService:
         vacancy.recommender_name = None
         vacancy.city_text = None
         vacancy.source_id = None
+        vacancy.internal_transfer_id = None
         vacancy.salary_gross = None
         vacancy.close_date = None
         vacancy.offer_rejection_reason = (
@@ -1206,6 +1220,20 @@ class CandidateEventService:
             if src_id != vacancy.source_id
             else (vacancy.source.value if vacancy.source else None)
         )
+        if _is_internal_transfer_source(src_name):
+            itr_id = (
+                payload.internal_transfer_id
+                if "internal_transfer_id" in fields_set
+                else vacancy.internal_transfer_id
+            )
+            itr_name = (
+                await self._resolve_dict_value(itr_id)
+                if itr_id != vacancy.internal_transfer_id
+                else (vacancy.internal_transfer.value if vacancy.internal_transfer else None)
+            )
+        else:
+            itr_id = None
+            itr_name = None
         sal_val = payload.salary_gross if "salary_gross" in fields_set else vacancy.salary_gross
         rec_name_val = (
             _parse_snap_str(payload.recommender_name)
@@ -1252,6 +1280,8 @@ class CandidateEventService:
             city_text=city_val,
             source_id=src_id,
             source_name=src_name,
+            internal_transfer_id=itr_id,
+            internal_transfer_name=itr_name,
             salary_gross=sal_val,
             owner_recruiter_id=owner_rec_id,
             owner_recruiter_name=owner_rec_name,
@@ -1276,6 +1306,9 @@ class CandidateEventService:
         self.db.add(event)
 
         if payload.sync_vacancy_card:
+            create_explicit: set[str] = set()
+            if "source_id" in fields_set or "internal_transfer_id" in fields_set:
+                create_explicit.add("internal_transfer_id")
             await self._sync_vacancy_from_event_payload(
                 vacancy,
                 candidate_name=cand_name,
@@ -1283,11 +1316,13 @@ class CandidateEventService:
                 recommender_name=event.recommender_name,
                 city_text=event.city_text,
                 source_id=src_id,
+                internal_transfer_id=itr_id,
                 salary_gross=event.salary_gross,
                 stage=stage,
                 offer_rejection_reason=event.offer_rejection_reason,
                 event_date=ev_date,
                 exit_date=exit_dt,
+                explicit_fields=create_explicit,
             )
             _apply_comment_to_vacancy(vacancy, comment_clean, old_comment=None)
 
@@ -1404,6 +1439,14 @@ class CandidateEventService:
             event.source_id = update_data["source_id"]
             event.source_name = await self._resolve_dict_value(event.source_id)
 
+        if "internal_transfer_id" in update_data:
+            event.internal_transfer_id = update_data["internal_transfer_id"]
+            event.internal_transfer_name = await self._resolve_dict_value(event.internal_transfer_id)
+
+        if not _is_internal_transfer_source(event.source_name):
+            event.internal_transfer_id = None
+            event.internal_transfer_name = None
+
         if "owner_recruiter_id" in update_data:
             rec_id = update_data["owner_recruiter_id"]
             rec_name = await self._resolve_user_name(rec_id)
@@ -1497,12 +1540,15 @@ class CandidateEventService:
         vacancy = new_vacancy
         if sync_card and vacancy is not None:
             explicit_sync = set(update_data.keys())
+            if "source_id" in update_data or not _is_internal_transfer_source(event.source_name):
+                explicit_sync.add("internal_transfer_id")
             if transferred:
                 explicit_sync |= {
                     "candidate_company",
                     "recommender_name",
                     "city_text",
                     "source_id",
+                    "internal_transfer_id",
                     "salary_gross",
                     "exit_date",
                 }
@@ -1513,6 +1559,7 @@ class CandidateEventService:
                 recommender_name=event.recommender_name,
                 city_text=event.city_text,
                 source_id=event.source_id,
+                internal_transfer_id=event.internal_transfer_id,
                 salary_gross=event.salary_gross,
                 stage=event.stage,
                 offer_rejection_reason=event.offer_rejection_reason,
@@ -1690,6 +1737,13 @@ class CandidateEventService:
             if vacancy.source_id:
                 existing.source_id = vacancy.source_id
                 existing.source_name = vacancy.source.value if vacancy.source else existing.source_name
+            if vacancy.internal_transfer_id:
+                existing.internal_transfer_id = vacancy.internal_transfer_id
+                existing.internal_transfer_name = (
+                    vacancy.internal_transfer.value
+                    if vacancy.internal_transfer
+                    else existing.internal_transfer_name
+                )
             if vacancy.salary_gross is not None:
                 existing.salary_gross = vacancy.salary_gross
             if vacancy.comment:
@@ -1739,6 +1793,8 @@ class CandidateEventService:
             city_text=_parse_snap_str(vacancy.city_text),
             source_id=vacancy.source_id,
             source_name=vacancy.source.value if vacancy.source else None,
+            internal_transfer_id=vacancy.internal_transfer_id,
+            internal_transfer_name=vacancy.internal_transfer.value if vacancy.internal_transfer else None,
             salary_gross=vacancy.salary_gross,
             owner_recruiter_id=owner_rec_id,
             owner_recruiter_name=owner_rec_name,
@@ -1883,6 +1939,8 @@ class CandidateEventService:
             city_text=_parse_snap_str(vacancy.city_text),
             source_id=vacancy.source_id,
             source_name=vacancy.source.value if vacancy.source else None,
+            internal_transfer_id=vacancy.internal_transfer_id,
+            internal_transfer_name=vacancy.internal_transfer.value if vacancy.internal_transfer else None,
             salary_gross=vacancy.salary_gross,
             owner_recruiter_id=owner_rec_id,
             owner_recruiter_name=owner_rec_name,

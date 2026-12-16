@@ -364,6 +364,8 @@ class VacancyCandidateEvent(Base):
     city_text              = Column(String(255), nullable=True)
     source_id              = Column(Integer, nullable=True)
     source_name            = Column(String(255), nullable=True)
+    internal_transfer_id   = Column(Integer, nullable=True)
+    internal_transfer_name = Column(String(255), nullable=True)
     salary_gross           = Column(Integer, nullable=True)
 
     # Атрибуция владельца кандидата ("чей кандидат")

@@ -472,6 +472,7 @@ const DashboardPage = () => {
       status_changed_at: record.status_changed_at ? dayjs(record.status_changed_at) : null,
       close_date: record.close_date ? dayjs(record.close_date) : null,
       source_id: record.source_id || record.source?.id || null,
+      internal_transfer_id: record.internal_transfer_id || record.internal_transfer?.id || null,
       city_text: record.city_text || record.city_name || record.city?.value || '',
       candidate_name: record.candidate_name || '',
       recommender_name: record.recommender_name || '',
@@ -510,6 +511,7 @@ const DashboardPage = () => {
       delete payload.candidate_name;
       delete payload.recommender_name;
       delete payload.source_id;
+      delete payload.internal_transfer_id;
       delete payload.salary_gross;
       delete payload.city_text;
       delete payload.offer_rejection_reason;
@@ -525,7 +527,7 @@ const DashboardPage = () => {
       // JSON.stringify опускает ключи с undefined, поэтому явно приводим их к null
       const nullableEditFields = [
         'level_id', 'status_id', 'it_role_id', 'project_id',
-        'employment_type_id', 'replacement_type_id', 'internal_transfer_id',
+        'employment_type_id', 'replacement_type_id',
         'block_id', 'feasibility_id', 'admin_manager_id', 'recruiter_id',
         'co_recruiter_id',
         'team_lead_text', 'candidate_company',
@@ -1286,9 +1288,9 @@ const DashboardPage = () => {
             </Row>
             <Row gutter={16}>
               <Col span={isMobile ? 12 : 6}>
-                <HighlightFormItem editing={!!editingVacancy} name="internal_transfer_id" label="Внутр. перевод">
-                  <Select popupMatchSelectWidth={false} options={(dictionaries.internal_transfer || []).map(d => ({ value: d.id, label: d.value }))} allowClear />
-                </HighlightFormItem>
+                <Form.Item name="internal_transfer_id" label="Внутр. перевод">
+                  <Select popupMatchSelectWidth={false} options={(dictionaries.internal_transfer || []).map(d => ({ value: d.id, label: d.value }))} disabled showSearch optionFilterProp="label" />
+                </Form.Item>
               </Col>
               <Col span={isMobile ? 12 : 6}>
                 <HighlightFormItem editing={!!editingVacancy} name="block_id" label="Блок">
@@ -1514,6 +1516,7 @@ const DashboardPage = () => {
         vacanciesOptions={eventVacancies}
         recruitersOptions={users}
         sourcesOptions={(dictionaries.source || []).map((d) => ({ id: d.id, value: d.value }))}
+        internalTransferOptions={(dictionaries.internal_transfer || []).map((d) => ({ id: d.id, value: d.value }))}
         rejectionReasonsOptions={rejectionReasonOptions}
         finalistRejectionReasonsOptions={finalistRejectionReasonOptions}
         currentUser={user}

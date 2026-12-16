@@ -1608,6 +1608,7 @@ const EventsPage = () => {
         vacanciesOptions={options.vacancies || []}
         recruitersOptions={options.recruiters || []}
         sourcesOptions={options.sources || []}
+        internalTransferOptions={options.internal_transfers || []}
         rejectionReasonsOptions={options.rejection_reasons || []}
         finalistRejectionReasonsOptions={options.finalist_rejection_reasons || []}
         stagesOptions={options.stages || []}

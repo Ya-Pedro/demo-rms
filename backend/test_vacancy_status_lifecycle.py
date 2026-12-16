@@ -63,7 +63,12 @@ async def lifecycle_ctx():
 
         proj = Dictionary(type=DictionaryType.PROJECT, value="Проект Тест")
         role = Dictionary(type=DictionaryType.IT_ROLE, value="Python Dev")
-        db.add_all([proj, role])
+        src_hh = Dictionary(type=DictionaryType.SOURCE, value="hh")
+        src_int = Dictionary(type=DictionaryType.SOURCE, value="внутренний перевод")
+        itr_borup = Dictionary(type=DictionaryType.INTERNAL_TRANSFER, value="БОРУП.Перевод из ГК")
+        itr_rtk = Dictionary(type=DictionaryType.INTERNAL_TRANSFER, value="Перевод внутри РТК ИТ")
+        itr_inactive = Dictionary(type=DictionaryType.INTERNAL_TRANSFER, value="Архивный перевод", is_active=False)
+        db.add_all([proj, role, src_hh, src_int, itr_borup, itr_rtk, itr_inactive])
 
         sa = User(
             email="sa@test.local",
@@ -107,6 +112,11 @@ async def lifecycle_ctx():
             "headers": headers,
             "proj_id": proj.id,
             "role_id": role.id,
+            "src_hh_id": src_hh.id,
+            "src_int_id": src_int.id,
+            "itr_borup_id": itr_borup.id,
+            "itr_rtk_id": itr_rtk.id,
+            "itr_inactive_id": itr_inactive.id,
         }
 
     app.dependency_overrides.clear()
@@ -379,3 +389,136 @@ async def test_close_two_week_old_candidate_and_terminal_lock(lifecycle_ctx):
     r_sa_override = await client.patch(f"/api/vacancies/{vid}", headers=hdr_sa, json={"status_id": st["Открыта"]})
     assert r_sa_override.status_code == 200
     assert r_sa_override.json()["status_id"] == st["Открыта"]
+
+
+@pytest.mark.asyncio
+async def test_candidate_internal_transfer_lifecycle_sync_clear_reject_transfer(lifecycle_ctx):
+    client = lifecycle_ctx["client"]
+    hdr_rec = lifecycle_ctx["headers"]["rec"]
+    st = lifecycle_ctx["status_ids"]
+    src_hh = lifecycle_ctx["src_hh_id"]
+    src_int = lifecycle_ctx["src_int_id"]
+    itr_borup = lifecycle_ctx["itr_borup_id"]
+    itr_rtk = lifecycle_ctx["itr_rtk_id"]
+    itr_inactive = lifecycle_ctx["itr_inactive_id"]
+
+    # 1. /api/events/options отдаёт активные типы внутреннего перевода (без неактивных)
+    opts = (await client.get("/api/events/options", headers=hdr_rec)).json()
+    itr_ids = {x["id"] for x in opts["internal_transfers"]}
+    assert {itr_borup, itr_rtk}.issubset(itr_ids)
+    assert itr_inactive not in itr_ids
+
+    # Создаём 2 вакансии в Открыта
+    v1 = (await client.post(
+        "/api/vacancies",
+        headers=hdr_rec,
+        json={"position_name": "Dev Transfer A", "status_id": st["Открыта"], "recruiter_id": lifecycle_ctx["user_ids"]["rec"]},
+    )).json()
+    v2 = (await client.post(
+        "/api/vacancies",
+        headers=hdr_rec,
+        json={"position_name": "Dev Transfer B", "status_id": st["Открыта"], "recruiter_id": lifecycle_ctx["user_ids"]["rec"]},
+    )).json()
+
+    # 2. Создаём кандидата с источником «внутренний перевод» и типом «БОРУП.Перевод из ГК»
+    r_ev = await client.post(
+        "/api/events/candidates",
+        headers=hdr_rec,
+        json={
+            "vacancy_id": v1["id"],
+            "candidate_name": "Соколов Дмитрий",
+            "stage": "Проверка СБ",
+            "source_id": src_int,
+            "internal_transfer_id": itr_borup,
+            "sync_vacancy_card": True,
+        },
+    )
+    assert r_ev.status_code == 201, r_ev.text
+    ev = r_ev.json()
+    assert ev["source_id"] == src_int
+    assert ev["internal_transfer_id"] == itr_borup
+    assert ev["internal_transfer_name"] == "БОРУП.Перевод из ГК"
+
+    # Вакансия синхронизировала и source_id, и internal_transfer_id
+    v1_now = (await client.get(f"/api/vacancies/{v1['id']}", headers=hdr_rec)).json()
+    assert v1_now["source_id"] == src_int
+    assert v1_now["internal_transfer_id"] == itr_borup
+
+    # История изменений зафиксировала «Внутренний перевод»
+    hist = (await client.get(f"/api/vacancies/{v1['id']}/history", headers=hdr_rec)).json()
+    assert any("БОРУП.Перевод из ГК" in str(h.get("changes", "")) for h in hist)
+
+    # 3. Меняем тип внутреннего перевода на «Перевод внутри РТК ИТ»
+    r_upd = await client.patch(
+        f"/api/events/candidates/{ev['id']}",
+        headers=hdr_rec,
+        json={"internal_transfer_id": itr_rtk, "sync_vacancy_card": True},
+    )
+    assert r_upd.status_code == 200, r_upd.text
+    assert r_upd.json()["internal_transfer_id"] == itr_rtk
+    assert r_upd.json()["internal_transfer_name"] == "Перевод внутри РТК ИТ"
+    assert (await client.get(f"/api/vacancies/{v1['id']}", headers=hdr_rec)).json()["internal_transfer_id"] == itr_rtk
+
+    # 4. Перенос кандидата с v1 на v2 переносит internal_transfer_id на v2 и очищает на v1
+    r_tr = await client.patch(
+        f"/api/events/candidates/{ev['id']}",
+        headers=hdr_rec,
+        json={"vacancy_id": v2["id"], "sync_vacancy_card": True},
+    )
+    assert r_tr.status_code == 200, r_tr.text
+    v1_after = (await client.get(f"/api/vacancies/{v1['id']}", headers=hdr_rec)).json()
+    v2_after = (await client.get(f"/api/vacancies/{v2['id']}", headers=hdr_rec)).json()
+    assert v1_after["internal_transfer_id"] is None
+    assert v1_after["source_id"] is None
+    assert v2_after["internal_transfer_id"] == itr_rtk
+    assert v2_after["source_id"] == src_int
+
+    # 5. Смена источника с «внутренний перевод» на «hh» очищает internal_transfer_id и на событии, и на вакансии
+    r_hh = await client.patch(
+        f"/api/events/candidates/{ev['id']}",
+        headers=hdr_rec,
+        json={"source_id": src_hh, "sync_vacancy_card": True},
+    )
+    assert r_hh.status_code == 200, r_hh.text
+    assert r_hh.json()["internal_transfer_id"] is None
+    assert r_hh.json()["internal_transfer_name"] is None
+    v2_hh = (await client.get(f"/api/vacancies/{v2['id']}", headers=hdr_rec)).json()
+    assert v2_hh["source_id"] == src_hh
+    assert v2_hh["internal_transfer_id"] is None
+
+    # 6. Возвращаем внутренний перевод, затем ставим «Отказ финалисту» -> вакансия очищает internal_transfer_id
+    assert (await client.patch(
+        f"/api/events/candidates/{ev['id']}",
+        headers=hdr_rec,
+        json={"source_id": src_int, "internal_transfer_id": itr_borup, "sync_vacancy_card": True},
+    )).status_code == 200
+    assert (await client.get(f"/api/vacancies/{v2['id']}", headers=hdr_rec)).json()["internal_transfer_id"] == itr_borup
+
+    r_rej = await client.patch(
+        f"/api/events/candidates/{ev['id']}",
+        headers=hdr_rec,
+        json={"stage": "Отказ финалисту", "offer_rejection_reason": "Отмена потребности", "sync_vacancy_card": True},
+    )
+    assert r_rej.status_code == 200, r_rej.text
+    v2_rej = (await client.get(f"/api/vacancies/{v2['id']}", headers=hdr_rec)).json()
+    assert v2_rej["status_id"] == st["Открыта"]
+    assert v2_rej["source_id"] is None
+    assert v2_rej["internal_transfer_id"] is None
+
+    # 7. Если источник НЕ «внутренний перевод», переданный internal_transfer_id при создании игнорируется (None)
+    r_non_itr = await client.post(
+        "/api/events/candidates",
+        headers=hdr_rec,
+        json={
+            "vacancy_id": v1["id"],
+            "candidate_name": "Морозов Павел",
+            "stage": "Оффер",
+            "source_id": src_hh,
+            "internal_transfer_id": itr_borup,
+            "sync_vacancy_card": True,
+        },
+    )
+    assert r_non_itr.status_code == 201, r_non_itr.text
+    assert r_non_itr.json()["internal_transfer_id"] is None
+    assert (await client.get(f"/api/vacancies/{v1['id']}", headers=hdr_rec)).json()["internal_transfer_id"] is None
+

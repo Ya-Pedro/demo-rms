@@ -487,6 +487,7 @@ class VacancyHistoryService:
             "ФИО рекомендателя": getattr(event, "recommender_name", None) or "—",
             "Город": getattr(event, "city_text", None) or "—",
             "Источник найма": getattr(event, "source_name", None) or "—",
+            "Внутренний перевод": getattr(event, "internal_transfer_name", None) or "—",
             "Зарплата (Gross)": str(event.salary_gross) if getattr(event, "salary_gross", None) is not None else "—",
             "Причина отказа от оффера": (
                 (getattr(event, "offer_rejection_reason", None) or "—")

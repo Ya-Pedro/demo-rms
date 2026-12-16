@@ -170,6 +170,7 @@ async def get_event_options(
             "recommender_name": v.recommender_name,
             "city_text": v.city_text,
             "source_id": v.source_id,
+            "internal_transfer_id": v.internal_transfer_id,
             "salary_gross": v.salary_gross,
             "writable": True,
         }
@@ -185,6 +186,11 @@ async def get_event_options(
     all_projects = [{"id": d.id, "value": d.value} for d in dict_rows if d.type == DictionaryType.PROJECT]
     all_it_roles = [{"id": d.id, "value": d.value} for d in dict_rows if d.type == DictionaryType.IT_ROLE]
     sources = [{"id": d.id, "value": d.value} for d in dict_rows if d.type == DictionaryType.SOURCE]
+    internal_transfers = [
+        {"id": d.id, "value": d.value}
+        for d in dict_rows
+        if d.type == DictionaryType.INTERNAL_TRANSFER and d.is_active
+    ]
     statuses = list(
         dict.fromkeys([
             *(d.value for d in dict_rows if d.type == DictionaryType.VACANCY_STATUS),
@@ -309,6 +315,7 @@ async def get_event_options(
                     "recommender_name": v.recommender_name,
                     "city_text": v.city_text,
                     "source_id": v.source_id,
+                    "internal_transfer_id": v.internal_transfer_id,
                     "salary_gross": v.salary_gross,
                     "writable": False,
                 })
@@ -364,6 +371,7 @@ async def get_event_options(
         "projects": projects,
         "admin_managers": admin_managers,
         "sources": sources,
+        "internal_transfers": internal_transfers,
         "statuses": statuses,
         "rejection_reasons": reasons_merged,
         "finalist_rejection_reasons": finalist_reasons_merged,
@@ -525,6 +533,7 @@ async def export_candidate_events(
         ("Город", 18),
         ("ФИО рекомендателя", 24),
         ("Источник", 18),
+        ("Внутренний перевод", 24),
         ("ЗП (Gross)", 14),
         ("Этап", 24),
         ("Оффер", 10),
@@ -553,6 +562,7 @@ async def export_candidate_events(
             ev.city_text or "",
             ev.recommender_name or "",
             ev.source_name or "",
+            ev.internal_transfer_name or "",
             ev.salary_gross if ev.salary_gross is not None else "",
             ev.stage,
             "Да" if ev.is_offer else "Нет",
