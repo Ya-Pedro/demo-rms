@@ -398,6 +398,7 @@ class VacancyService:
         if current_user and not is_superadmin:
             vacancy_data.pop("offer_rejection_reason", None)
             vacancy_data.pop("finalist_rejection_reason", None)
+            vacancy_data.pop("close_date", None)
             if vacancy_data.get("status_id") is not None:
                 await self._validate_manual_status_change(
                     old_status_val=None,
@@ -520,9 +521,10 @@ class VacancyService:
         explicit_status_date = update_data.get("status_changed_at")
 
         if current_user and not is_superadmin:
-            # Причины отказа заполняются и обновляются только через карточку кандидата
+            # Причины отказа и дата закрытия заполняются через карточку кандидата (правка вручную — только суперадмин)
             update_data.pop("offer_rejection_reason", None)
             update_data.pop("finalist_rejection_reason", None)
+            update_data.pop("close_date", None)
 
         if current_user and current_user.role == UserRole.RECRUITER:
             update_data.pop("recruiter_id", None)

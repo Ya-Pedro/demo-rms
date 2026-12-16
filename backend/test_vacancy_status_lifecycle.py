@@ -363,12 +363,20 @@ async def test_close_two_week_old_candidate_and_terminal_lock(lifecycle_ctx):
     assert v_closed["status_changed_at"] == today.isoformat()
 
     # После закрытия ни рекрутер, ни админ не могут вернуть вакансию в Открыта / Hold / Отмена
+    # и не могут изменить close_date через редактирование вакансии
     for hdr in (hdr_rec, hdr_adm):
         for bad_target in (st["Открыта"], st["Hold"], st["Отмена"], None):
             r = await client.patch(f"/api/vacancies/{vid}", headers=hdr, json={"status_id": bad_target})
             assert r.status_code == 400, f"Terminal Закрыта should block {bad_target}"
+        r_cd = await client.patch(f"/api/vacancies/{vid}", headers=hdr, json={"close_date": "2025-01-01"})
+        assert r_cd.status_code == 200
+        assert r_cd.json()["close_date"] == today.isoformat()
 
-    # А СУПЕРАДМИН может исправить ошибочный статус Закрыта -> Открыта и Отмена -> Открыта
+    # А СУПЕРАДМИН может поправить close_date и исправить ошибочный статус Закрыта -> Открыта
+    r_sa_cd = await client.patch(f"/api/vacancies/{vid}", headers=hdr_sa, json={"close_date": "2026-11-20"})
+    assert r_sa_cd.status_code == 200, r_sa_cd.text
+    assert r_sa_cd.json()["close_date"] == "2026-11-20"
+
     r_sa_reopen = await client.patch(f"/api/vacancies/{vid}", headers=hdr_sa, json={"status_id": st["Открыта"]})
     assert r_sa_reopen.status_code == 200, r_sa_reopen.text
     assert r_sa_reopen.json()["status_id"] == st["Открыта"]
