@@ -427,7 +427,7 @@ async def test_delegation_lifecycle_and_reassigned_vacancy_options(cross_ctx):
     v3 = (
         await client.post(
             "/api/vacancies",
-            headers=_hdr(3),
+            headers=_hdr(1),
             json={
                 "position_name": "Переданная Вакансия",
                 "quantity": 1,
@@ -1066,7 +1066,7 @@ async def test_events_it_role_filter_and_closed_stage_visibility(cross_ctx):
     v_back = (
         await client.post(
             "/api/vacancies",
-            headers=_hdr(3),
+            headers=_hdr(1),
             json={
                 "vacancy_id": "ROLE-100",
                 "position_name": "Python Tech Lead",
@@ -1085,7 +1085,7 @@ async def test_events_it_role_filter_and_closed_stage_visibility(cross_ctx):
     v_qa = (
         await client.post(
             "/api/vacancies",
-            headers=_hdr(6),
+            headers=_hdr(1),
             json={
                 "vacancy_id": "ROLE-200",
                 "position_name": "Lead QA Automation",
@@ -1164,7 +1164,7 @@ async def test_events_it_role_filter_and_closed_stage_visibility(cross_ctx):
     # 6. Closing v_back transitions its existing event from Оффер -> Закрыта, and weekly report save does NOT downgrade it
     upd_close = await client.patch(
         f"/api/vacancies/{v_back['id']}",
-        headers=_hdr(3),
+        headers=_hdr(1),
         json={"status_id": 7, "close_date": today.isoformat()},
     )
     assert upd_close.status_code == 200
