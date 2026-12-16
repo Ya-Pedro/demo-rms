@@ -1,9 +1,9 @@
 """
-Полный сквозной (E2E) тест всей системы RMS v0.5.5 с нуля (из пустой БД).
+Полный сквозной (E2E) тест всей системы RMS v0.5.7 с нуля (из пустой БД).
 
 Покрывает все 3 роли (recruiter, admin, superadmin) с реальной JWT-авторизацией
 и все разделы системы:
-1. Версия v0.5.5 (/api, /api/version, /api/health) + Auth / Refresh / 2FA / Logout.
+1. Версия v0.5.7 (/api, /api/version, /api/health) + Auth / Refresh / 2FA / Logout.
 2. Пользователи (/api/users): CRUD, RBAC, смена/сброс пароля, завершение туров.
 3. Справочники (/api/dictionaries): все 15 типов, RBAC, защита используемых значений (409),
    мгновенное распространение в вакансии, события и дашборды (сброс кэша).
@@ -152,12 +152,12 @@ async def test_entire_rms_system_from_zero_all_roles_and_modules(full_system_ctx
     sf = full_system_ctx["session_factory"]
 
     # =========================================================================
-    # 1. VERSION v0.5.5 & HEALTH ENDPOINTS
+    # 1. VERSION v0.5.7 & HEALTH ENDPOINTS
     # =========================================================================
     for ep in ("/api", "/api/version", "/api/health"):
         r = await client.get(ep)
         assert r.status_code == 200, f"{ep} -> {r.status_code}"
-        assert r.json()["version"] == "v0.5.5", f"{ep} returned {r.json()}"
+        assert r.json()["version"] == "v0.5.7", f"{ep} returned {r.json()}"
 
     # =========================================================================
     # 2. AUTH, REAL JWT LOGIN, USERS CRUD, RBAC, 2FA, REFRESH, TOURS
@@ -1331,7 +1331,7 @@ async def test_entire_rms_system_from_zero_all_roles_and_modules(full_system_ctx
 async def _run_standalone():
     async with _create_full_system_ctx() as ctx:
         await test_entire_rms_system_from_zero_all_roles_and_modules(ctx)
-    print("FULL SYSTEM E2E v0.5.5 (ALL ROLES, ALL TABS, ALL FILTERS & PARITY) PASSED 100%!")
+    print("FULL SYSTEM E2E v0.5.7 (ALL ROLES, ALL TABS, ALL FILTERS & PARITY) PASSED 100%!")
 
 
 if __name__ == "__main__":
