@@ -194,7 +194,7 @@ async def run_api_tests():
         # Hold status with live hold_days, empty candidate/salary/close_date/status_changed_at
         v9156 = Vacancy(
             vacancy_id="9156",
-            open_date=today - timedelta(days=20),
+            open_date=today - timedelta(days=35),
             close_date=None,
             status_changed_at=today - timedelta(days=3),
             quantity=2,

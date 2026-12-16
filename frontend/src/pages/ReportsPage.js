@@ -18,12 +18,6 @@ import ColumnSettingsModal, {
   buildColumnSettingsOrderList,
   buildOrderedColumns,
 } from '../components/ColumnSettingsModal';
-import {
-  ColumnViewControls,
-  getHiddenKeysByCollapsedGroups,
-  loadCollapsedGroups,
-  saveCollapsedGroups,
-} from '../components/ColumnGroupControls';
 import useIsMobile from '../hooks/useIsMobile';
 import { OFFER_REJECTION_REASONS, FINALIST_REJECTION_REASONS } from './DashboardPage';
 import {
@@ -280,14 +274,6 @@ const ReportsPage = () => {
     const saved = loadReportsTableSettings(userId);
     return saved?.columnOrder || null;
   });
-  const [collapsedGroups, setCollapsedGroups] = useState(() =>
-    loadCollapsedGroups('rms_reports_collapsed_groups_', userId)
-  );
-  useEffect(() => {
-    if (userId) {
-      saveCollapsedGroups('rms_reports_collapsed_groups_', userId, collapsedGroups);
-    }
-  }, [collapsedGroups, userId]);
   const [colModalVisible, setColModalVisible] = useState(false);
   const [colModalLocalOrder, setColModalLocalOrder] = useState([]);
 
@@ -990,11 +976,6 @@ const ReportsPage = () => {
     return merged;
   }, [columnsStateMap, columnWidths]);
 
-  const hiddenGroupKeys = useMemo(
-    () => getHiddenKeysByCollapsedGroups(collapsedGroups, 'reports'),
-    [collapsedGroups]
-  );
-
   const columns = useMemo(() => buildOrderedColumns({
     rawColumns,
     rawColMap,
@@ -1002,8 +983,7 @@ const ReportsPage = () => {
     columnsStateMap: mergedColumnsStateMap,
     isAdmin,
     handleResize,
-    hiddenColumnKeys: hiddenGroupKeys,
-  }), [rawColumns, rawColMap, columnOrder, mergedColumnsStateMap, isAdmin, handleResize, hiddenGroupKeys]);
+  }), [rawColumns, rawColMap, columnOrder, mergedColumnsStateMap, isAdmin, handleResize]);
 
   const tableWrapRef = useRef(null);
 
@@ -1207,41 +1187,32 @@ const ReportsPage = () => {
           flexDirection: 'column',
         }}
       >
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 8,
-          padding: '6px 12px',
-          borderBottom: '1px solid var(--border-color)',
-          flexShrink: 0,
-        }}>
-          <ColumnViewControls
-            tableType="reports"
-            collapsedGroups={collapsedGroups}
-            onChangeCollapsed={setCollapsedGroups}
-            filteredInfo={filteredInfo}
-          />
-          {activeTableFiltersCount > 0 && (
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <FilterOutlined style={{ color: 'var(--text-secondary)', fontSize: 12 }} />
-              <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 500 }}>
-                Фильтров по столбцам: {activeTableFiltersCount}
-              </span>
-              <Button
-                size="small"
-                type="link"
-                danger
-                icon={<ClearOutlined />}
-                onClick={handleResetTableFilters}
-                style={{ padding: '0 4px', fontSize: 12, height: 22 }}
-              >
-                Сбросить
-              </Button>
-            </div>
-          )}
-        </div>
+        {activeTableFiltersCount > 0 && (
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'flex-end',
+            gap: 6,
+            padding: '6px 12px',
+            borderBottom: '1px solid var(--border-color)',
+            flexShrink: 0,
+          }}>
+            <FilterOutlined style={{ color: 'var(--text-secondary)', fontSize: 12 }} />
+            <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 500 }}>
+              Фильтров по столбцам: {activeTableFiltersCount}
+            </span>
+            <Button
+              size="small"
+              type="link"
+              danger
+              icon={<ClearOutlined />}
+              onClick={handleResetTableFilters}
+              style={{ padding: '0 4px', fontSize: 12, height: 22 }}
+            >
+              Сбросить
+            </Button>
+          </div>
+        )}
         <div ref={tableWrapRef} style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
         <Table
           components={TABLE_COMPONENTS}

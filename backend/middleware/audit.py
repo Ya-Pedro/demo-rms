@@ -140,13 +140,6 @@ def _get_action(method: str, path: str, status_code: int) -> Optional[str]:
     if "/api/export" in path:
         return "DATA_EXPORT" if status_code < 400 else None
                     
-    if path == "/api/vacancies/table-view-config":
-        if method == "PUT" and status_code < 400:
-            return "TABLE_VIEW_CONFIG_UPDATE"
-        if method == "DELETE" and status_code < 400:
-            return "TABLE_VIEW_CONFIG_RESET"
-        return None
-
     if path.startswith("/api/vacancies"):
         crud = {"POST": "VACANCY_CREATE", "PATCH": "VACANCY_UPDATE",
                 "DELETE": "VACANCY_DELETE"}.get(method)

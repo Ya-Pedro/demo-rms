@@ -38,13 +38,6 @@ import ColumnSettingsModal, {
   buildColumnSettingsOrderList,
   buildOrderedColumns,
 } from '../components/ColumnSettingsModal';
-import {
-  ColumnViewControls,
-  getDefaultVacancyViewConfig,
-  resolveVacancyHiddenKeys,
-  loadVacancyViewState,
-  saveVacancyViewState,
-} from '../components/ColumnGroupControls';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import customParseFormat from 'dayjs/plugin/customParseFormat';
@@ -330,29 +323,6 @@ const VacancyTable = ({
     const saved = loadTableSettings(userId);
     return saved?.pageSize || DEFAULT_PAGE_SIZE;
   });
-  const [tableViewConfig, setTableViewConfig] = useState(() => getDefaultVacancyViewConfig());
-  const [viewConfigDraft, setViewConfigDraft] = useState(null);
-  const [savingViewConfig, setSavingViewConfig] = useState(false);
-  const [viewState, setViewState] = useState(() => loadVacancyViewState(userId));
-
-  useEffect(() => {
-    let active = true;
-    api.get('/vacancies/table-view-config')
-      .then((res) => {
-        if (!active) return;
-        if (res?.data?.config) {
-          setTableViewConfig(res.data.config);
-        }
-      })
-      .catch(() => {});
-    return () => { active = false; };
-  }, []);
-
-  useEffect(() => {
-    if (userId) {
-      saveVacancyViewState(userId, viewState);
-    }
-  }, [viewState, userId]);
   const [sortedInfo, setSortedInfo] = useState(() => {
     const saved = loadTableSettings(userId);
     return saved?.sortedInfo || {};
@@ -1214,16 +1184,6 @@ const VacancyTable = ({
     return m;
   }, [rawColumns]);
 
-  const allSettableColumnKeys = useMemo(
-    () => rawColumns.filter((c) => !c.hideInSetting && c.key).map((c) => c.key),
-    [rawColumns]
-  );
-
-  const hiddenGroupKeys = useMemo(
-    () => resolveVacancyHiddenKeys(viewState, tableViewConfig, allSettableColumnKeys),
-    [viewState, tableViewConfig, allSettableColumnKeys]
-  );
-
   // [БАГ 1 FIX] hideInSetting-колонки (№, Действия) всегда идут ПЕРВЫМИ.
   // Раньше при непустом columnOrder они попадали в fallback-хвост и теряли
   // позицию и fixed:'left', так как не входят в columnOrder.
@@ -1235,8 +1195,7 @@ const VacancyTable = ({
     isAdmin,
     handleResize,
     disabledPinKeys: ['feasibility_id'],
-    hiddenColumnKeys: hiddenGroupKeys,
-  }), [rawColumns, rawColMap, columnOrder, columnsStateMap, handleResize, isAdmin, hiddenGroupKeys]);
+  }), [rawColumns, rawColMap, columnOrder, columnsStateMap, handleResize, isAdmin]);
 
   useEffect(() => {
     const el = tableWrapRef.current;
@@ -1317,16 +1276,10 @@ const VacancyTable = ({
       isAdmin,
       disabledPinKeys: ['feasibility_id'],
     }));
-    if (isSuperAdmin) {
-      setViewConfigDraft({
-        blocks: (tableViewConfig?.blocks || []).map((b) => ({ ...b, keys: [...(b.keys || [])] })),
-        presets: (tableViewConfig?.presets || []).map((p) => ({ ...p, columns: [...(p.columns || [])] })),
-      });
-    }
     setColModalVisible(true);
-  }, [rawColumns, rawColMap, columnOrder, columnsStateMap, isAdmin, isSuperAdmin, tableViewConfig]);
+  }, [rawColumns, rawColMap, columnOrder, columnsStateMap, isAdmin]);
 
-  const applyColumnSettings = useCallback(async () => {
+  const applyColumnSettings = useCallback(() => {
     const newState = {};
     colModalLocalOrder.forEach((item, idx) => {
       const currentWidth = columnsStateMap[item.key]?.width;
@@ -1341,47 +1294,8 @@ const VacancyTable = ({
     setColumnOrder(colModalLocalOrder.map(item => ({
       key: item.key, show: isAdmin ? item.show : true, fixed: item.fixed || 'none',
     })));
-
-    if (isSuperAdmin && viewConfigDraft) {
-      const changed = JSON.stringify(viewConfigDraft) !== JSON.stringify(tableViewConfig);
-      if (changed) {
-        setSavingViewConfig(true);
-        try {
-          const res = await api.put('/vacancies/table-view-config', viewConfigDraft);
-          const savedCfg = res?.data?.config || viewConfigDraft;
-          setTableViewConfig(savedCfg);
-          message.success('Блоки столбцов и виды сохранены для всех пользователей');
-        } catch (err) {
-          message.error(err.response?.data?.detail || 'Не удалось сохранить блоки и виды столбцов');
-          setSavingViewConfig(false);
-          return;
-        } finally {
-          setSavingViewConfig(false);
-        }
-      }
-    }
     setColModalVisible(false);
-  }, [colModalLocalOrder, columnsStateMap, isAdmin, isSuperAdmin, viewConfigDraft, tableViewConfig]);
-
-  const handleResetViewConfig = useCallback(async () => {
-    if (!isSuperAdmin) return;
-    setSavingViewConfig(true);
-    try {
-      await api.delete('/vacancies/table-view-config');
-      const defaults = getDefaultVacancyViewConfig();
-      setTableViewConfig(defaults);
-      setViewConfigDraft({
-        blocks: defaults.blocks.map((b) => ({ ...b, keys: [...b.keys] })),
-        presets: defaults.presets.map((p) => ({ ...p, columns: [...p.columns] })),
-      });
-      setViewState({ mode: 'all' });
-      message.success('Блоки и виды сброшены к настройкам по умолчанию');
-    } catch (err) {
-      message.error(err.response?.data?.detail || 'Не удалось сбросить настройки');
-    } finally {
-      setSavingViewConfig(false);
-    }
-  }, [isSuperAdmin]);
+  }, [colModalLocalOrder, columnsStateMap, isAdmin]);
 
   const activeFiltersCount = Object.values(filteredInfo).filter(v => v && v.length > 0).length;
   const activeSortsCount = Array.isArray(sortedInfo)
@@ -1400,14 +1314,6 @@ const VacancyTable = ({
         borderBottom: '1px solid var(--border-color)',
       }}>
         <span style={{ fontWeight: 600, fontSize: 14, color: 'var(--text-color)', marginRight: 4 }}>Вакансии</span>
-        <ColumnViewControls
-          tableType="vacancies"
-          viewConfig={tableViewConfig}
-          viewState={viewState}
-          onChangeViewState={setViewState}
-          allColumnKeys={allSettableColumnKeys}
-          filteredInfo={filteredInfo}
-        />
         <div style={{ flex: 1 }} />
         {isSuperAdmin && (
           <Button icon={<UploadOutlined />} size="small"
@@ -1484,11 +1390,6 @@ const VacancyTable = ({
         localOrder={colModalLocalOrder}
         setLocalOrder={setColModalLocalOrder}
         showReorder={isAdmin}
-        canManageViews={isSuperAdmin}
-        viewConfigDraft={viewConfigDraft}
-        setViewConfigDraft={setViewConfigDraft}
-        onResetViewConfig={handleResetViewConfig}
-        savingViewConfig={savingViewConfig}
       />
 
       <Modal

@@ -656,27 +656,3 @@ class CandidateEventResponse(BaseModel):
 class EventsViewPreferencesRequest(BaseModel):
     candidates: Optional[dict] = None
     history: Optional[dict] = None
-
-
-class TableColumnBlockConfig(BaseModel):
-    id: str = Field(..., min_length=1, max_length=64)
-    label: str = Field(..., min_length=1, max_length=64)
-    keys: List[str] = Field(default_factory=list)
-    color: Optional[str] = Field(default=None, max_length=32)
-
-
-class TableViewPresetConfig(BaseModel):
-    id: str = Field(..., min_length=1, max_length=64)
-    label: str = Field(..., min_length=1, max_length=64)
-    columns: List[str] = Field(default_factory=list)
-
-
-class VacancyTableViewConfig(BaseModel):
-    blocks: List[TableColumnBlockConfig] = Field(default_factory=list, max_length=30)
-    presets: List[TableViewPresetConfig] = Field(default_factory=list, max_length=20)
-
-
-class VacancyTableViewConfigResponse(BaseModel):
-    config: Optional[VacancyTableViewConfig] = None
-    updated_at: Optional[datetime] = None
-    updated_by: Optional[str] = None
