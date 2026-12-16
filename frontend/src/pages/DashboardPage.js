@@ -2,7 +2,7 @@ import { tokenStorage } from '../tokenStorage';
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   Button, Select, Space, Modal, Form, Input,
-  InputNumber, DatePicker, message, Drawer, Checkbox, Row, Col, Spin, Tag, Tooltip, Typography, theme
+  InputNumber, DatePicker, message, Drawer, Checkbox, Spin, Tag, Tooltip, Typography, theme
 } from 'antd';
 import { PlusOutlined, CheckCircleOutlined, EditOutlined, LockOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -185,6 +185,7 @@ const DashboardPage = () => {
   const actionRef = useRef();
   const [form] = Form.useForm();
   const [reportForm] = Form.useForm();
+  const watchedReplacementTypeId = Form.useWatch('replacement_type_id', form);
 
   const [dictionaries, setDictionaries] = useState({});
   const [users, setUsers] = useState([]);
@@ -323,6 +324,13 @@ const DashboardPage = () => {
     CANDIDATE_STAGE_STATUSES,
   ]);
 
+  const showExEmployee = useMemo(() => {
+    if (editingVacancy?.ex_employee_name) return true;
+    if (!watchedReplacementTypeId) return false;
+    const item = (dictionaries.replacement_type || []).find((d) => d.id === watchedReplacementTypeId);
+    return Boolean(item?.value && item.value.toLowerCase().includes('замен'));
+  }, [watchedReplacementTypeId, dictionaries.replacement_type, editingVacancy?.ex_employee_name]);
+
   const checkWeekEditable = useCallback((weekPeriod) => {
     if (!isRecruiter || !weekPeriod) return true;
     const currentWeek = dayjs().isoWeek();
@@ -414,10 +422,12 @@ const DashboardPage = () => {
     setEditingVacancy(null);
     statusChangedManualRef.current = false;
     form.resetFields();
+    const openStatus = (dictionaries.vacancy_status || []).find((d) => d.value === 'Открыта');
     form.setFieldsValue({
       open_date: dayjs(),
       status_changed_at: null,
       quantity: 1,
+      ...(openStatus ? { status_id: openStatus.id } : {}),
       ...(isRecruiter && user?.id ? { recruiter_id: user.id } : {}),
     });
     setDrawerVisible(true);
@@ -509,6 +519,7 @@ const DashboardPage = () => {
       };
       delete payload.vacancy_id;
       delete payload.candidate_name;
+      delete payload.candidate_company;
       delete payload.recommender_name;
       delete payload.source_id;
       delete payload.internal_transfer_id;
@@ -516,6 +527,9 @@ const DashboardPage = () => {
       delete payload.city_text;
       delete payload.offer_rejection_reason;
       delete payload.finalist_rejection_reason;
+      if (!showExEmployee) {
+        delete payload.ex_employee_name;
+      }
       if (editingVacancy) {
         delete payload.quantity;
         if (statusFieldState.disabled) {
@@ -530,11 +544,14 @@ const DashboardPage = () => {
         'employment_type_id', 'replacement_type_id',
         'block_id', 'feasibility_id', 'admin_manager_id', 'recruiter_id',
         'co_recruiter_id',
-        'team_lead_text', 'candidate_company',
+        'team_lead_text',
         'ex_employee_name', 'comment', 'unit_id', 'iqhr_link',
       ];
       nullableEditFields.forEach((field) => {
         if (field === 'status_id' && editingVacancy && statusFieldState.disabled) {
+          return;
+        }
+        if (field === 'ex_employee_name' && !showExEmployee) {
           return;
         }
         if (payload[field] === undefined || payload[field] === '') {
@@ -651,6 +668,18 @@ const DashboardPage = () => {
       editingVacancy.city?.value ||
       null;
 
+    const candidateCompany = editingVacancy.candidate_company
+      ? String(editingVacancy.candidate_company).trim() || null
+      : null;
+
+    const candidateName = editingVacancy.candidate_name
+      ? String(editingVacancy.candidate_name).trim() || null
+      : null;
+
+    const recommenderName = editingVacancy.recommender_name
+      ? String(editingVacancy.recommender_name).trim() || null
+      : null;
+
     const normalizeReason = (val) => {
       if (!val) return null;
       if (Array.isArray(val)) return val.find(Boolean) || null;
@@ -659,70 +688,64 @@ const DashboardPage = () => {
     };
 
     const fmtDate = (val) => (val ? dayjs(val).format('DD.MM.YYYY') : null);
+    const openDateStr = fmtDate(editingVacancy.open_date);
+    const statusChangedStr = fmtDate(editingVacancy.status_changed_at);
+    const closeDateStr = fmtDate(editingVacancy.close_date);
 
-    const shortMeta = [
-      { label: 'Количество', value: String(editingVacancy.quantity ?? 1) },
-    ];
-    if (isRecruiter) {
-      shortMeta.push({ label: 'Дата открытия', value: fmtDate(editingVacancy.open_date) });
-      shortMeta.push({ label: 'Изм. статуса', value: fmtDate(editingVacancy.status_changed_at) });
-    }
-    if (!isSuperAdmin) {
-      shortMeta.push({ label: 'Дата закрытия', value: fmtDate(editingVacancy.close_date) });
-    }
-
-    const fullMeta = [];
-    if (isRecruiter) {
-      fullMeta.push({ label: 'Рекрутер', value: recruiterName });
-    }
+    const metaParts = [`${editingVacancy.quantity ?? 1} шт.`];
+    if (openDateStr) metaParts.push(`открыта ${openDateStr}`);
+    if (statusChangedStr) metaParts.push(`статус изменён ${statusChangedStr}`);
+    if (closeDateStr) metaParts.push(`закрыта ${closeDateStr}`);
 
     const offerRej = normalizeReason(editingVacancy.offer_rejection_reason);
     const finalistRej = normalizeReason(editingVacancy.finalist_rejection_reason);
 
-    const hasCandidateCore = Boolean(
-      editingVacancy.candidate_name || sourceName || internalTransferName || salaryFormatted || cityText || editingVacancy.recommender_name
+    const finalistStageLabel =
+      statusLabel && (CANDIDATE_STAGE_STATUSES.has(statusLabel) || statusLabel === 'Закрыта')
+        ? statusLabel
+        : null;
+
+    const finalistRows = [];
+    const pushRow = (label, value, alwaysWhenCandidate = false) => {
+      if (value || (alwaysWhenCandidate && candidateName)) {
+        finalistRows.push({ label, value: value || null });
+      }
+    };
+
+    pushRow('Источник найма', sourceName, true);
+    pushRow('Доход (Gross)', salaryFormatted, true);
+    pushRow('Внутр. перевод', internalTransferName, false);
+    pushRow('Город', cityText, true);
+    pushRow('Рекомендатель', recommenderName, false);
+    pushRow('Компания', candidateCompany, false);
+    pushRow('Дата выхода', closeDateStr, false);
+    pushRow('Отказ от оффера', offerRej, false);
+    pushRow('Отказ финалисту', finalistRej, false);
+
+    const hasAnyCandidateInfo = Boolean(
+      candidateName ||
+        sourceName ||
+        internalTransferName ||
+        recommenderName ||
+        candidateCompany ||
+        salaryFormatted ||
+        cityText ||
+        offerRej ||
+        finalistRej
     );
-
-    const candidateFullRows = [];
-    if (editingVacancy.candidate_name) {
-      candidateFullRows.push({ label: 'ФИО кандидата', value: editingVacancy.candidate_name });
-    }
-    if (internalTransferName) {
-      candidateFullRows.push({ label: 'Внутр. перевод', value: internalTransferName });
-    }
-    if (editingVacancy.recommender_name) {
-      candidateFullRows.push({ label: 'Рекомендатель', value: editingVacancy.recommender_name });
-    }
-
-    const candidateShortRows = hasCandidateCore
-      ? [
-          { label: 'Источник найма', value: sourceName },
-          { label: 'Доход (Gross)', value: salaryFormatted },
-          { label: 'Город', value: cityText },
-        ].filter((r) => r.value)
-      : [];
-
-    const rejectionRows = [];
-    if (offerRej) {
-      rejectionRows.push({ label: 'Отказ от оффера', value: offerRej });
-    }
-    if (finalistRej) {
-      rejectionRows.push({ label: 'Отказ финалисту', value: finalistRej });
-    }
 
     return {
       code: editingVacancy.vacancy_id || String(editingVacancy.id),
       statusLabel,
       statusTagColor,
-      shortMeta,
-      fullMeta,
-      candidateFullRows,
-      candidateShortRows,
-      rejectionRows,
-      hasAnyCandidateInfo:
-        candidateFullRows.length > 0 || candidateShortRows.length > 0 || rejectionRows.length > 0,
+      recruiterName,
+      metaLine: metaParts.join(' · '),
+      candidateName,
+      finalistStageLabel,
+      finalistRows,
+      hasAnyCandidateInfo,
     };
-  }, [editingVacancy, dictionaries, users, isRecruiter, isSuperAdmin]);
+  }, [editingVacancy, dictionaries, users, CANDIDATE_STAGE_STATUSES]);
 
   const handleTableStateChange = useCallback((state) => {
     setTableState(state);
@@ -1321,215 +1344,288 @@ const DashboardPage = () => {
         }
         open={drawerVisible}
         onClose={() => setDrawerVisible(false)}
-        width={isMobile ? '100%' : (editingVacancy ? 960 : 720)}
+        width={isMobile ? '100%' : 860}
         extra={
           <Space size={8}>
             <Button onClick={() => setDrawerVisible(false)}>Отмена</Button>
             <Button type="primary" onClick={handleSave} loading={loading} data-testid="save-vacancy-button">
-              Сохранить
+              {editingVacancy ? 'Сохранить' : 'Создать'}
             </Button>
           </Space>
         }
       >
-        <div
-          style={{
-            display: 'flex',
-            flexDirection: isMobile ? 'column-reverse' : 'row',
-            gap: 24,
-            alignItems: 'flex-start',
+        <Form
+          form={form}
+          layout="vertical"
+          initialValues={{ open_date: dayjs(), quantity: 1 }}
+          onValuesChange={(changedValues) => {
+            if ('status_changed_at' in changedValues) {
+              statusChangedManualRef.current = true;
+            }
           }}
         >
-          <div style={{ flex: 1, minWidth: 0, width: '100%' }}>
-            <Form
-              form={form}
-              layout="vertical"
-              initialValues={{ open_date: dayjs(), quantity: 1 }}
-              onValuesChange={(changedValues) => {
-                if ('status_changed_at' in changedValues) {
-                  statusChangedManualRef.current = true;
-                }
-              }}
+          <div className="vd-header-block">
+            <HighlightFormItem
+              editing={!!editingVacancy}
+              name="position_name"
+              className="vd-title-item"
+              rules={[{ required: true, message: 'Укажите название вакансии' }]}
             >
-              <div className="vd-section">
-                <div className="vd-section-title">Вакансия</div>
-                <Row gutter={[12, 0]}>
-                  <Col
-                    span={
-                      isMobile
-                        ? 24
-                        : !editingVacancy
-                          ? 12
-                          : statusFieldState.disabled
-                            ? 24
-                            : 16
-                    }
-                  >
-                    <HighlightFormItem editing={!!editingVacancy} name="position_name" label="Название вакансии" rules={[{ required: true }]}>
-                      <Input data-testid="vacancy-position" />
-                    </HighlightFormItem>
-                  </Col>
-                  {!editingVacancy && (
-                    <Col span={isMobile ? 12 : 4}>
-                      <Form.Item name="quantity" label="Кол-во" initialValue={1}>
-                        <InputNumber min={1} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                  )}
-                  {!statusFieldState.disabled && (
-                    <Col span={isMobile ? 12 : 8}>
-                      <HighlightFormItem editing={!!editingVacancy} name="status_id" label="Статус">
-                        <Select
-                          popupMatchSelectWidth={false}
-                          onChange={handleStatusChange}
-                          options={statusFieldState.options}
-                          allowClear={statusFieldState.allowClear}
-                          showSearch
-                          optionFilterProp="label"
-                        />
-                      </HighlightFormItem>
-                    </Col>
-                  )}
-                </Row>
-                <Row gutter={[12, 0]}>
-                  <Col span={isMobile ? 12 : 8}>
-                    <HighlightFormItem editing={!!editingVacancy} name="level_id" label="Уровень">
-                      <Select popupMatchSelectWidth={false} options={(dictionaries.specialist_level || []).map(d => ({ value: d.id, label: d.value }))} allowClear />
-                    </HighlightFormItem>
-                  </Col>
-                  <Col span={isMobile ? 12 : 8}>
-                    <HighlightFormItem editing={!!editingVacancy} name="it_role_id" label="ИТ роль">
-                      <Select popupMatchSelectWidth={false} options={(dictionaries.it_role || []).map(d => ({ value: d.id, label: d.value }))} allowClear showSearch optionFilterProp="label" />
-                    </HighlightFormItem>
-                  </Col>
-                  <Col span={isMobile ? 24 : 8}>
-                    <HighlightFormItem editing={!!editingVacancy} name="block_id" label="Блок">
-                      <Select popupMatchSelectWidth={false} options={(dictionaries.block || []).map(d => ({ value: d.id, label: d.value }))} allowClear showSearch optionFilterProp="label" />
-                    </HighlightFormItem>
-                  </Col>
-                </Row>
-                <Row gutter={[12, 0]}>
-                  <Col span={isMobile ? 24 : 12}>
-                    <HighlightFormItem editing={!!editingVacancy} name="project_id" label="Проект">
-                      <Select popupMatchSelectWidth={false} options={(dictionaries.project || []).map(d => ({ value: d.id, label: d.value }))} allowClear showSearch optionFilterProp="label" />
-                    </HighlightFormItem>
-                  </Col>
-                  <Col span={isMobile ? 24 : 12}>
-                    <HighlightFormItem editing={!!editingVacancy} name="feasibility_id" label="ТЭО проекта">
-                      <CreatableDictSelect
-                        options={(dictionaries.feasibility || []).map(d => ({ value: d.id, label: d.value }))}
-                        dictType="feasibility"
-                        onNewOption={(newOpt) => {
-                          setDictionaries(prev => ({
-                            ...prev,
-                            feasibility: [...(prev.feasibility || []), { id: newOpt.value, value: newOpt.label }],
-                          }));
-                        }}
-                      />
-                    </HighlightFormItem>
-                  </Col>
-                </Row>
-                <Row gutter={[12, 0]}>
-                  <Col span={isMobile ? 12 : 12}>
-                    <HighlightFormItem editing={!!editingVacancy} name="employment_type_id" label="Вид занятости">
-                      <Select popupMatchSelectWidth={false} options={(dictionaries.employment_type || []).map(d => ({ value: d.id, label: d.value }))} allowClear />
-                    </HighlightFormItem>
-                  </Col>
-                  <Col span={isMobile ? 12 : 12}>
-                    <HighlightFormItem editing={!!editingVacancy} name="replacement_type_id" label="Новая / Замена">
-                      <Select popupMatchSelectWidth={false} options={(dictionaries.replacement_type || []).map(d => ({ value: d.id, label: d.value }))} allowClear />
-                    </HighlightFormItem>
-                  </Col>
-                </Row>
-              </div>
+              <Input
+                className="vd-title-input"
+                placeholder="Например, Mobile-разработчик"
+                data-testid="vacancy-position"
+              />
+            </HighlightFormItem>
 
-              <div className="vd-section">
-                <div className="vd-section-title">Команда</div>
-                <Row gutter={[12, 0]}>
-                  <Col span={isMobile ? 24 : 12}>
-                    <HighlightFormItem editing={!!editingVacancy} name="admin_manager_id" label="Адм. руководитель">
-                      <Select popupMatchSelectWidth={false} options={(dictionaries.admin_manager || []).map(d => ({ value: d.id, label: d.value }))} allowClear showSearch optionFilterProp="label" />
+            <div className="vd-meta-bar">
+              {!statusFieldState.disabled ? (
+                <HighlightFormItem editing={!!editingVacancy} name="status_id">
+                  <Select
+                    popupMatchSelectWidth={false}
+                    style={{ minWidth: 168 }}
+                    placeholder="Статус"
+                    onChange={handleStatusChange}
+                    options={statusFieldState.options}
+                    allowClear={statusFieldState.allowClear}
+                    showSearch
+                    optionFilterProp="label"
+                  />
+                </HighlightFormItem>
+              ) : (
+                vacancySummary?.statusLabel && (
+                  <Tooltip title={statusFieldState.hint}>
+                    <Tag
+                      color={vacancySummary.statusTagColor}
+                      icon={<LockOutlined style={{ fontSize: 10 }} />}
+                      style={{
+                        margin: 0,
+                        border: 'none',
+                        fontSize: 12,
+                        lineHeight: '22px',
+                        padding: '0 8px',
+                        cursor: 'help',
+                      }}
+                    >
+                      {vacancySummary.statusLabel}
+                    </Tag>
+                  </Tooltip>
+                )
+              )}
+
+              {!editingVacancy ? (
+                <>
+                  <Form.Item name="quantity" initialValue={1}>
+                    <InputNumber min={1} style={{ width: 88 }} suffix="шт." />
+                  </Form.Item>
+                  <span className="vd-meta-text">
+                    откроется {dayjs().format('DD.MM.YYYY')}
+                  </span>
+                </>
+              ) : (
+                vacancySummary?.metaLine && (
+                  <span className="vd-meta-text">{vacancySummary.metaLine}</span>
+                )
+              )}
+            </div>
+          </div>
+
+          <div className="vd-columns">
+            <div className="vd-col-left">
+              <div className="vd-section-title">Заявка</div>
+              <div className="vd-prop-list">
+                <div className="vd-prop-row">
+                  <span className="vd-prop-label">Уровень</span>
+                  <HighlightFormItem editing={!!editingVacancy} name="level_id">
+                    <Select
+                      popupMatchSelectWidth={false}
+                      placeholder="Выберите"
+                      options={(dictionaries.specialist_level || []).map((d) => ({ value: d.id, label: d.value }))}
+                      allowClear
+                    />
+                  </HighlightFormItem>
+                </div>
+
+                <div className="vd-prop-row">
+                  <span className="vd-prop-label">ИТ-роль</span>
+                  <HighlightFormItem editing={!!editingVacancy} name="it_role_id">
+                    <Select
+                      popupMatchSelectWidth={false}
+                      placeholder="Выберите"
+                      options={(dictionaries.it_role || []).map((d) => ({ value: d.id, label: d.value }))}
+                      allowClear
+                      showSearch
+                      optionFilterProp="label"
+                    />
+                  </HighlightFormItem>
+                </div>
+
+                <div className="vd-prop-row">
+                  <span className="vd-prop-label">Проект</span>
+                  <HighlightFormItem editing={!!editingVacancy} name="project_id">
+                    <Select
+                      popupMatchSelectWidth={false}
+                      placeholder="Выберите"
+                      options={(dictionaries.project || []).map((d) => ({ value: d.id, label: d.value }))}
+                      allowClear
+                      showSearch
+                      optionFilterProp="label"
+                    />
+                  </HighlightFormItem>
+                </div>
+
+                <div className="vd-prop-row">
+                  <span className="vd-prop-label">Блок</span>
+                  <HighlightFormItem editing={!!editingVacancy} name="block_id">
+                    <Select
+                      popupMatchSelectWidth={false}
+                      placeholder="Выберите"
+                      options={(dictionaries.block || []).map((d) => ({ value: d.id, label: d.value }))}
+                      allowClear
+                      showSearch
+                      optionFilterProp="label"
+                    />
+                  </HighlightFormItem>
+                </div>
+
+                <div className="vd-prop-row">
+                  <span className="vd-prop-label">Вид занятости</span>
+                  <HighlightFormItem editing={!!editingVacancy} name="employment_type_id">
+                    <Select
+                      popupMatchSelectWidth={false}
+                      placeholder="Выберите"
+                      options={(dictionaries.employment_type || []).map((d) => ({ value: d.id, label: d.value }))}
+                      allowClear
+                    />
+                  </HighlightFormItem>
+                </div>
+
+                <div className="vd-prop-row">
+                  <span className="vd-prop-label">Новая / замена</span>
+                  <HighlightFormItem editing={!!editingVacancy} name="replacement_type_id">
+                    <Select
+                      popupMatchSelectWidth={false}
+                      placeholder="Выберите"
+                      options={(dictionaries.replacement_type || []).map((d) => ({ value: d.id, label: d.value }))}
+                      allowClear
+                    />
+                  </HighlightFormItem>
+                </div>
+
+                {showExEmployee && (
+                  <div className="vd-prop-row">
+                    <span className="vd-prop-label">Бывший сотр.</span>
+                    <HighlightFormItem editing={!!editingVacancy} name="ex_employee_name">
+                      <Input placeholder="ФИО бывшего сотрудника" />
                     </HighlightFormItem>
-                  </Col>
-                  <Col span={isMobile ? 24 : 12}>
-                    <HighlightFormItem editing={!!editingVacancy} name="team_lead_text" label="Тимлид">
-                      <Input />
-                    </HighlightFormItem>
-                  </Col>
-                </Row>
-                <Row gutter={[12, 0]}>
-                  {!isRecruiter && (
-                    <Col span={isMobile ? 24 : 12}>
-                      <HighlightFormItem editing={!!editingVacancy} name="recruiter_id" label="Рекрутер">
-                        <Select
-                          popupMatchSelectWidth={false}
-                          options={users.map(u => ({ value: u.id, label: u.full_name }))}
-                          allowClear
-                          showSearch
-                          optionFilterProp="label"
-                          placeholder="Выберите рекрутера"
-                        />
-                      </HighlightFormItem>
-                    </Col>
-                  )}
-                  <Col span={isMobile ? 24 : 12}>
-                    <Form.Item name="co_recruiter_id" label="Доп. рекрутер">
+                  </div>
+                )}
+
+                <div className="vd-prop-row">
+                  <span className="vd-prop-label">ТЭО проекта</span>
+                  <HighlightFormItem editing={!!editingVacancy} name="feasibility_id">
+                    <CreatableDictSelect
+                      placeholder="Выберите или введите"
+                      options={(dictionaries.feasibility || []).map((d) => ({ value: d.id, label: d.value }))}
+                      dictType="feasibility"
+                      onNewOption={(newOpt) => {
+                        setDictionaries((prev) => ({
+                          ...prev,
+                          feasibility: [...(prev.feasibility || []), { id: newOpt.value, value: newOpt.label }],
+                        }));
+                      }}
+                    />
+                  </HighlightFormItem>
+                </div>
+
+                <div className="vd-prop-row">
+                  <span className="vd-prop-label">ID ШЕ</span>
+                  <HighlightFormItem editing={!!editingVacancy} name="unit_id">
+                    <Input placeholder="Не указан" />
+                  </HighlightFormItem>
+                </div>
+
+                <div className="vd-prop-row">
+                  <span className="vd-prop-label">Ссылка IQHR</span>
+                  <HighlightFormItem editing={!!editingVacancy} name="iqhr_link">
+                    <Input placeholder="Ссылка или «нет»" />
+                  </HighlightFormItem>
+                </div>
+              </div>
+            </div>
+
+            <div className="vd-col-right">
+              <div className="vd-section-title">Команда</div>
+              <div className="vd-prop-list">
+                <div className="vd-prop-row">
+                  <span className="vd-prop-label">Адм. руководитель</span>
+                  <HighlightFormItem editing={!!editingVacancy} name="admin_manager_id">
+                    <Select
+                      popupMatchSelectWidth={false}
+                      placeholder="Выберите"
+                      options={(dictionaries.admin_manager || []).map((d) => ({ value: d.id, label: d.value }))}
+                      allowClear
+                      showSearch
+                      optionFilterProp="label"
+                    />
+                  </HighlightFormItem>
+                </div>
+
+                <div className="vd-prop-row">
+                  <span className="vd-prop-label">Тимлид</span>
+                  <HighlightFormItem editing={!!editingVacancy} name="team_lead_text">
+                    <Input placeholder="ФИО тимлида" />
+                  </HighlightFormItem>
+                </div>
+
+                <div className="vd-prop-row">
+                  <span className="vd-prop-label">Рекрутер</span>
+                  {isRecruiter ? (
+                    <div className="vd-prop-static">
+                      {(editingVacancy ? vacancySummary?.recruiterName : user?.full_name) || '—'}
+                    </div>
+                  ) : (
+                    <HighlightFormItem editing={!!editingVacancy} name="recruiter_id">
                       <Select
                         popupMatchSelectWidth={false}
-                        options={users.map(u => ({ value: u.id, label: u.full_name }))}
+                        options={users.map((u) => ({ value: u.id, label: u.full_name }))}
                         allowClear
                         showSearch
                         optionFilterProp="label"
-                        placeholder="Выберите доп. рекрутера"
+                        placeholder="Выберите"
                       />
-                    </Form.Item>
-                  </Col>
-                  {isRecruiter && (
-                    <Col span={isMobile ? 24 : 12}>
-                      <HighlightFormItem editing={!!editingVacancy} name="ex_employee_name" label="ФИО бывшего сотр.">
-                        <Input />
-                      </HighlightFormItem>
-                    </Col>
+                    </HighlightFormItem>
                   )}
-                </Row>
+                </div>
+
+                <div className="vd-prop-row">
+                  <span className="vd-prop-label">Доп. рекрутер</span>
+                  <Form.Item name="co_recruiter_id">
+                    <Select
+                      popupMatchSelectWidth={false}
+                      options={users.map((u) => ({ value: u.id, label: u.full_name }))}
+                      allowClear
+                      showSearch
+                      optionFilterProp="label"
+                      placeholder="Не указан"
+                    />
+                  </Form.Item>
+                </div>
               </div>
 
-              <div className="vd-section">
-                <div className="vd-section-title">Детали</div>
-                <Row gutter={[12, 0]}>
-                  <Col span={isMobile ? 24 : (isRecruiter ? 12 : 8)}>
-                    <HighlightFormItem editing={!!editingVacancy} name="candidate_company" label="Компания кандидата">
-                      <Input />
-                    </HighlightFormItem>
-                  </Col>
-                  {!isRecruiter && (
-                    <Col span={isMobile ? 24 : 8}>
-                      <HighlightFormItem editing={!!editingVacancy} name="ex_employee_name" label="ФИО бывшего сотр.">
-                        <Input />
-                      </HighlightFormItem>
-                    </Col>
-                  )}
-                  <Col span={isMobile ? 24 : (isRecruiter ? 12 : 8)}>
-                    <HighlightFormItem editing={!!editingVacancy} name="unit_id" label="ID ШЕ">
-                      <Input />
-                    </HighlightFormItem>
-                  </Col>
-                </Row>
-                <Row gutter={[12, 0]}>
-                  <Col span={24}>
-                    <HighlightFormItem editing={!!editingVacancy} name="iqhr_link" label="Ссылка IQHR">
-                      <Input />
-                    </HighlightFormItem>
-                  </Col>
-                </Row>
-                {!isRecruiter && (
-                  <Row gutter={[12, 0]}>
-                    <Col span={isMobile ? 24 : (isSuperAdmin ? 8 : 12)}>
-                      <HighlightFormItem editing={!!editingVacancy} name="open_date" label="Дата открытия">
+              {!isRecruiter && (
+                <div className="vd-sub-group">
+                  <div className="vd-prop-list">
+                    <div className="vd-prop-row">
+                      <span className="vd-prop-label">Дата открытия</span>
+                      <HighlightFormItem editing={!!editingVacancy} name="open_date">
                         <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" />
                       </HighlightFormItem>
-                    </Col>
-                    <Col span={isMobile ? 24 : (isSuperAdmin ? 8 : 12)}>
-                      <HighlightFormItem editing={!!editingVacancy} name="status_changed_at" label="Дата изм. статуса">
+                    </div>
+
+                    <div className="vd-prop-row">
+                      <span className="vd-prop-label">Дата изм. статуса</span>
+                      <HighlightFormItem editing={!!editingVacancy} name="status_changed_at">
                         <DatePicker
                           style={{ width: '100%' }}
                           format="DD.MM.YYYY"
@@ -1537,131 +1633,79 @@ const DashboardPage = () => {
                           data-testid="vacancy-status-changed-at"
                         />
                       </HighlightFormItem>
-                    </Col>
+                    </div>
+
                     {isSuperAdmin && (
-                      <Col span={isMobile ? 24 : 8}>
-                        <HighlightFormItem editing={!!editingVacancy} name="close_date" label="Дата закрытия">
+                      <div className="vd-prop-row">
+                        <span className="vd-prop-label">Дата закрытия</span>
+                        <HighlightFormItem editing={!!editingVacancy} name="close_date">
                           <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" />
                         </HighlightFormItem>
-                      </Col>
+                      </div>
                     )}
-                  </Row>
-                )}
-                <Row gutter={[12, 0]}>
-                  <Col span={24}>
-                    <HighlightFormItem editing={!!editingVacancy} name="comment" label="Комментарий" style={{ marginBottom: 0 }}>
-                      <Input.TextArea autoSize={{ minRows: 2, maxRows: 4 }} placeholder="Комментарий по вакансии" />
-                    </HighlightFormItem>
-                  </Col>
-                </Row>
+                  </div>
+                </div>
+              )}
+
+              <div className="vd-sub-group">
+                <div className="vd-prop-row vd-prop-row--top">
+                  <span className="vd-prop-label">Комментарий</span>
+                  <HighlightFormItem editing={!!editingVacancy} name="comment">
+                    <Input.TextArea
+                      autoSize={{ minRows: 2, maxRows: 4 }}
+                      placeholder="Комментарий по вакансии"
+                    />
+                  </HighlightFormItem>
+                </div>
               </div>
-            </Form>
+            </div>
           </div>
 
           {editingVacancy && vacancySummary && (
-            <aside
-              className="vd-summary"
-              style={{
-                position: isMobile ? 'static' : 'sticky',
-                top: 0,
-              }}
-            >
-              <div className="vd-summary-group">
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    marginBottom: 12,
-                  }}
-                >
-                  <span className="vd-summary-heading" style={{ marginBottom: 0 }}>
-                    Сводка
-                  </span>
-                  {vacancySummary.statusLabel && (
-                    statusFieldState.disabled ? (
-                      <Tooltip title={statusFieldState.hint}>
-                        <Tag
-                          color={vacancySummary.statusTagColor}
-                          icon={<LockOutlined style={{ fontSize: 10 }} />}
-                          style={{ margin: 0, border: 'none', fontSize: 11.5, cursor: 'help' }}
-                        >
-                          {vacancySummary.statusLabel}
-                        </Tag>
-                      </Tooltip>
-                    ) : (
+            vacancySummary.hasAnyCandidateInfo ? (
+              <div className="vd-finalist-card">
+                <div className="vd-finalist-head">
+                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                    <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                      Финалист
+                    </span>
+                    {vacancySummary.candidateName && (
+                      <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-color)' }}>
+                        {vacancySummary.candidateName}
+                      </span>
+                    )}
+                    {vacancySummary.finalistStageLabel && (
                       <Tag
                         color={vacancySummary.statusTagColor}
                         style={{ margin: 0, border: 'none', fontSize: 11.5 }}
                       >
-                        {vacancySummary.statusLabel}
+                        {vacancySummary.finalistStageLabel}
                       </Tag>
-                    )
-                  )}
-                </div>
-
-                {vacancySummary.fullMeta.length > 0 && (
-                  <div className="vd-kv-stack" style={{ marginBottom: 10 }}>
-                    {vacancySummary.fullMeta.map((row) => (
-                      <div key={row.label}>
-                        <div className="vd-kv-label">{row.label}</div>
-                        <div className={`vd-kv-value ${row.value ? '' : 'vd-kv-value--empty'}`}>
-                          {row.value || '—'}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <div className="vd-kv-grid">
-                  {vacancySummary.shortMeta.map((row) => (
-                    <div key={row.label}>
-                      <div className="vd-kv-label">{row.label}</div>
-                      <div className={`vd-kv-value ${row.value ? '' : 'vd-kv-value--empty'}`}>
-                        {row.value || '—'}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="vd-summary-group">
-                <div className="vd-summary-heading">Финалист и оффер</div>
-                {!vacancySummary.hasAnyCandidateInfo ? (
-                  <div className="vd-kv-value vd-kv-value--empty" style={{ fontSize: 12.5 }}>
-                    Нет активного финалиста
-                  </div>
-                ) : (
-                  <div className="vd-kv-stack">
-                    {vacancySummary.candidateFullRows.map((row) => (
-                      <div key={row.label}>
-                        <div className="vd-kv-label">{row.label}</div>
-                        <div className="vd-kv-value">{row.value}</div>
-                      </div>
-                    ))}
-                    {vacancySummary.candidateShortRows.length > 0 && (
-                      <div className="vd-kv-grid">
-                        {vacancySummary.candidateShortRows.map((row) => (
-                          <div key={row.label}>
-                            <div className="vd-kv-label">{row.label}</div>
-                            <div className="vd-kv-value">{row.value}</div>
-                          </div>
-                        ))}
-                      </div>
                     )}
-                    {vacancySummary.rejectionRows.map((row) => (
-                      <div key={row.label}>
-                        <div className="vd-kv-label">{row.label}</div>
-                        <div className="vd-kv-value">{row.value}</div>
+                  </div>
+                </div>
+
+                {vacancySummary.finalistRows.length > 0 && (
+                  <div className="vd-finalist-grid">
+                    {vacancySummary.finalistRows.map((row) => (
+                      <div key={row.label} className="vd-finalist-row">
+                        <span className="vd-prop-label">{row.label}</span>
+                        <span className={`vd-prop-static ${row.value ? '' : 'vd-prop-static--empty'}`}>
+                          {row.value || '—'}
+                        </span>
                       </div>
                     ))}
                   </div>
                 )}
               </div>
-            </aside>
+            ) : (
+              <div className="vd-finalist-empty">
+                <span style={{ fontWeight: 600, color: 'var(--text-color)' }}>Финалист</span>
+                <span>Не назначен</span>
+              </div>
+            )
           )}
-        </div>
+        </Form>
       </Drawer>
 
       <CandidateEventModal
