@@ -2,7 +2,7 @@ import { tokenStorage } from '../tokenStorage';
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   Button, Select, Space, Modal, Form, Input,
-  InputNumber, DatePicker, message, Drawer, Divider, Checkbox, Row, Col, Spin, Tag, Tooltip, Typography, theme
+  InputNumber, DatePicker, message, Drawer, Checkbox, Row, Col, Spin, Tag, Tooltip, Typography, theme
 } from 'antd';
 import { PlusOutlined, CheckCircleOutlined, EditOutlined, LockOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -660,36 +660,67 @@ const DashboardPage = () => {
 
     const fmtDate = (val) => (val ? dayjs(val).format('DD.MM.YYYY') : null);
 
-    const vacancyRows = [
-      { label: 'ID вакансии', value: editingVacancy.vacancy_id || String(editingVacancy.id) },
+    const shortMeta = [
       { label: 'Количество', value: String(editingVacancy.quantity ?? 1) },
     ];
     if (isRecruiter) {
-      vacancyRows.push({ label: 'Рекрутер', value: recruiterName });
-      vacancyRows.push({ label: 'Дата открытия', value: fmtDate(editingVacancy.open_date) });
-      vacancyRows.push({ label: 'Дата изм. статуса', value: fmtDate(editingVacancy.status_changed_at) });
+      shortMeta.push({ label: 'Дата открытия', value: fmtDate(editingVacancy.open_date) });
+      shortMeta.push({ label: 'Изм. статуса', value: fmtDate(editingVacancy.status_changed_at) });
     }
     if (!isSuperAdmin) {
-      vacancyRows.push({ label: 'Дата закрытия', value: fmtDate(editingVacancy.close_date) });
+      shortMeta.push({ label: 'Дата закрытия', value: fmtDate(editingVacancy.close_date) });
     }
 
-    const candidateRows = [
-      { label: 'ФИО кандидата', value: editingVacancy.candidate_name || null },
-      { label: 'Источник найма', value: sourceName },
-      { label: 'Внутр. перевод', value: internalTransferName },
-      { label: 'Доход (Gross)', value: salaryFormatted },
-      { label: 'Город', value: cityText },
-      { label: 'Рекомендатель', value: editingVacancy.recommender_name || null },
-      { label: 'Отказ от оффера', value: normalizeReason(editingVacancy.offer_rejection_reason) },
-      { label: 'Отказ финалисту', value: normalizeReason(editingVacancy.finalist_rejection_reason) },
-    ];
+    const fullMeta = [];
+    if (isRecruiter) {
+      fullMeta.push({ label: 'Рекрутер', value: recruiterName });
+    }
+
+    const offerRej = normalizeReason(editingVacancy.offer_rejection_reason);
+    const finalistRej = normalizeReason(editingVacancy.finalist_rejection_reason);
+
+    const hasCandidateCore = Boolean(
+      editingVacancy.candidate_name || sourceName || internalTransferName || salaryFormatted || cityText || editingVacancy.recommender_name
+    );
+
+    const candidateFullRows = [];
+    if (editingVacancy.candidate_name) {
+      candidateFullRows.push({ label: 'ФИО кандидата', value: editingVacancy.candidate_name });
+    }
+    if (internalTransferName) {
+      candidateFullRows.push({ label: 'Внутр. перевод', value: internalTransferName });
+    }
+    if (editingVacancy.recommender_name) {
+      candidateFullRows.push({ label: 'Рекомендатель', value: editingVacancy.recommender_name });
+    }
+
+    const candidateShortRows = hasCandidateCore
+      ? [
+          { label: 'Источник найма', value: sourceName },
+          { label: 'Доход (Gross)', value: salaryFormatted },
+          { label: 'Город', value: cityText },
+        ].filter((r) => r.value)
+      : [];
+
+    const rejectionRows = [];
+    if (offerRej) {
+      rejectionRows.push({ label: 'Отказ от оффера', value: offerRej });
+    }
+    if (finalistRej) {
+      rejectionRows.push({ label: 'Отказ финалисту', value: finalistRej });
+    }
 
     return {
       code: editingVacancy.vacancy_id || String(editingVacancy.id),
       statusLabel,
       statusTagColor,
-      vacancyRows,
-      candidateRows,
+      shortMeta,
+      fullMeta,
+      candidateFullRows,
+      candidateShortRows,
+      rejectionRows,
+      hasAnyCandidateInfo:
+        candidateFullRows.length > 0 || candidateShortRows.length > 0 || rejectionRows.length > 0,
     };
   }, [editingVacancy, dictionaries, users, isRecruiter, isSuperAdmin]);
 
@@ -1268,15 +1299,16 @@ const DashboardPage = () => {
 
       {}
       <Drawer
+        rootClassName="vacancy-edit-drawer"
         title={
           editingVacancy ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span>Редактирование вакансии</span>
+              <span style={{ fontWeight: 600 }}>Редактирование вакансии</span>
               <span
                 style={{
                   fontSize: 13,
                   fontWeight: 400,
-                  color: token.colorTextSecondary,
+                  color: token.colorTextTertiary,
                   fontVariantNumeric: 'tabular-nums',
                 }}
               >
@@ -1289,9 +1321,9 @@ const DashboardPage = () => {
         }
         open={drawerVisible}
         onClose={() => setDrawerVisible(false)}
-        width={isMobile ? '100%' : (editingVacancy ? 1040 : 780)}
+        width={isMobile ? '100%' : (editingVacancy ? 960 : 720)}
         extra={
-          <Space>
+          <Space size={8}>
             <Button onClick={() => setDrawerVisible(false)}>Отмена</Button>
             <Button type="primary" onClick={handleSave} loading={loading} data-testid="save-vacancy-button">
               Сохранить
@@ -1318,9 +1350,9 @@ const DashboardPage = () => {
                 }
               }}
             >
-              <div className="form-section">
-                <div className="form-section-title">Основные параметры</div>
-                <Row gutter={16}>
+              <div className="vd-section">
+                <div className="vd-section-title">Вакансия</div>
+                <Row gutter={[12, 0]}>
                   <Col
                     span={
                       isMobile
@@ -1329,10 +1361,10 @@ const DashboardPage = () => {
                           ? 12
                           : statusFieldState.disabled
                             ? 24
-                            : 15
+                            : 16
                     }
                   >
-                    <HighlightFormItem editing={!!editingVacancy} name="position_name" label="Вакансия" rules={[{ required: true }]}>
+                    <HighlightFormItem editing={!!editingVacancy} name="position_name" label="Название вакансии" rules={[{ required: true }]}>
                       <Input data-testid="vacancy-position" />
                     </HighlightFormItem>
                   </Col>
@@ -1344,7 +1376,7 @@ const DashboardPage = () => {
                     </Col>
                   )}
                   {!statusFieldState.disabled && (
-                    <Col span={isMobile ? 12 : (editingVacancy ? 9 : 8)}>
+                    <Col span={isMobile ? 12 : 8}>
                       <HighlightFormItem editing={!!editingVacancy} name="status_id" label="Статус">
                         <Select
                           popupMatchSelectWidth={false}
@@ -1358,14 +1390,14 @@ const DashboardPage = () => {
                     </Col>
                   )}
                 </Row>
-                <Row gutter={16}>
+                <Row gutter={[12, 0]}>
                   <Col span={isMobile ? 12 : 8}>
                     <HighlightFormItem editing={!!editingVacancy} name="level_id" label="Уровень">
                       <Select popupMatchSelectWidth={false} options={(dictionaries.specialist_level || []).map(d => ({ value: d.id, label: d.value }))} allowClear />
                     </HighlightFormItem>
                   </Col>
                   <Col span={isMobile ? 12 : 8}>
-                    <HighlightFormItem editing={!!editingVacancy} name="it_role_id" label="ИТ Роль">
+                    <HighlightFormItem editing={!!editingVacancy} name="it_role_id" label="ИТ роль">
                       <Select popupMatchSelectWidth={false} options={(dictionaries.it_role || []).map(d => ({ value: d.id, label: d.value }))} allowClear showSearch optionFilterProp="label" />
                     </HighlightFormItem>
                   </Col>
@@ -1375,7 +1407,7 @@ const DashboardPage = () => {
                     </HighlightFormItem>
                   </Col>
                 </Row>
-                <Row gutter={16}>
+                <Row gutter={[12, 0]}>
                   <Col span={isMobile ? 24 : 12}>
                     <HighlightFormItem editing={!!editingVacancy} name="project_id" label="Проект">
                       <Select popupMatchSelectWidth={false} options={(dictionaries.project || []).map(d => ({ value: d.id, label: d.value }))} allowClear showSearch optionFilterProp="label" />
@@ -1396,25 +1428,23 @@ const DashboardPage = () => {
                     </HighlightFormItem>
                   </Col>
                 </Row>
-                <Row gutter={16}>
+                <Row gutter={[12, 0]}>
                   <Col span={isMobile ? 12 : 12}>
                     <HighlightFormItem editing={!!editingVacancy} name="employment_type_id" label="Вид занятости">
                       <Select popupMatchSelectWidth={false} options={(dictionaries.employment_type || []).map(d => ({ value: d.id, label: d.value }))} allowClear />
                     </HighlightFormItem>
                   </Col>
                   <Col span={isMobile ? 12 : 12}>
-                    <HighlightFormItem editing={!!editingVacancy} name="replacement_type_id" label="Новая/Замена">
+                    <HighlightFormItem editing={!!editingVacancy} name="replacement_type_id" label="Новая / Замена">
                       <Select popupMatchSelectWidth={false} options={(dictionaries.replacement_type || []).map(d => ({ value: d.id, label: d.value }))} allowClear />
                     </HighlightFormItem>
                   </Col>
                 </Row>
               </div>
 
-              <Divider style={{ margin: '12px 0 16px' }} />
-
-              <div className="form-section">
-                <div className="form-section-title">Команда и заказчик</div>
-                <Row gutter={16}>
+              <div className="vd-section">
+                <div className="vd-section-title">Команда</div>
+                <Row gutter={[12, 0]}>
                   <Col span={isMobile ? 24 : 12}>
                     <HighlightFormItem editing={!!editingVacancy} name="admin_manager_id" label="Адм. руководитель">
                       <Select popupMatchSelectWidth={false} options={(dictionaries.admin_manager || []).map(d => ({ value: d.id, label: d.value }))} allowClear showSearch optionFilterProp="label" />
@@ -1426,7 +1456,7 @@ const DashboardPage = () => {
                     </HighlightFormItem>
                   </Col>
                 </Row>
-                <Row gutter={16}>
+                <Row gutter={[12, 0]}>
                   {!isRecruiter && (
                     <Col span={isMobile ? 24 : 12}>
                       <HighlightFormItem editing={!!editingVacancy} name="recruiter_id" label="Рекрутер">
@@ -1442,7 +1472,7 @@ const DashboardPage = () => {
                     </Col>
                   )}
                   <Col span={isMobile ? 24 : 12}>
-                    <Form.Item name="co_recruiter_id" label="Дополнительный рекрутер">
+                    <Form.Item name="co_recruiter_id" label="Доп. рекрутер">
                       <Select
                         popupMatchSelectWidth={false}
                         options={users.map(u => ({ value: u.id, label: u.full_name }))}
@@ -1463,11 +1493,9 @@ const DashboardPage = () => {
                 </Row>
               </div>
 
-              <Divider style={{ margin: '12px 0 16px' }} />
-
-              <div className="form-section">
-                <div className="form-section-title">Дополнительно</div>
-                <Row gutter={16}>
+              <div className="vd-section">
+                <div className="vd-section-title">Детали</div>
+                <Row gutter={[12, 0]}>
                   <Col span={isMobile ? 24 : (isRecruiter ? 12 : 8)}>
                     <HighlightFormItem editing={!!editingVacancy} name="candidate_company" label="Компания кандидата">
                       <Input />
@@ -1486,7 +1514,7 @@ const DashboardPage = () => {
                     </HighlightFormItem>
                   </Col>
                 </Row>
-                <Row gutter={16}>
+                <Row gutter={[12, 0]}>
                   <Col span={24}>
                     <HighlightFormItem editing={!!editingVacancy} name="iqhr_link" label="Ссылка IQHR">
                       <Input />
@@ -1494,7 +1522,7 @@ const DashboardPage = () => {
                   </Col>
                 </Row>
                 {!isRecruiter && (
-                  <Row gutter={16}>
+                  <Row gutter={[12, 0]}>
                     <Col span={isMobile ? 24 : (isSuperAdmin ? 8 : 12)}>
                       <HighlightFormItem editing={!!editingVacancy} name="open_date" label="Дата открытия">
                         <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" />
@@ -1505,7 +1533,7 @@ const DashboardPage = () => {
                         <DatePicker
                           style={{ width: '100%' }}
                           format="DD.MM.YYYY"
-                          placeholder="Авто или выберите дату"
+                          placeholder="Авто"
                           data-testid="vacancy-status-changed-at"
                         />
                       </HighlightFormItem>
@@ -1519,10 +1547,10 @@ const DashboardPage = () => {
                     )}
                   </Row>
                 )}
-                <Row gutter={16}>
+                <Row gutter={[12, 0]}>
                   <Col span={24}>
-                    <HighlightFormItem editing={!!editingVacancy} name="comment" label="Комментарий">
-                      <Input.TextArea autoSize={{ minRows: 2, maxRows: 4 }} placeholder="Комментарий по кандидату / вакансии" />
+                    <HighlightFormItem editing={!!editingVacancy} name="comment" label="Комментарий" style={{ marginBottom: 0 }}>
+                      <Input.TextArea autoSize={{ minRows: 2, maxRows: 4 }} placeholder="Комментарий по вакансии" />
                     </HighlightFormItem>
                   </Col>
                 </Row>
@@ -1532,128 +1560,104 @@ const DashboardPage = () => {
 
           {editingVacancy && vacancySummary && (
             <aside
+              className="vd-summary"
               style={{
-                width: isMobile ? '100%' : 320,
-                flexShrink: 0,
                 position: isMobile ? 'static' : 'sticky',
                 top: 0,
-                background: token.colorFillAlter,
-                border: `1px solid ${token.colorBorderSecondary}`,
-                borderRadius: 10,
-                padding: 16,
               }}
             >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                  paddingBottom: 12,
-                  borderBottom: `1px solid ${token.colorBorderSecondary}`,
-                }}
-              >
-                <span style={{ fontSize: 13, fontWeight: 600, color: token.colorText }}>
-                  Информация по вакансии
-                </span>
-                {vacancySummary.statusLabel && (
-                  statusFieldState.disabled ? (
-                    <Tooltip title={statusFieldState.hint}>
+              <div className="vd-summary-group">
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    marginBottom: 12,
+                  }}
+                >
+                  <span className="vd-summary-heading" style={{ marginBottom: 0 }}>
+                    Сводка
+                  </span>
+                  {vacancySummary.statusLabel && (
+                    statusFieldState.disabled ? (
+                      <Tooltip title={statusFieldState.hint}>
+                        <Tag
+                          color={vacancySummary.statusTagColor}
+                          icon={<LockOutlined style={{ fontSize: 10 }} />}
+                          style={{ margin: 0, border: 'none', fontSize: 11.5, cursor: 'help' }}
+                        >
+                          {vacancySummary.statusLabel}
+                        </Tag>
+                      </Tooltip>
+                    ) : (
                       <Tag
                         color={vacancySummary.statusTagColor}
-                        icon={<LockOutlined style={{ fontSize: 10 }} />}
-                        style={{ margin: 0, border: 'none', fontSize: 11.5, cursor: 'help' }}
+                        style={{ margin: 0, border: 'none', fontSize: 11.5 }}
                       >
                         {vacancySummary.statusLabel}
                       </Tag>
-                    </Tooltip>
-                  ) : (
-                    <Tag
-                      color={vacancySummary.statusTagColor}
-                      style={{ margin: 0, border: 'none', fontSize: 11.5 }}
-                    >
-                      {vacancySummary.statusLabel}
-                    </Tag>
-                  )
-                )}
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 12 }}>
-                {vacancySummary.vacancyRows.map((row) => (
-                  <div
-                    key={row.label}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'baseline',
-                      gap: 12,
-                      fontSize: 13,
-                      lineHeight: 1.45,
-                    }}
-                  >
-                    <span style={{ color: token.colorTextSecondary, fontSize: 12.5, flexShrink: 0 }}>
-                      {row.label}
-                    </span>
-                    <span
-                      style={{
-                        color: row.value ? token.colorText : token.colorTextQuaternary,
-                        textAlign: 'right',
-                        wordBreak: 'break-word',
-                        fontVariantNumeric: 'tabular-nums',
-                      }}
-                    >
-                      {row.value || '—'}
-                    </span>
-                  </div>
-                ))}
-              </div>
-
-              <div
-                style={{
-                  marginTop: 14,
-                  paddingTop: 12,
-                  borderTop: `1px solid ${token.colorBorderSecondary}`,
-                }}
-              >
-                <div
-                  style={{
-                    fontSize: 12,
-                    fontWeight: 500,
-                    color: token.colorTextSecondary,
-                    marginBottom: 8,
-                  }}
-                >
-                  Финалист и оффер
+                    )
+                  )}
                 </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {vacancySummary.candidateRows.map((row) => (
-                    <div
-                      key={row.label}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'baseline',
-                        gap: 12,
-                        fontSize: 13,
-                        lineHeight: 1.45,
-                      }}
-                    >
-                      <span style={{ color: token.colorTextSecondary, fontSize: 12.5, flexShrink: 0 }}>
-                        {row.label}
-                      </span>
-                      <span
-                        style={{
-                          color: row.value ? token.colorText : token.colorTextQuaternary,
-                          textAlign: 'right',
-                          wordBreak: 'break-word',
-                          fontVariantNumeric: 'tabular-nums',
-                        }}
-                      >
+
+                {vacancySummary.fullMeta.length > 0 && (
+                  <div className="vd-kv-stack" style={{ marginBottom: 10 }}>
+                    {vacancySummary.fullMeta.map((row) => (
+                      <div key={row.label}>
+                        <div className="vd-kv-label">{row.label}</div>
+                        <div className={`vd-kv-value ${row.value ? '' : 'vd-kv-value--empty'}`}>
+                          {row.value || '—'}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="vd-kv-grid">
+                  {vacancySummary.shortMeta.map((row) => (
+                    <div key={row.label}>
+                      <div className="vd-kv-label">{row.label}</div>
+                      <div className={`vd-kv-value ${row.value ? '' : 'vd-kv-value--empty'}`}>
                         {row.value || '—'}
-                      </span>
+                      </div>
                     </div>
                   ))}
                 </div>
+              </div>
+
+              <div className="vd-summary-group">
+                <div className="vd-summary-heading">Финалист и оффер</div>
+                {!vacancySummary.hasAnyCandidateInfo ? (
+                  <div className="vd-kv-value vd-kv-value--empty" style={{ fontSize: 12.5 }}>
+                    Нет активного финалиста
+                  </div>
+                ) : (
+                  <div className="vd-kv-stack">
+                    {vacancySummary.candidateFullRows.map((row) => (
+                      <div key={row.label}>
+                        <div className="vd-kv-label">{row.label}</div>
+                        <div className="vd-kv-value">{row.value}</div>
+                      </div>
+                    ))}
+                    {vacancySummary.candidateShortRows.length > 0 && (
+                      <div className="vd-kv-grid">
+                        {vacancySummary.candidateShortRows.map((row) => (
+                          <div key={row.label}>
+                            <div className="vd-kv-label">{row.label}</div>
+                            <div className="vd-kv-value">{row.value}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {vacancySummary.rejectionRows.map((row) => (
+                      <div key={row.label}>
+                        <div className="vd-kv-label">{row.label}</div>
+                        <div className="vd-kv-value">{row.value}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </aside>
           )}
