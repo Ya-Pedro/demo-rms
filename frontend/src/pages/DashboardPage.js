@@ -179,6 +179,32 @@ const HighlightFormItem = ({ editing, ...props }) => {
   );
 };
 
+const getStatusToneClass = (label) => {
+  if (!label) return 'vd-status--neutral';
+  switch (label) {
+    case 'Открыта':
+      return 'vd-status--open';
+    case 'Закрыта':
+    case 'Выход':
+    case 'Подготовка документов':
+    case 'Оффер принят':
+      return 'vd-status--closed';
+    case 'Преоффер':
+    case 'Проверка СБ':
+    case 'Согласование фин условий':
+      return 'vd-status--amber';
+    case 'Оффер':
+    case 'Hold':
+      return 'vd-status--blue';
+    case 'Отмена':
+    case 'Отказ от оффера':
+    case 'Отказ финалисту':
+      return 'vd-status--red';
+    default:
+      return 'vd-status--neutral';
+  }
+};
+
 const DashboardPage = () => {
   const { token } = theme.useToken();
   const isMobile = useIsMobile();
@@ -186,6 +212,7 @@ const DashboardPage = () => {
   const [form] = Form.useForm();
   const [reportForm] = Form.useForm();
   const watchedReplacementTypeId = Form.useWatch('replacement_type_id', form);
+  const watchedStatusId = Form.useWatch('status_id', form);
 
   const [dictionaries, setDictionaries] = useState({});
   const [users, setUsers] = useState([]);
@@ -330,6 +357,16 @@ const DashboardPage = () => {
     const item = (dictionaries.replacement_type || []).find((d) => d.id === watchedReplacementTypeId);
     return Boolean(item?.value && item.value.toLowerCase().includes('замен'));
   }, [watchedReplacementTypeId, dictionaries.replacement_type, editingVacancy?.ex_employee_name]);
+
+  const selectedStatusToneClass = useMemo(() => {
+    const allStatuses = dictionaries.vacancy_status || [];
+    const curLabel =
+      allStatuses.find((d) => d.id === watchedStatusId)?.value ||
+      (editingVacancy && watchedStatusId === editingVacancy.status_id
+        ? (editingVacancy.status?.value || editingVacancy.status_name)
+        : null);
+    return getStatusToneClass(curLabel);
+  }, [watchedStatusId, dictionaries.vacancy_status, editingVacancy]);
 
   const checkWeekEditable = useCallback((weekPeriod) => {
     if (!isRecruiter || !weekPeriod) return true;
@@ -692,10 +729,10 @@ const DashboardPage = () => {
     const statusChangedStr = fmtDate(editingVacancy.status_changed_at);
     const closeDateStr = fmtDate(editingVacancy.close_date);
 
-    const metaParts = [`${editingVacancy.quantity ?? 1} шт.`];
-    if (openDateStr) metaParts.push(`открыта ${openDateStr}`);
-    if (statusChangedStr) metaParts.push(`статус изменён ${statusChangedStr}`);
-    if (closeDateStr) metaParts.push(`закрыта ${closeDateStr}`);
+    const footerDates = [];
+    if (openDateStr) footerDates.push({ label: 'Открыта', value: openDateStr });
+    if (statusChangedStr) footerDates.push({ label: 'Статус изменён', value: statusChangedStr });
+    if (closeDateStr) footerDates.push({ label: 'Закрыта', value: closeDateStr, isClosed: true });
 
     const offerRej = normalizeReason(editingVacancy.offer_rejection_reason);
     const finalistRej = normalizeReason(editingVacancy.finalist_rejection_reason);
@@ -739,7 +776,7 @@ const DashboardPage = () => {
       statusLabel,
       statusTagColor,
       recruiterName,
-      metaLine: metaParts.join(' · '),
+      footerDates,
       candidateName,
       finalistStageLabel,
       finalistRows,
@@ -1353,6 +1390,20 @@ const DashboardPage = () => {
             </Button>
           </Space>
         }
+        footer={
+          editingVacancy && vacancySummary?.footerDates?.length > 0 ? (
+            <div className="vd-footer-bar">
+              {vacancySummary.footerDates.map((item) => (
+                <span key={item.label} className="vd-footer-item">
+                  <span className="vd-footer-label">{item.label}</span>
+                  <span className={`vd-footer-val ${item.isClosed ? 'vd-footer-val--closed' : ''}`}>
+                    {item.value}
+                  </span>
+                </span>
+              ))}
+            </div>
+          ) : null
+        }
       >
         <Form
           form={form}
@@ -1382,33 +1433,35 @@ const DashboardPage = () => {
               {!statusFieldState.disabled ? (
                 <HighlightFormItem editing={!!editingVacancy} name="status_id">
                   <Select
+                    className={`vd-status-select ${selectedStatusToneClass}`}
                     popupMatchSelectWidth={false}
                     style={{ minWidth: 168 }}
                     placeholder="Статус"
                     onChange={handleStatusChange}
                     options={statusFieldState.options}
                     allowClear={statusFieldState.allowClear}
-                    showSearch
-                    optionFilterProp="label"
+                    optionRender={(option) => (
+                      <span className={`vd-status-option ${getStatusToneClass(option.label)}`}>
+                        <span className="vd-status-dot" />
+                        <span>{option.label}</span>
+                      </span>
+                    )}
+                    labelRender={({ label }) => (
+                      <span className={`vd-status-option ${getStatusToneClass(label)}`}>
+                        <span className="vd-status-dot" />
+                        <span>{label}</span>
+                      </span>
+                    )}
                   />
                 </HighlightFormItem>
               ) : (
                 vacancySummary?.statusLabel && (
                   <Tooltip title={statusFieldState.hint}>
-                    <Tag
-                      color={vacancySummary.statusTagColor}
-                      icon={<LockOutlined style={{ fontSize: 10 }} />}
-                      style={{
-                        margin: 0,
-                        border: 'none',
-                        fontSize: 12,
-                        lineHeight: '22px',
-                        padding: '0 8px',
-                        cursor: 'help',
-                      }}
-                    >
-                      {vacancySummary.statusLabel}
-                    </Tag>
+                    <span className={`vd-status-pill ${getStatusToneClass(vacancySummary.statusLabel)}`}>
+                      <span className="vd-status-dot" />
+                      <span>{vacancySummary.statusLabel}</span>
+                      <LockOutlined className="vd-status-lock" />
+                    </span>
                   </Tooltip>
                 )
               )}
@@ -1418,14 +1471,16 @@ const DashboardPage = () => {
                   <Form.Item name="quantity" initialValue={1}>
                     <InputNumber min={1} style={{ width: 88 }} suffix="шт." />
                   </Form.Item>
-                  <span className="vd-meta-text">
-                    откроется {dayjs().format('DD.MM.YYYY')}
+                  <span className="vd-qty-chip">
+                    <span className="vd-qty-chip-label">Открытие</span>
+                    <span className="vd-qty-chip-val">{dayjs().format('DD.MM.YYYY')}</span>
                   </span>
                 </>
               ) : (
-                vacancySummary?.metaLine && (
-                  <span className="vd-meta-text">{vacancySummary.metaLine}</span>
-                )
+                <span className="vd-qty-chip">
+                  <span className="vd-qty-chip-label">Кол-во</span>
+                  <span className="vd-qty-chip-val">{editingVacancy.quantity ?? 1} шт.</span>
+                </span>
               )}
             </div>
           </div>
