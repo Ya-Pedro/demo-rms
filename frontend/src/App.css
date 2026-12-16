@@ -393,6 +393,51 @@ body {
   color: var(--text-color);
 }
 
+.vacancy-edit-drawer .vd-view-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-color);
+  line-height: 1.35;
+  margin-bottom: 12px;
+  word-break: break-word;
+}
+
+.vacancy-edit-drawer .vd-status-pill--readonly {
+  cursor: default;
+}
+
+.vacancy-edit-drawer .vd-prop-link {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--accent-color, #4f46e5);
+  line-height: 1.4;
+  padding: 4px 0;
+  word-break: break-all;
+  text-decoration: none;
+}
+
+.vacancy-edit-drawer .vd-prop-link:hover {
+  text-decoration: underline;
+}
+
+.reports-vacancy-id-link {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent-color, #4f46e5);
+  font: inherit;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  text-align: left;
+}
+
+.reports-vacancy-id-link:hover {
+  text-decoration: underline;
+}
+
 .vacancy-edit-drawer .vd-meta-bar {
   display: flex;
   align-items: center;

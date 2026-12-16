@@ -1,5 +1,6 @@
 
 import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { tokenStorage } from '../tokenStorage';
 import {
   Button, Select, DatePicker, Input, message, Table, Modal, Tooltip, Space, Checkbox
@@ -13,6 +14,7 @@ import isoWeek from 'dayjs/plugin/isoWeek';
 import customParseFormat from 'dayjs/plugin/customParseFormat';
 import { api } from '../App';
 import ReportsTour from '../components/ReportsTour';
+import VacancyViewDrawer from '../components/VacancyViewDrawer';
 import ColumnSettingsModal, {
   ResizableHeaderCell,
   buildColumnSettingsOrderList,
@@ -162,10 +164,38 @@ const NUMBER_FILTER_DROPDOWN = createNumberFilterDropdown({
 
 const ReportsPage = () => {
 
+  const navigate = useNavigate();
   const isMobile = useIsMobile();
   const [user, setUser] = useState(() => tokenStorage.getUser());
   const userId = user?.id;
   const isAdmin = user?.role === 'admin' || user?.role === 'superadmin';
+
+  const [viewDrawerOpen, setViewDrawerOpen] = useState(false);
+  const [viewDrawerRecord, setViewDrawerRecord] = useState(null);
+  const [viewDrawerLive, setViewDrawerLive] = useState(null);
+  const viewReqIdRef = useRef(0);
+
+  const handleOpenVacancyInfo = useCallback(async (record) => {
+    if (!record) return;
+    const reqId = ++viewReqIdRef.current;
+    setViewDrawerRecord(record);
+    setViewDrawerLive(null);
+    setViewDrawerOpen(true);
+    if (!record.vacancy_id) return;
+    try {
+      const res = await api.get(`/vacancies/${record.vacancy_id}`);
+      if (viewReqIdRef.current === reqId && res.data) {
+        setViewDrawerLive(res.data);
+      }
+    } catch {
+      // 403/404 fallback: отображаем данные из строки отчёта
+    }
+  }, []);
+
+  const handleCreateFromTemplate = useCallback((template) => {
+    setViewDrawerOpen(false);
+    navigate('/', { state: { vacancyTemplate: template } });
+  }, [navigate]);
 
   const handleReportsTourComplete = useCallback(async () => {
     try {
@@ -648,7 +678,21 @@ const ReportsPage = () => {
         ...mkSort('vacancy_ext_id'),
         filteredValue: fi['vacancy_ext_id'] || null,
         ...TEXT_FILTER_DROPDOWN,
-        render: v => v || '-',
+        render: (v, record) => {
+          const display = v || (record.vacancy_id ? `#${record.vacancy_id}` : null);
+          if (!display) return '-';
+          return (
+            <button
+              type="button"
+              className="reports-vacancy-id-link"
+              onClick={() => handleOpenVacancyInfo(record)}
+              title="Открыть карточку вакансии"
+              data-testid={`report-vacancy-id-${record.vacancy_id || record.id}`}
+            >
+              {display}
+            </button>
+          );
+        },
       },
       {
         title:'Дата открытия', dataIndex:'open_date', key:'open_date', width:120,
@@ -956,7 +1000,7 @@ const ReportsPage = () => {
       },
     ];
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filteredInfo, sortedInfo, dictionaries, filterOptions, curPage, pageSize, dictFilter]);
+  }, [filteredInfo, sortedInfo, dictionaries, filterOptions, curPage, pageSize, dictFilter, handleOpenVacancyInfo]);
 
   const rawColMap = useMemo(() => {
     const m = {};
@@ -1282,6 +1326,15 @@ const ReportsPage = () => {
         localOrder={colModalLocalOrder}
         setLocalOrder={setColModalLocalOrder}
         showReorder={isAdmin}
+      />
+
+      <VacancyViewDrawer
+        open={viewDrawerOpen}
+        onClose={() => setViewDrawerOpen(false)}
+        record={viewDrawerRecord}
+        liveVacancy={viewDrawerLive}
+        isMobile={isMobile}
+        onCreateFromTemplate={handleCreateFromTemplate}
       />
 
       <ReportsTour ref={tourRef} user={user} onComplete={handleReportsTourComplete} />

@@ -1,5 +1,6 @@
 import { tokenStorage } from '../tokenStorage';
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Button, Select, Space, Modal, Form, Input,
   InputNumber, DatePicker, message, Drawer, Checkbox, Spin, Tag, Tooltip, Typography, theme
@@ -11,6 +12,7 @@ import { api } from '../App';
 import VacancyTable from './VacancyTable';
 import useIsMobile from '../hooks/useIsMobile';
 import CandidateEventModal, { getStageTagColor } from '../components/CandidateEventModal';
+import { getVacancyStatusToneClass as getStatusToneClass } from '../components/VacancyViewDrawer';
 
 dayjs.extend(isoWeek);
 
@@ -179,35 +181,11 @@ const HighlightFormItem = ({ editing, ...props }) => {
   );
 };
 
-const getStatusToneClass = (label) => {
-  if (!label) return 'vd-status--neutral';
-  switch (label) {
-    case 'Открыта':
-      return 'vd-status--open';
-    case 'Закрыта':
-    case 'Выход':
-    case 'Подготовка документов':
-    case 'Оффер принят':
-      return 'vd-status--closed';
-    case 'Преоффер':
-    case 'Проверка СБ':
-    case 'Согласование фин условий':
-      return 'vd-status--amber';
-    case 'Оффер':
-    case 'Hold':
-      return 'vd-status--blue';
-    case 'Отмена':
-    case 'Отказ от оффера':
-    case 'Отказ финалисту':
-      return 'vd-status--red';
-    default:
-      return 'vd-status--neutral';
-  }
-};
-
 const DashboardPage = () => {
   const { token } = theme.useToken();
   const isMobile = useIsMobile();
+  const location = useLocation();
+  const navigate = useNavigate();
   const actionRef = useRef();
   const [form] = Form.useForm();
   const [reportForm] = Form.useForm();
@@ -216,6 +194,11 @@ const DashboardPage = () => {
 
   const [dictionaries, setDictionaries] = useState({});
   const [users, setUsers] = useState([]);
+  const [dictsLoaded, setDictsLoaded] = useState(false);
+  const [usersLoaded, setUsersLoaded] = useState(false);
+  const [pendingTemplate, setPendingTemplate] = useState(
+    () => location.state?.vacancyTemplate || null
+  );
   const [drawerVisible, setDrawerVisible] = useState(false);
   const [editingVacancy, setEditingVacancy] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -407,6 +390,13 @@ const DashboardPage = () => {
     loadUsers();
   }, []);
 
+  useEffect(() => {
+    if (location.state?.vacancyTemplate) {
+      setPendingTemplate(location.state.vacancyTemplate);
+      navigate(location.pathname, { replace: true, state: null });
+    }
+  }, [location.state, location.pathname, navigate]);
+
   const loadDictionaries = async () => {
     try {
       const types = [
@@ -425,6 +415,8 @@ const DashboardPage = () => {
       setDictionaries(results);
     } catch (error) {
       console.error('Failed to load dictionaries:', error);
+    } finally {
+      setDictsLoaded(true);
     }
   };
 
@@ -434,8 +426,74 @@ const DashboardPage = () => {
       setUsers(response.data.items || []);
     } catch (error) {
       console.error('Failed to load users:', error);
+    } finally {
+      setUsersLoaded(true);
     }
   };
+
+  useEffect(() => {
+    if (!pendingTemplate || !dictsLoaded || !usersLoaded) return;
+    const tpl = pendingTemplate;
+    setPendingTemplate(null);
+
+    const resolveDictId = (dictKey, explicitId, fallbackName) => {
+      const list = dictionaries[dictKey] || [];
+      if (explicitId && list.some((d) => d.id === explicitId)) return explicitId;
+      if (fallbackName) {
+        const norm = String(fallbackName).trim().toLowerCase();
+        const match = list.find((d) => d.value && d.value.trim().toLowerCase() === norm);
+        if (match) return match.id;
+      }
+      return null;
+    };
+
+    const resolveUserId = (explicitId, fallbackName) => {
+      if (explicitId && users.some((u) => u.id === explicitId)) return explicitId;
+      if (fallbackName) {
+        const norm = String(fallbackName).trim().toLowerCase();
+        const match = users.find((u) => u.full_name && u.full_name.trim().toLowerCase() === norm);
+        if (match) return match.id;
+      }
+      return null;
+    };
+
+    const openStatus = (dictionaries.vacancy_status || []).find((d) => d.value === 'Открыта');
+    const resolvedRecruiterId = isRecruiter
+      ? user?.id
+      : resolveUserId(tpl.recruiter_id, tpl.recruiter_name);
+
+    setEditingVacancy(null);
+    statusChangedManualRef.current = false;
+    form.resetFields();
+    form.setFieldsValue({
+      position_name: tpl.position_name || '',
+      quantity: 1,
+      open_date: dayjs(),
+      status_changed_at: null,
+      close_date: null,
+      ...(openStatus ? { status_id: openStatus.id } : {}),
+      level_id: resolveDictId('specialist_level', tpl.level_id, tpl.level_name),
+      it_role_id: resolveDictId('it_role', tpl.it_role_id, tpl.it_role_name),
+      project_id: resolveDictId('project', tpl.project_id, tpl.project_name),
+      block_id: resolveDictId('block', tpl.block_id, tpl.block_name),
+      employment_type_id: resolveDictId('employment_type', tpl.employment_type_id, tpl.employment_type_name),
+      replacement_type_id: resolveDictId('replacement_type', tpl.replacement_type_id, tpl.replacement_type_name),
+      feasibility_id: resolveDictId('feasibility', tpl.feasibility_id, tpl.feasibility_name),
+      admin_manager_id: resolveDictId('admin_manager', tpl.admin_manager_id, tpl.admin_manager_name),
+      team_lead_text: tpl.team_lead_text || '',
+      recruiter_id: resolvedRecruiterId || null,
+      co_recruiter_id: resolveUserId(tpl.co_recruiter_id, tpl.co_recruiter_name),
+      unit_id: '',
+      iqhr_link: '',
+      ex_employee_name: '',
+    });
+    setDrawerVisible(true);
+    message.info(
+      tpl.source_code
+        ? `Поля заполнены по шаблону вакансии #${tpl.source_code}`
+        : 'Поля заполнены по шаблону'
+    );
+  }, [pendingTemplate, dictsLoaded, usersLoaded, dictionaries, users, isRecruiter, user?.id, form]);
 
   const rejectionReasonOptions = useMemo(() => {
     const fromDict = (dictionaries.offer_rejection_reason || []).map((d) => ({
