@@ -564,6 +564,7 @@ const DashboardPage = () => {
       delete payload.city_text;
       delete payload.offer_rejection_reason;
       delete payload.finalist_rejection_reason;
+      delete payload.comment;
       if (!showExEmployee) {
         delete payload.ex_employee_name;
       }
@@ -582,7 +583,7 @@ const DashboardPage = () => {
         'block_id', 'feasibility_id', 'admin_manager_id', 'recruiter_id',
         'co_recruiter_id',
         'team_lead_text',
-        'ex_employee_name', 'comment', 'unit_id', 'iqhr_link',
+        'ex_employee_name', 'unit_id', 'iqhr_link',
       ];
       nullableEditFields.forEach((field) => {
         if (field === 'status_id' && editingVacancy && statusFieldState.disabled) {
@@ -771,12 +772,17 @@ const DashboardPage = () => {
         finalistRej
     );
 
+    const commentText = editingVacancy.comment
+      ? String(editingVacancy.comment).trim() || null
+      : null;
+
     return {
       code: editingVacancy.vacancy_id || String(editingVacancy.id),
       statusLabel,
       statusTagColor,
       recruiterName,
       footerDates,
+      comment: commentText,
       candidateName,
       finalistStageLabel,
       finalistRows,
@@ -1702,17 +1708,18 @@ const DashboardPage = () => {
                 </div>
               )}
 
-              <div className="vd-sub-group">
-                <div className="vd-prop-row vd-prop-row--top">
-                  <span className="vd-prop-label">Комментарий</span>
-                  <HighlightFormItem editing={!!editingVacancy} name="comment">
-                    <Input.TextArea
-                      autoSize={{ minRows: 2, maxRows: 4 }}
-                      placeholder="Комментарий по вакансии"
-                    />
-                  </HighlightFormItem>
+              {editingVacancy && vacancySummary && (
+                <div className="vd-sub-group">
+                  <div className="vd-prop-row vd-prop-row--top">
+                    <span className="vd-prop-label">Комментарий</span>
+                    <div
+                      className={`vd-comment-box ${vacancySummary.comment ? '' : 'vd-comment-box--empty'}`}
+                    >
+                      {vacancySummary.comment || 'Нет комментария'}
+                    </div>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           </div>
 

@@ -702,6 +702,25 @@ body {
   border-top: 1px solid var(--border-color);
 }
 
+.vacancy-edit-drawer .vd-comment-box {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-color);
+  background: var(--table-header-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 7px 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.vacancy-edit-drawer .vd-comment-box--empty {
+  color: var(--text-muted);
+  background: transparent;
+  border: none;
+  padding: 6px 0;
+}
+
 .vacancy-edit-drawer .vd-finalist-card {
   margin-top: 20px;
   padding: 16px 20px;
