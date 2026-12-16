@@ -2,7 +2,7 @@ import { tokenStorage } from '../tokenStorage';
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   Button, Select, Space, Modal, Form, Input,
-  InputNumber, DatePicker, message, Drawer, Divider, Checkbox, Row, Col, Spin, Tag, Typography, theme
+  InputNumber, DatePicker, message, Drawer, Divider, Checkbox, Row, Col, Spin, Tag, Tooltip, Typography, theme
 } from 'antd';
 import { PlusOutlined, CheckCircleOutlined, EditOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -204,6 +204,7 @@ const DashboardPage = () => {
 
   const [editingReportId, setEditingReportId] = useState(null);
   const [reportCandidateEvents, setReportCandidateEvents] = useState([]);
+  const [reportActiveCandidate, setReportActiveCandidate] = useState(null);
   const [eventVacancies, setEventVacancies] = useState([]);
   const [candPrefillLoading, setCandPrefillLoading] = useState(false);
   const [candModalState, setCandModalState] = useState({
@@ -216,8 +217,30 @@ const DashboardPage = () => {
     fromReport: false,
   });
 
-  const ALLOWED_MANUAL_VACANCY_STATUSES = useMemo(
+  const [user, setUser] = useState(() => tokenStorage.getUser() || {});
+  const isRecruiter  = user?.role === 'recruiter';
+  const isSuperAdmin = user?.role === 'superadmin';
+  const isAdmin      = user?.role === 'admin' || user?.role === 'superadmin';
+  const statusChangedManualRef = useRef(false);
+
+  const SUPERADMIN_MANUAL_STATUSES = useMemo(
     () => new Set(['Открыта', 'Hold', 'Отмена', 'Закрыта']),
+    []
+  );
+  const TERMINAL_VACANCY_STATUSES = useMemo(
+    () => new Set(['Отмена', 'Закрыта']),
+    []
+  );
+  const CANDIDATE_STAGE_STATUSES = useMemo(
+    () => new Set([
+      'Преоффер',
+      'Проверка СБ',
+      'Согласование фин условий',
+      'Оффер',
+      'Оффер принят',
+      'Подготовка документов',
+      'Выход',
+    ]),
     []
   );
 
@@ -225,26 +248,80 @@ const DashboardPage = () => {
   const isReportStatusBlocked = reportVacancyStatus === 'Hold' || reportVacancyStatus === 'Отмена';
   const isReportEditable = isReportWeekEditable && !isReportStatusBlocked;
 
-  const editableStatusOptions = useMemo(() => {
+  const statusFieldState = useMemo(() => {
     const allStatuses = dictionaries.vacancy_status || [];
-    const allowed = allStatuses
-      .filter((d) => ALLOWED_MANUAL_VACANCY_STATUSES.has(d.value))
-      .map((d) => ({ value: d.id, label: d.value }));
-    const curId = editingVacancy?.status_id;
-    if (curId && !allowed.some((opt) => opt.value === curId)) {
-      const curDict = allStatuses.find((d) => d.id === curId);
-      const curLabel = curDict?.value || editingVacancy?.status?.value || editingVacancy?.status_name;
-      if (curLabel) {
-        allowed.unshift({ value: curId, label: curLabel, disabled: true });
-      }
-    }
-    return allowed;
-  }, [dictionaries.vacancy_status, ALLOWED_MANUAL_VACANCY_STATUSES, editingVacancy]);
+    const pickOptions = (names) =>
+      allStatuses
+        .filter((d) => names.has(d.value))
+        .map((d) => ({ value: d.id, label: d.value }));
 
-  const [user, setUser] = useState(() => tokenStorage.getUser() || {});
-  const isRecruiter = user?.role === 'recruiter';
-  const isAdmin     = user?.role === 'admin' || user?.role === 'superadmin';
-  const statusChangedManualRef = useRef(false);
+    const curId = editingVacancy?.status_id;
+    const curDict = curId ? allStatuses.find((d) => d.id === curId) : null;
+    const curLabel = curDict?.value || editingVacancy?.status?.value || editingVacancy?.status_name || null;
+
+    if (isSuperAdmin) {
+      const options = pickOptions(SUPERADMIN_MANUAL_STATUSES);
+      if (curId && !options.some((opt) => opt.value === curId) && curLabel) {
+        options.unshift({ value: curId, label: curLabel, disabled: true });
+      }
+      return { options, disabled: false, allowClear: true, hint: null };
+    }
+
+    // Новая вакансия (рекрутер / админ): закрытие только через кандидата
+    if (!editingVacancy) {
+      return {
+        options: pickOptions(new Set(['Открыта', 'Hold', 'Отмена'])),
+        disabled: false,
+        allowClear: true,
+        hint: null,
+      };
+    }
+
+    // Терминальные статусы: менять может только суперадмин
+    if (curLabel && TERMINAL_VACANCY_STATUSES.has(curLabel)) {
+      return {
+        options: curId ? [{ value: curId, label: curLabel }] : [],
+        disabled: true,
+        allowClear: false,
+        hint: `Статус «${curLabel}» может изменить только суперадминистратор`,
+      };
+    }
+
+    // Кандидатские этапы: управление только через карточку кандидата в отчёте
+    if (curLabel && CANDIDATE_STAGE_STATUSES.has(curLabel)) {
+      return {
+        options: curId ? [{ value: curId, label: curLabel }] : [],
+        disabled: true,
+        allowClear: false,
+        hint: 'На вакансии активный кандидат — смена этапа и закрытие через «Отчёт → Кандидат». Для Hold/Отмены сначала зафиксируйте отказ',
+      };
+    }
+
+    // Hold: можно поднять в Открыта или перевести в Отмена
+    if (curLabel === 'Hold') {
+      return {
+        options: pickOptions(new Set(['Hold', 'Открыта', 'Отмена'])),
+        disabled: false,
+        allowClear: false,
+        hint: null,
+      };
+    }
+
+    // Открыта (или статус не указан): можно перевести в Hold или Отмена (Закрыта — только через кандидата)
+    return {
+      options: pickOptions(new Set(['Открыта', 'Hold', 'Отмена'])),
+      disabled: false,
+      allowClear: !curId,
+      hint: null,
+    };
+  }, [
+    dictionaries.vacancy_status,
+    editingVacancy,
+    isSuperAdmin,
+    SUPERADMIN_MANUAL_STATUSES,
+    TERMINAL_VACANCY_STATUSES,
+    CANDIDATE_STAGE_STATUSES,
+  ]);
 
   const checkWeekEditable = useCallback((weekPeriod) => {
     if (!isRecruiter || !weekPeriod) return true;
@@ -435,8 +512,13 @@ const DashboardPage = () => {
       delete payload.source_id;
       delete payload.salary_gross;
       delete payload.city_text;
+      delete payload.offer_rejection_reason;
+      delete payload.finalist_rejection_reason;
       if (editingVacancy) {
         delete payload.quantity;
+        if (statusFieldState.disabled) {
+          delete payload.status_id;
+        }
       }
 
       // Ant Design Select allowClear/InputNumber устанавливает undefined при очистке;
@@ -450,6 +532,9 @@ const DashboardPage = () => {
         'ex_employee_name', 'comment', 'unit_id', 'iqhr_link',
       ];
       nullableEditFields.forEach((field) => {
+        if (field === 'status_id' && editingVacancy && statusFieldState.disabled) {
+          return;
+        }
         if (payload[field] === undefined || payload[field] === '') {
           payload[field] = null;
         }
@@ -457,18 +542,6 @@ const DashboardPage = () => {
 
       if (!isAdmin) {
         delete payload.status_changed_at;
-      }
-
-      if (Array.isArray(payload.offer_rejection_reason)) {
-        payload.offer_rejection_reason = payload.offer_rejection_reason.find(Boolean) || null;
-      } else if (payload.offer_rejection_reason === undefined || payload.offer_rejection_reason === '') {
-        payload.offer_rejection_reason = null;
-      }
-
-      if (Array.isArray(payload.finalist_rejection_reason)) {
-        payload.finalist_rejection_reason = payload.finalist_rejection_reason.find(Boolean) || null;
-      } else if (payload.finalist_rejection_reason === undefined || payload.finalist_rejection_reason === '') {
-        payload.finalist_rejection_reason = null;
       }
 
       if (isRecruiter) {
@@ -545,6 +618,23 @@ const DashboardPage = () => {
     }
   }, []);
 
+  const loadReportActiveCandidate = useCallback(async (vacancyId) => {
+    if (!vacancyId) {
+      setReportActiveCandidate(null);
+      return;
+    }
+    try {
+      const res = await api.get(`/events/vacancies/${vacancyId}/latest-candidate`);
+      if (res.data?.is_active && res.data?.event) {
+        setReportActiveCandidate(res.data.event);
+      } else {
+        setReportActiveCandidate(null);
+      }
+    } catch {
+      setReportActiveCandidate(null);
+    }
+  }, []);
+
   const loadEventVacancies = useCallback(async () => {
     try {
       const res = await api.get('/events/options');
@@ -597,11 +687,13 @@ const DashboardPage = () => {
   const handleReportClick = async (vacancy) => {
     setReportVacancy(vacancy);
     setEditingReportId(null);
+    setReportActiveCandidate(null);
     const currentWeek = dayjs().isoWeek();
     const currentYear = dayjs().year();
     const weekPeriod = `${currentYear}-${currentWeek}`;
     setIsReportWeekEditable(checkWeekEditable(weekPeriod));
     loadReportCandidates(vacancy.id, currentWeek, currentYear);
+    loadReportActiveCandidate(vacancy.id);
     loadEventVacancies();
 
     reportForm.resetFields();
@@ -974,15 +1066,27 @@ const DashboardPage = () => {
                       </span>
                     </div>
                     {isReportEditable && (
-                      <Button
-                        size="small"
-                        loading={candPrefillLoading}
-                        icon={<PlusOutlined style={{ fontSize: 12 }} />}
-                        style={{ fontSize: 13, fontWeight: 500, height: 28, padding: '0 10px' }}
-                        onClick={handleOpenAddCandidateFromReport}
+                      <Tooltip
+                        title={
+                          reportActiveCandidate
+                            ? `Активный финалист: ${reportActiveCandidate.candidate_name} (${reportActiveCandidate.stage})`
+                            : undefined
+                        }
                       >
-                        Добавить кандидата
-                      </Button>
+                        <Button
+                          size="small"
+                          loading={candPrefillLoading}
+                          icon={
+                            reportActiveCandidate
+                              ? <EditOutlined style={{ fontSize: 12 }} />
+                              : <PlusOutlined style={{ fontSize: 12 }} />
+                          }
+                          style={{ fontSize: 13, fontWeight: 500, height: 28, padding: '0 10px' }}
+                          onClick={handleOpenAddCandidateFromReport}
+                        >
+                          {reportActiveCandidate ? 'Редактировать кандидата' : 'Добавить кандидата'}
+                        </Button>
+                      </Tooltip>
                     )}
                   </div>
 
@@ -1122,9 +1226,30 @@ const DashboardPage = () => {
                 </HighlightFormItem>
               </Col>
               <Col span={isMobile ? 12 : 6}>
-                <HighlightFormItem editing={!!editingVacancy} name="status_id" label="Статус">
-                  <Select popupMatchSelectWidth={false} onChange={handleStatusChange} options={editableStatusOptions} allowClear showSearch optionFilterProp="label" />
-                </HighlightFormItem>
+                {statusFieldState.disabled ? (
+                  <Form.Item
+                    name="status_id"
+                    label="Статус"
+                    tooltip={statusFieldState.hint}
+                  >
+                    <Select
+                      popupMatchSelectWidth={false}
+                      options={statusFieldState.options}
+                      disabled
+                    />
+                  </Form.Item>
+                ) : (
+                  <HighlightFormItem editing={!!editingVacancy} name="status_id" label="Статус">
+                    <Select
+                      popupMatchSelectWidth={false}
+                      onChange={handleStatusChange}
+                      options={statusFieldState.options}
+                      allowClear={statusFieldState.allowClear}
+                      showSearch
+                      optionFilterProp="label"
+                    />
+                  </HighlightFormItem>
+                )}
               </Col>
               <Col span={isMobile ? 12 : 6}>
                 <HighlightFormItem editing={!!editingVacancy} name="it_role_id" label="ИТ Роль">
@@ -1187,30 +1312,14 @@ const DashboardPage = () => {
             </Row>
             <Row gutter={16}>
               <Col span={isMobile ? 24 : 12}>
-                <HighlightFormItem editing={!!editingVacancy} name="offer_rejection_reason" label="Причина отказа от Оффера">
-                  <Select
-                    allowClear
-                    showSearch
-                    placeholder="Выберите причину отказа от оффера"
-                    options={rejectionReasonOptions}
-                    filterOption={(input, option) =>
-                      (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
-                    }
-                  />
-                </HighlightFormItem>
+                <Form.Item name="offer_rejection_reason" label="Причина отказа от Оффера">
+                  <Input disabled />
+                </Form.Item>
               </Col>
               <Col span={isMobile ? 24 : 12}>
-                <HighlightFormItem editing={!!editingVacancy} name="finalist_rejection_reason" label="Причина отказа финалисту">
-                  <Select
-                    allowClear
-                    showSearch
-                    placeholder="Выберите причину отказа финалисту"
-                    options={finalistRejectionReasonOptions}
-                    filterOption={(input, option) =>
-                      (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
-                    }
-                  />
-                </HighlightFormItem>
+                <Form.Item name="finalist_rejection_reason" label="Причина отказа финалисту">
+                  <Input disabled />
+                </Form.Item>
               </Col>
             </Row>
           </div>
@@ -1365,6 +1474,7 @@ const DashboardPage = () => {
             const periodVal = reportForm.getFieldValue('week_period') || '';
             const [yr, wk] = periodVal.split('-').map(Number);
             loadReportCandidates(reportVacancy.id, wk, yr);
+            loadReportActiveCandidate(reportVacancy.id);
             try {
               const [repRes, vacRes] = await Promise.all([
                 api.get(`/reports/vacancy/${reportVacancy.id}`),

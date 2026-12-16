@@ -44,6 +44,21 @@ FUNNEL_MAP = {
     "offer_accepted": "offer_accepted",
 }
 
+VACANCY_STATUS_OPEN = "Открыта"
+VACANCY_STATUS_HOLD = "Hold"
+VACANCY_STATUS_CANCEL = "Отмена"
+VACANCY_STATUS_CLOSED = "Закрыта"
+TERMINAL_VACANCY_STATUSES = {VACANCY_STATUS_CANCEL, VACANCY_STATUS_CLOSED}
+CANDIDATE_STAGE_VACANCY_STATUSES = {
+    "Преоффер",
+    "Проверка СБ",
+    "Согласование фин условий",
+    "Оффер",
+    "Оффер принят",
+    "Подготовка документов",
+    "Выход",
+}
+
                                                                                 
 
 def vacancy_to_dict(vacancy: Vacancy, metrics=None) -> dict:
@@ -263,12 +278,134 @@ class VacancyService:
             detail="Нет доступа к этой вакансии",
         )
 
+    async def _resolve_status_value(self, status_id: Optional[int]) -> Optional[str]:
+        if status_id is None:
+            return None
+        from models import Dictionary
+        item = await self.db.get(Dictionary, status_id)
+        return item.value if item else None
+
+    async def _validate_manual_status_change(
+        self,
+        *,
+        old_status_val: Optional[str],
+        new_status_id: Optional[int],
+        current_user: Optional[User],
+        is_create: bool,
+    ) -> None:
+        """
+        Ограничивает ручную смену статуса вакансии в «Редактировании вакансии»:
+        - Суперадмин может менять статус без ограничений (в т.ч. исправлять ошибочную Отмену/Закрыта).
+        - Для рекрутера и админа:
+          * «Закрыта» и кандидатские этапы выставляются только через карточку кандидата в отчёте;
+          * из «Отмена» и «Закрыта» менять статус нельзя;
+          * с активным кандидатом (кандидатский этап) нельзя переводить в «Открыта», «Hold», «Отмена», «Закрыта»;
+          * перевести в «Открыта» вручную можно только из «Hold» (или при создании / если статус был пуст);
+          * перевести в «Hold» или «Отмена» можно из «Открыта» (а из «Hold» — в «Открыта» или «Отмена»).
+        """
+        if not current_user or current_user.role == UserRole.SUPERADMIN:
+            return
+
+        new_status_val = await self._resolve_status_value(new_status_id)
+
+        if is_create:
+            if new_status_val is None:
+                return
+            if new_status_val == VACANCY_STATUS_CLOSED:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Статус «Закрыта» выставляется только через карточку кандидата в отчёте",
+                )
+            if new_status_val not in (VACANCY_STATUS_OPEN, VACANCY_STATUS_HOLD, VACANCY_STATUS_CANCEL):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"Нельзя создать вакансию со статусом «{new_status_val}». "
+                        "Этапы кандидата задаются через карточку кандидата в отчёте"
+                    ),
+                )
+            return
+
+        if new_status_val is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Нельзя очистить статус вакансии",
+            )
+
+        if old_status_val in TERMINAL_VACANCY_STATUSES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Нельзя изменить статус вакансии из «{old_status_val}». "
+                    "При ошибке обратитесь к суперадминистратору"
+                ),
+            )
+
+        if old_status_val in CANDIDATE_STAGE_VACANCY_STATUSES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"На вакансии активный кандидат (этап «{old_status_val}»). "
+                    "Смена этапа, отказ и закрытие выполняются через карточку кандидата в отчёте. "
+                    "Для перевода в Hold или Отмену сначала зафиксируйте отказ кандидату"
+                ),
+            )
+
+        if new_status_val == VACANCY_STATUS_CLOSED:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Вакансия закрывается только через карточку кандидата в отчёте (этап «Закрыта»)",
+            )
+
+        if new_status_val in CANDIDATE_STAGE_VACANCY_STATUSES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Этап «{new_status_val}» выставляется только через карточку кандидата в отчёте",
+            )
+
+        if old_status_val == VACANCY_STATUS_HOLD:
+            if new_status_val not in (VACANCY_STATUS_OPEN, VACANCY_STATUS_CANCEL):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Из статуса «Hold» можно перевести вакансию только в «Открыта» или «Отмена»",
+                )
+            return
+
+        if old_status_val == VACANCY_STATUS_OPEN:
+            if new_status_val not in (VACANCY_STATUS_HOLD, VACANCY_STATUS_CANCEL):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Из статуса «Открыта» можно перевести вакансию только в «Hold» или «Отмена»",
+                )
+            return
+
+        if old_status_val is None:
+            if new_status_val not in (VACANCY_STATUS_OPEN, VACANCY_STATUS_HOLD, VACANCY_STATUS_CANCEL):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="В редактировании вакансии доступны только статусы «Открыта», «Hold» и «Отмена»",
+                )
+            return
+
+        if new_status_val == VACANCY_STATUS_OPEN:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Вручную перевести вакансию в «Открыта» можно только из статуса «Hold»",
+            )
+
     async def create_vacancy(self, vacancy_data: dict, current_user: Optional[User] = None) -> tuple[Vacancy, object]:
-\
-\
-\
-           
-                                
+        is_superadmin = bool(current_user and current_user.role == UserRole.SUPERADMIN)
+        if current_user and not is_superadmin:
+            vacancy_data.pop("offer_rejection_reason", None)
+            vacancy_data.pop("finalist_rejection_reason", None)
+            if vacancy_data.get("status_id") is not None:
+                await self._validate_manual_status_change(
+                    old_status_val=None,
+                    new_status_id=vacancy_data.get("status_id"),
+                    current_user=current_user,
+                    is_create=True,
+                )
+
         if current_user and current_user.role == UserRole.RECRUITER:
             vacancy_data["recruiter_id"] = current_user.id
             vacancy_data["open_date"] = date.today()
@@ -377,9 +514,15 @@ class VacancyService:
         vacancy = await self.get_vacancy_or_404(vacancy_id)
         await self.check_recruiter_access(vacancy, current_user)
 
+        is_superadmin = bool(current_user and current_user.role == UserRole.SUPERADMIN)
         is_admin = bool(current_user and current_user.role in (UserRole.ADMIN, UserRole.SUPERADMIN))
         has_explicit_status_date = "status_changed_at" in update_data
         explicit_status_date = update_data.get("status_changed_at")
+
+        if current_user and not is_superadmin:
+            # Причины отказа заполняются и обновляются только через карточку кандидата
+            update_data.pop("offer_rejection_reason", None)
+            update_data.pop("finalist_rejection_reason", None)
 
         if current_user and current_user.role == UserRole.RECRUITER:
             update_data.pop("recruiter_id", None)
@@ -388,6 +531,17 @@ class VacancyService:
             # Preserve co_recruiter_id so recruiter can update co-recruiter
         elif not is_admin:
             update_data.pop("status_changed_at", None)
+
+        # Проверяем правила ручной смены статуса вакансии (до снимка истории и любых изменений)
+        old_status_id = vacancy.status_id
+        old_status_val = vacancy.status.value if vacancy.status else None
+        if "status_id" in update_data and update_data.get("status_id") != old_status_id:
+            await self._validate_manual_status_change(
+                old_status_val=old_status_val,
+                new_status_id=update_data.get("status_id"),
+                current_user=current_user,
+                is_create=False,
+            )
 
                                             
         _hist_before = None

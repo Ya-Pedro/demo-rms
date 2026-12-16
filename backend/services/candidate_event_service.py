@@ -803,12 +803,14 @@ class CandidateEventService:
         stage: str,
         offer_rejection_reason: Optional[str],
         event_date: date,
+        status_change_date: Optional[date] = None,
         exit_date: Optional[date] = None,
         recommender_name: Optional[str] = None,
         city_text: Optional[str] = None,
         explicit_fields: Optional[set[str]] = None,
     ) -> None:
         exp = explicit_fields or set()
+        effective_status_date = status_change_date or event_date
 
         if stage in REJECTED_STAGES:
             # При отказе от оффера или отказе финалисту вакансия возвращается в «Открыта»,
@@ -853,14 +855,14 @@ class CandidateEventService:
         status_dict_id = await self._resolve_status_dict_id(stage)
         if status_dict_id and vacancy.status_id != status_dict_id:
             vacancy.status_id = status_dict_id
-            vacancy.status_changed_at = event_date
+            vacancy.status_changed_at = effective_status_date
 
         if exit_date is not None:
             vacancy.close_date = exit_date
         elif "exit_date" in exp and stage != "Закрыта":
             vacancy.close_date = None
         elif stage == "Закрыта" and not vacancy.close_date:
-            vacancy.close_date = event_date
+            vacancy.close_date = effective_status_date
 
     async def _restore_vacancy_from_remaining_events(self, vacancy: Vacancy) -> None:
         """Восстанавливает карточку вакансии после переноса кандидата на другую вакансию."""
@@ -1515,6 +1517,9 @@ class CandidateEventService:
                 stage=event.stage,
                 offer_rejection_reason=event.offer_rejection_reason,
                 event_date=event.event_date,
+                status_change_date=(
+                    event.event_date if "event_date" in update_data else local_today()
+                ),
                 exit_date=event.exit_date,
                 explicit_fields=explicit_sync,
             )

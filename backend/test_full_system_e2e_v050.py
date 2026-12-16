@@ -430,7 +430,7 @@ async def test_entire_rms_system_from_zero_all_roles_and_modules(full_system_ctx
         open_date=(today - timedelta(days=20)).isoformat(),
     )
     v3_closed = await _create_vac(
-        adm_tok,
+        sa_tok,
         position_name="ML Architect",
         quantity=1,
         status_id=statuses["Закрыта"]["id"],
