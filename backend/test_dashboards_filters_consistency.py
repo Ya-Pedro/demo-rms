@@ -348,9 +348,46 @@ async def test_dashboards_consistency_and_all_filters():
             assert ws_ivk_sum.cell(row=ws_ivk_sum.max_row, column=6).value == 0
             assert ws_ivk_sum.cell(row=ws_ivk_sum.max_row, column=7).value == 5  # open + hold
 
-            # Check interdependent filter options keep self options intact
+            # Check interdependent filter options keep self options intact (+ "Без указания" for nullable fields)
             assert len(d["filters"]["blocks"]) >= 2, "Block filter must still show other available blocks!"
-            assert {o["value"] for o in d["filters"]["projects"]} == {"ИИ", "Умный Дом"}
+            assert {o["value"] for o in d["filters"]["projects"]} == {"ИИ", "Умный Дом", "Без указания"}
+            assert d["filters"]["projects"][-1] == {"id": 0, "value": "Без указания"}
+            assert any(o == {"id": 0, "value": "Без указания"} for o in d["filters"]["blocks"])
+            assert any(o == {"id": 0, "value": "Без указания"} for o in d["filters"]["sources"])
+
+            # Filter by "Без указания" (0) on block_ids -> isolates ONLY v_no_block!
+            r_no_blk = await client.get("/api/dashboards/metrics", params={
+                "start_date": "2026-11-01", "end_date": "2026-11-25", "block_ids": "0"
+            }, headers=headers)
+            assert r_no_blk.status_code == 200
+            assert r_no_blk.json()["chart2_open_closed"]["total"] == 1
+            assert r_no_blk.json()["chart2_open_closed"]["open"] == 1
+
+            # Filter by "Без указания" (0) on source_ids in Digital Nov -> 5 without source (6 total - 1 closed with hh.ru)
+            r_no_src = await client.get("/api/dashboards/metrics", params={
+                "start_date": "2026-11-01", "end_date": "2026-11-25",
+                "block_ids": str(blk_dig), "source_ids": "0"
+            }, headers=headers)
+            assert r_no_src.status_code == 200
+            assert r_no_src.json()["chart2_open_closed"]["total"] == 5
+            assert r_no_src.json()["chart2_open_closed"]["closed"] == 0
+
+            # Combined source_ids (hh.ru + Без указания) -> returns all 6 Digital Nov vacancies!
+            r_both_src = await client.get("/api/dashboards/metrics", params={
+                "start_date": "2026-11-01", "end_date": "2026-11-25",
+                "block_ids": str(blk_dig), "source_ids": f"{d['filters']['sources'][0]['id']},0"
+            }, headers=headers)
+            assert r_both_src.status_code == 200
+            assert r_both_src.json()["chart2_open_closed"]["total"] == 6
+
+            # Exports also honor 0 ("Без указания")
+            r_exp_ivk_null = await client.get("/api/dashboards/export/ivakhin-statuses", params={
+                "start_date": "2026-11-01", "end_date": "2026-11-25", "block_ids": "0"
+            }, headers=headers)
+            assert r_exp_ivk_null.status_code == 200
+            wb_null = openpyxl.load_workbook(BytesIO(r_exp_ivk_null.content))
+            ws_null = wb_null["Свод по месяцам"]
+            assert ws_null.cell(row=ws_null.max_row, column=3).value == 1
 
             # 2. Test Hold history intervals in ComCluster (Hold only Nov 5 - Nov 10)
             r_oct_com = await client.get("/api/dashboards/metrics", params={

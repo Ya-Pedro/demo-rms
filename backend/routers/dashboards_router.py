@@ -62,6 +62,10 @@ async def _dict_map(db: AsyncSession, dtype: DictionaryType) -> dict:
     return {r.id: r.value for r in rows}
 
 
+UNSPECIFIED_ID = 0
+UNSPECIFIED_LABEL = "Без указания"
+
+
 def _parse_ids(raw: Optional[str]) -> Optional[list[int]]:
     if not raw:
         return None
@@ -69,6 +73,14 @@ def _parse_ids(raw: Optional[str]) -> Optional[list[int]]:
         return [int(x.strip()) for x in raw.split(",") if x.strip()]
     except ValueError:
         return None
+
+
+def _matches_id_filter(val: Optional[int], selected_ids: Optional[list[int]]) -> bool:
+    if not selected_ids:
+        return True
+    if val is None:
+        return UNSPECIFIED_ID in selected_ids
+    return val in selected_ids
 
 
 def _parse_dashboard_filters(
@@ -102,9 +114,9 @@ def _parse_dashboard_filters(
 
     f_blocks = _parse_ids(block_ids)
     f_projects = _parse_ids(project_ids)
-    if block_id and not f_blocks:
+    if block_id is not None and not f_blocks:
         f_blocks = [block_id]
-    if project_id and not f_projects:
+    if project_id is not None and not f_projects:
         f_projects = [project_id]
 
     return {
@@ -1190,23 +1202,23 @@ async def get_dashboard_metrics(
         if exclude_field != "vacancy" and f_vac_tokens:
             if not _matches_vac_tokens(v, f_vac_tokens, all_pk_strs):
                 return False
-        if exclude_field != "it_role" and f_it_roles and v.it_role_id not in f_it_roles:
+        if exclude_field != "it_role" and not _matches_id_filter(v.it_role_id, f_it_roles):
             return False
-        if exclude_field != "level" and f_levels and v.level_id not in f_levels:
+        if exclude_field != "level" and not _matches_id_filter(v.level_id, f_levels):
             return False
-        if exclude_field != "admin_manager" and f_admin_mgrs and v.admin_manager_id not in f_admin_mgrs:
+        if exclude_field != "admin_manager" and not _matches_id_filter(v.admin_manager_id, f_admin_mgrs):
             return False
-        if exclude_field != "project" and f_projects and v.project_id not in f_projects:
+        if exclude_field != "project" and not _matches_id_filter(v.project_id, f_projects):
             return False
-        if exclude_field != "recruiter" and f_recruiters and v.recruiter_id not in f_recruiters:
+        if exclude_field != "recruiter" and not _matches_id_filter(v.recruiter_id, f_recruiters):
             return False
-        if exclude_field != "block" and f_blocks and v.block_id not in f_blocks:
+        if exclude_field != "block" and not _matches_id_filter(v.block_id, f_blocks):
             return False
-        if exclude_field != "source" and f_sources and v.source_id not in f_sources:
+        if exclude_field != "source" and not _matches_id_filter(v.source_id, f_sources):
             return False
-        if exclude_field != "replacement_type" and f_replacement_types and v.replacement_type_id not in f_replacement_types:
+        if exclude_field != "replacement_type" and not _matches_id_filter(v.replacement_type_id, f_replacement_types):
             return False
-        if exclude_field != "employment_type" and f_employment_types and v.employment_type_id not in f_employment_types:
+        if exclude_field != "employment_type" and not _matches_id_filter(v.employment_type_id, f_employment_types):
             return False
         if exclude_field != "status" and allowed_status_names is not None:
             if eff_st not in allowed_status_names:
@@ -1705,10 +1717,14 @@ async def get_dashboard_metrics(
     }
 
     # Взаимозависимые фильтры
-    def _opts(m: dict, allowed_ids: Optional[set] = None):
+    def _opts(m: dict, allowed_ids: Optional[set] = None, include_unspecified: bool = False):
         if allowed_ids is not None:
-            return sorted([{"id": k, "value": v} for k, v in m.items() if k in allowed_ids], key=lambda x: x["value"])
-        return sorted([{"id": k, "value": v} for k, v in m.items()], key=lambda x: x["value"])
+            res = sorted([{"id": k, "value": v} for k, v in m.items() if k in allowed_ids], key=lambda x: x["value"])
+        else:
+            res = sorted([{"id": k, "value": v} for k, v in m.items()], key=lambda x: x["value"])
+        if include_unspecified:
+            res.append({"id": UNSPECIFIED_ID, "value": UNSPECIFIED_LABEL})
+        return res
 
     avail_blocks     = {v.block_id for v in all_vacs if v.block_id and matches_filters(v, "block")}
     avail_projects   = {v.project_id for v in all_vacs if v.project_id and matches_filters(v, "project")}
@@ -1728,16 +1744,28 @@ async def get_dashboard_metrics(
     avail_replacement_types = {v.replacement_type_id for v in all_vacs if v.replacement_type_id and matches_filters(v, "replacement_type")}
     avail_employment_types  = {v.employment_type_id for v in all_vacs if v.employment_type_id and matches_filters(v, "employment_type")}
 
-    filter_blocks            = _opts(block_map, avail_blocks)
-    filter_projects          = _opts(project_map, avail_projects)
-    filter_it_roles          = _opts(it_role_map, avail_it_roles)
-    filter_levels            = _opts(level_map, avail_levels)
-    filter_admin_managers    = _opts(admin_mgr_map, avail_admin_mgrs)
+    has_empty_blocks            = any(v.block_id is None and matches_filters(v, "block") for v in all_vacs)
+    has_empty_projects          = any(v.project_id is None and matches_filters(v, "project") for v in all_vacs)
+    has_empty_it_roles          = any(v.it_role_id is None and matches_filters(v, "it_role") for v in all_vacs)
+    has_empty_levels            = any(v.level_id is None and matches_filters(v, "level") for v in all_vacs)
+    has_empty_admin_mgrs        = any(v.admin_manager_id is None and matches_filters(v, "admin_manager") for v in all_vacs)
+    has_empty_recruiters        = any(v.recruiter_id is None and matches_filters(v, "recruiter") for v in all_vacs)
+    has_empty_sources           = any(v.source_id is None and matches_filters(v, "source") for v in all_vacs)
+    has_empty_replacement_types = any(v.replacement_type_id is None and matches_filters(v, "replacement_type") for v in all_vacs)
+    has_empty_employment_types  = any(v.employment_type_id is None and matches_filters(v, "employment_type") for v in all_vacs)
+
+    filter_blocks            = _opts(block_map, avail_blocks, include_unspecified=has_empty_blocks)
+    filter_projects          = _opts(project_map, avail_projects, include_unspecified=has_empty_projects)
+    filter_it_roles          = _opts(it_role_map, avail_it_roles, include_unspecified=has_empty_it_roles)
+    filter_levels            = _opts(level_map, avail_levels, include_unspecified=has_empty_levels)
+    filter_admin_managers    = _opts(admin_mgr_map, avail_admin_mgrs, include_unspecified=has_empty_admin_mgrs)
     filter_recruiters        = [r for r in recruiters_opts if r["id"] in avail_recruiters]
+    if has_empty_recruiters:
+        filter_recruiters.append({"id": UNSPECIFIED_ID, "value": UNSPECIFIED_LABEL})
     filter_statuses          = _opts(status_map, avail_statuses)
-    filter_sources           = _opts(source_map, avail_sources)
-    filter_replacement_types = _opts(replacement_map, avail_replacement_types)
-    filter_employment_types  = _opts(employment_map, avail_employment_types)
+    filter_sources           = _opts(source_map, avail_sources, include_unspecified=has_empty_sources)
+    filter_replacement_types = _opts(replacement_map, avail_replacement_types, include_unspecified=has_empty_replacement_types)
+    filter_employment_types  = _opts(employment_map, avail_employment_types, include_unspecified=has_empty_employment_types)
 
     vac_items = []
     for v in all_vacs:
@@ -1760,15 +1788,15 @@ async def get_dashboard_metrics(
         v for v in all_vacs
         if (v.quantity != 0.001) and
         (not f_vac_tokens or _matches_vac_tokens(v, f_vac_tokens, all_pk_strs)) and
-        (not f_it_roles or v.it_role_id in f_it_roles) and
-        (not f_levels or v.level_id in f_levels) and
-        (not f_admin_mgrs or v.admin_manager_id in f_admin_mgrs) and
-        (not f_projects or v.project_id in f_projects) and
-        (not f_recruiters or v.recruiter_id in f_recruiters) and
-        (not f_blocks or v.block_id in f_blocks) and
-        (not f_sources or v.source_id in f_sources) and
-        (not f_replacement_types or v.replacement_type_id in f_replacement_types) and
-        (not f_employment_types or v.employment_type_id in f_employment_types)
+        _matches_id_filter(v.it_role_id, f_it_roles) and
+        _matches_id_filter(v.level_id, f_levels) and
+        _matches_id_filter(v.admin_manager_id, f_admin_mgrs) and
+        _matches_id_filter(v.project_id, f_projects) and
+        _matches_id_filter(v.recruiter_id, f_recruiters) and
+        _matches_id_filter(v.block_id, f_blocks) and
+        _matches_id_filter(v.source_id, f_sources) and
+        _matches_id_filter(v.replacement_type_id, f_replacement_types) and
+        _matches_id_filter(v.employment_type_id, f_employment_types)
     ]
     chart_ivakhin_statuses = _calculate_ivakhin_statuses(
         ivakhin_vacs, block_map, status_map, hold_intervals, dt_start, dt_end,
@@ -1889,14 +1917,14 @@ async def export_recruiter_load(
         v for v in all_vacs
         if eff_cache.get(v.id) is not None and
         (not f_vac_tokens or _matches_vac_tokens(v, f_vac_tokens, all_pk_strs)) and
-        (not f_it_roles or v.it_role_id in f_it_roles) and
-        (not f_levels or v.level_id in f_levels) and
-        (not f_admin_mgrs or v.admin_manager_id in f_admin_mgrs) and
-        (not f_projects or v.project_id in f_projects) and
-        (not f_blocks or v.block_id in f_blocks) and
-        (not f_sources or v.source_id in f_sources) and
-        (not f_replacement_types or v.replacement_type_id in f_replacement_types) and
-        (not f_employment_types or v.employment_type_id in f_employment_types) and
+        _matches_id_filter(v.it_role_id, f_it_roles) and
+        _matches_id_filter(v.level_id, f_levels) and
+        _matches_id_filter(v.admin_manager_id, f_admin_mgrs) and
+        _matches_id_filter(v.project_id, f_projects) and
+        _matches_id_filter(v.block_id, f_blocks) and
+        _matches_id_filter(v.source_id, f_sources) and
+        _matches_id_filter(v.replacement_type_id, f_replacement_types) and
+        _matches_id_filter(v.employment_type_id, f_employment_types) and
         (allowed_status_names is None or eff_cache.get(v.id) in allowed_status_names)
     ]
 
@@ -1986,15 +2014,15 @@ async def export_ivakhin_statuses(
         v for v in all_vacs
         if (v.quantity != 0.001) and
         (not f_vac_tokens or _matches_vac_tokens(v, f_vac_tokens, all_pk_strs)) and
-        (not f_it_roles or v.it_role_id in f_it_roles) and
-        (not f_levels or v.level_id in f_levels) and
-        (not f_admin_mgrs or v.admin_manager_id in f_admin_mgrs) and
-        (not f_projects or v.project_id in f_projects) and
-        (not f_recruiters or v.recruiter_id in f_recruiters) and
-        (not f_blocks or v.block_id in f_blocks) and
-        (not f_sources or v.source_id in f_sources) and
-        (not f_replacement_types or v.replacement_type_id in f_replacement_types) and
-        (not f_employment_types or v.employment_type_id in f_employment_types)
+        _matches_id_filter(v.it_role_id, f_it_roles) and
+        _matches_id_filter(v.level_id, f_levels) and
+        _matches_id_filter(v.admin_manager_id, f_admin_mgrs) and
+        _matches_id_filter(v.project_id, f_projects) and
+        _matches_id_filter(v.recruiter_id, f_recruiters) and
+        _matches_id_filter(v.block_id, f_blocks) and
+        _matches_id_filter(v.source_id, f_sources) and
+        _matches_id_filter(v.replacement_type_id, f_replacement_types) and
+        _matches_id_filter(v.employment_type_id, f_employment_types)
     ]
 
     months_data = _calculate_ivakhin_statuses(
@@ -2089,15 +2117,15 @@ async def export_closed_by_recruiter(
         v for v in all_vacs
         if eff_cache.get(v.id) is not None and
         (not f_vac_tokens or _matches_vac_tokens(v, f_vac_tokens, all_pk_strs)) and
-        (not f_it_roles or v.it_role_id in f_it_roles) and
-        (not f_levels or v.level_id in f_levels) and
-        (not f_admin_mgrs or v.admin_manager_id in f_admin_mgrs) and
-        (not f_projects or v.project_id in f_projects) and
-        (not f_recruiters or v.recruiter_id in f_recruiters) and
-        (not f_blocks or v.block_id in f_blocks) and
-        (not f_sources or v.source_id in f_sources) and
-        (not f_replacement_types or v.replacement_type_id in f_replacement_types) and
-        (not f_employment_types or v.employment_type_id in f_employment_types) and
+        _matches_id_filter(v.it_role_id, f_it_roles) and
+        _matches_id_filter(v.level_id, f_levels) and
+        _matches_id_filter(v.admin_manager_id, f_admin_mgrs) and
+        _matches_id_filter(v.project_id, f_projects) and
+        _matches_id_filter(v.recruiter_id, f_recruiters) and
+        _matches_id_filter(v.block_id, f_blocks) and
+        _matches_id_filter(v.source_id, f_sources) and
+        _matches_id_filter(v.replacement_type_id, f_replacement_types) and
+        _matches_id_filter(v.employment_type_id, f_employment_types) and
         (allowed_status_names is None or eff_cache.get(v.id) in allowed_status_names)
     ]
 

@@ -504,17 +504,38 @@ const ExcelFilterSelect = ({ title, allLabel, value, onChange, options = [], isM
         {filteredOptions.length === 0 ? (
           <div style={{ color: '#888', fontSize: 12, padding: 8, textAlign: 'center' }}>Ничего не найдено</div>
         ) : (
-          filteredOptions.map(opt => (
-            <div key={opt.id} style={{ padding: '3px 2px' }}>
-              <Checkbox
-                checked={tempSelected.has(opt.id)}
-                onChange={() => handleToggleItem(opt.id)}
-                style={{ fontSize: 12 }}
+          filteredOptions.map((opt, idx) => {
+            const isUnspecified = opt.id === 0;
+            return (
+              <div
+                key={opt.id}
+                style={{
+                  padding: isUnspecified && idx > 0 ? '6px 2px 3px 2px' : '3px 2px',
+                  marginTop: isUnspecified && idx > 0 ? 4 : 0,
+                  borderTop: isUnspecified && idx > 0
+                    ? `1px dashed ${isDarkMode ? '#30363d' : '#e5e7eb'}`
+                    : 'none',
+                }}
               >
-                <span title={opt.value} style={{ wordBreak: 'break-word' }}>{opt.value}</span>
-              </Checkbox>
-            </div>
-          ))
+                <Checkbox
+                  checked={tempSelected.has(opt.id)}
+                  onChange={() => handleToggleItem(opt.id)}
+                  style={{ fontSize: 12 }}
+                >
+                  <span
+                    title={opt.value}
+                    style={{
+                      wordBreak: 'break-word',
+                      color: isUnspecified ? (isDarkMode ? '#9ca3af' : '#64748b') : undefined,
+                      fontStyle: isUnspecified ? 'italic' : undefined,
+                    }}
+                  >
+                    {opt.value}
+                  </span>
+                </Checkbox>
+              </div>
+            );
+          })
         )}
       </div>
 

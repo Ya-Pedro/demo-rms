@@ -148,44 +148,36 @@ async def create_report(
     report_dict['report_date'] = datetime.now()
     report_dict['user_id'] = current_user.id
 
-    # Если офферы не переданы явно, подтягиваем автоматические значения из событий кандидатов за неделю
+    # Если офферы не переданы явно, подтягиваем автоматические значения из событий кандидатов по milestone-неделям
     if (
         "offer_made" not in report_data.model_fields_set
         and "offer_accepted" not in report_data.model_fields_set
     ):
         from models import VacancyCandidateEvent
         from services.candidate_event_service import (
-            ACCEPTED_STAGES,
-            REPORT_OFFER_MADE_STAGES,
-            normalize_candidate_name,
+            _cand_key_for_event,
+            _effective_offer_accepted_week,
+            _effective_offer_made_week,
         )
-        wk_evs = (
+        all_evs = (
             await db.execute(
                 select(VacancyCandidateEvent)
-                .where(
-                    VacancyCandidateEvent.vacancy_id == vacancy.id,
-                    VacancyCandidateEvent.week_number == report_data.week_number,
-                    VacancyCandidateEvent.year == report_data.year,
-                )
+                .where(VacancyCandidateEvent.vacancy_id == vacancy.id)
                 .order_by(VacancyCandidateEvent.id.asc())
             )
         ).scalars().all()
-        if wk_evs:
+        if all_evs:
+            target_wk = (int(report_data.week_number), int(report_data.year))
             latest_by_c = {}
-            ever_offered = {}
-            for ev in wk_evs:
-                n = normalize_candidate_name(ev.candidate_name)
-                k = n.casefold() if n else f"__id_{ev.id}"
+            offered_cands = set()
+            for ev in all_evs:
+                k = _cand_key_for_event(ev)
                 latest_by_c[k] = ev
-                if ev.is_offer or ev.stage in REPORT_OFFER_MADE_STAGES:
-                    ever_offered[k] = True
-            report_dict['offer_made'] = sum(
-                1
-                for k, e in latest_by_c.items()
-                if ever_offered.get(k) or e.is_offer or e.stage in REPORT_OFFER_MADE_STAGES
-            )
+                if _effective_offer_made_week(ev) == target_wk:
+                    offered_cands.add(k)
+            report_dict['offer_made'] = len(offered_cands)
             report_dict['offer_accepted'] = sum(
-                1 for e in latest_by_c.values() if e.stage in ACCEPTED_STAGES
+                1 for e in latest_by_c.values() if _effective_offer_accepted_week(e) == target_wk
             )
     
     new_report = WeeklyReport(**report_dict)

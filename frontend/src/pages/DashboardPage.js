@@ -527,13 +527,6 @@ const DashboardPage = () => {
       ...(isRecruiter && user?.id ? { recruiter_id: user.id } : {}),
     });
     setDrawerVisible(true);
-    setEditingActiveCandidates([]);
-    if (record?.id) {
-      api
-        .get(`/events/vacancies/${record.id}/report-candidates`)
-        .then((res) => setEditingActiveCandidates(res.data?.items || []))
-        .catch(() => setEditingActiveCandidates([]));
-    }
   };
 
   const handleStatusChange = (val) => {
