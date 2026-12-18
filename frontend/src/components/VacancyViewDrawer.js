@@ -62,6 +62,7 @@ const VacancyViewDrawer = ({
   onClose,
   record,
   liveVacancy,
+  activeCandidates = [],
   isMobile = false,
   onCreateFromTemplate,
 }) => {
@@ -384,6 +385,42 @@ const VacancyViewDrawer = ({
                   ))}
                 </div>
               )}
+
+              {activeCandidates.length > 1 && (() => {
+                const others = activeCandidates.slice(1);
+                return (
+                  <div className="vd-other-candidates">
+                    <div className="vd-other-candidates-title">
+                      Также в работе ({others.length})
+                    </div>
+                    <div className="vd-other-candidates-list">
+                      {others.map((cand) => {
+                        const meta = [
+                          cand.source_name,
+                          cand.salary_gross ? `${Number(cand.salary_gross).toLocaleString('ru-RU')} ₽` : null,
+                          cand.city_text,
+                        ].filter(Boolean).join(' · ');
+                        return (
+                          <div key={cand.id} className="vd-other-candidate-item">
+                            <div style={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: '2px 8px', minWidth: 0 }}>
+                              <span style={{ fontWeight: 500, color: 'var(--text-color)' }}>
+                                {cand.candidate_name}
+                              </span>
+                              {meta && <span className="vd-other-candidate-meta">{meta}</span>}
+                            </div>
+                            <Tag
+                              color={getStageTagColor(cand.stage)}
+                              style={{ margin: 0, border: 'none', fontSize: 11, flexShrink: 0 }}
+                            >
+                              {cand.stage}
+                            </Tag>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           ) : (
             <div className="vd-finalist-empty">

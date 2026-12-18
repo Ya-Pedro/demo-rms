@@ -173,6 +173,7 @@ const ReportsPage = () => {
   const [viewDrawerOpen, setViewDrawerOpen] = useState(false);
   const [viewDrawerRecord, setViewDrawerRecord] = useState(null);
   const [viewDrawerLive, setViewDrawerLive] = useState(null);
+  const [viewDrawerActiveCandidates, setViewDrawerActiveCandidates] = useState([]);
   const viewReqIdRef = useRef(0);
 
   const handleOpenVacancyInfo = useCallback(async (record) => {
@@ -180,15 +181,19 @@ const ReportsPage = () => {
     const reqId = ++viewReqIdRef.current;
     setViewDrawerRecord(record);
     setViewDrawerLive(null);
+    setViewDrawerActiveCandidates([]);
     setViewDrawerOpen(true);
     if (!record.vacancy_id) return;
-    try {
-      const res = await api.get(`/vacancies/${record.vacancy_id}`);
-      if (viewReqIdRef.current === reqId && res.data) {
-        setViewDrawerLive(res.data);
-      }
-    } catch {
-      // 403/404 fallback: отображаем данные из строки отчёта
+    const [vacRes, candRes] = await Promise.allSettled([
+      api.get(`/vacancies/${record.vacancy_id}`),
+      api.get(`/events/vacancies/${record.vacancy_id}/report-candidates`),
+    ]);
+    if (viewReqIdRef.current !== reqId) return;
+    if (vacRes.status === 'fulfilled' && vacRes.value?.data) {
+      setViewDrawerLive(vacRes.value.data);
+    }
+    if (candRes.status === 'fulfilled' && Array.isArray(candRes.value?.data?.items)) {
+      setViewDrawerActiveCandidates(candRes.value.data.items);
     }
   }, []);
 
@@ -1333,6 +1338,7 @@ const ReportsPage = () => {
         onClose={() => setViewDrawerOpen(false)}
         record={viewDrawerRecord}
         liveVacancy={viewDrawerLive}
+        activeCandidates={viewDrawerActiveCandidates}
         isMobile={isMobile}
         onCreateFromTemplate={handleCreateFromTemplate}
       />

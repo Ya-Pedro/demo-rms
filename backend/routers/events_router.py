@@ -447,6 +447,28 @@ async def get_latest_vacancy_candidate(
     }
 
 
+@router.get("/vacancies/{vacancy_id}/report-candidates")
+async def get_report_vacancy_candidates(
+    vacancy_id: int,
+    week_number: Optional[int] = Query(None, ge=1, le=53),
+    year: Optional[int] = Query(None, ge=2020, le=2100),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    svc = CandidateEventService(db)
+    res = await svc.get_report_candidates_for_vacancy(
+        vacancy_id,
+        current_user,
+        week_number=week_number,
+        year=year,
+    )
+    return {
+        "items": [CandidateEventResponse.model_validate(ev).model_dump(mode="json") for ev in res["items"]],
+        "active_count": res["active_count"],
+        "leading_event_id": res["leading_event_id"],
+    }
+
+
 @router.post("/candidates", response_model=CandidateEventResponse, status_code=status.HTTP_201_CREATED)
 async def create_candidate_event(
     payload: CandidateEventCreate,

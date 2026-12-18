@@ -84,6 +84,9 @@ def _parse_dashboard_filters(
     vacancy_ids: Optional[str],
     block_id: Optional[int],
     project_id: Optional[int],
+    source_ids: Optional[str] = None,
+    replacement_type_ids: Optional[str] = None,
+    employment_type_ids: Optional[str] = None,
 ) -> dict:
     dt_start: Optional[_date] = None
     dt_end: Optional[_date] = None
@@ -114,6 +117,9 @@ def _parse_dashboard_filters(
         "f_recruiters": _parse_ids(recruiter_ids),
         "f_blocks": f_blocks,
         "f_statuses": _parse_ids(status_ids),
+        "f_sources": _parse_ids(source_ids),
+        "f_replacement_types": _parse_ids(replacement_type_ids),
+        "f_employment_types": _parse_ids(employment_type_ids),
         "f_vac_tokens": set(x.strip() for x in vacancy_ids.split(",") if x.strip()) if vacancy_ids else None,
     }
 
@@ -1094,6 +1100,9 @@ async def get_dashboard_metrics(
     recruiter_ids:      Optional[str] = Query(None),
     block_ids:          Optional[str] = Query(None),
     status_ids:         Optional[str] = Query(None),
+    source_ids:         Optional[str] = Query(None),
+    replacement_type_ids: Optional[str] = Query(None),
+    employment_type_ids: Optional[str] = Query(None),
     vacancy_ids:        Optional[str] = Query(None),
     group_by:           str           = Query("it_role"),
     block_id:           Optional[int] = Query(None),
@@ -1110,7 +1119,7 @@ async def get_dashboard_metrics(
     flt = _parse_dashboard_filters(
         start_date, end_date, it_role_ids, level_ids, admin_manager_ids,
         project_ids, recruiter_ids, block_ids, status_ids, vacancy_ids,
-        block_id, project_id,
+        block_id, project_id, source_ids, replacement_type_ids, employment_type_ids,
     )
     dt_start = flt["dt_start"]
     dt_end = flt["dt_end"]
@@ -1121,6 +1130,9 @@ async def get_dashboard_metrics(
     f_recruiters = flt["f_recruiters"]
     f_blocks = flt["f_blocks"]
     f_statuses = flt["f_statuses"]
+    f_sources = flt["f_sources"]
+    f_replacement_types = flt["f_replacement_types"]
+    f_employment_types = flt["f_employment_types"]
     f_vac_tokens = flt["f_vac_tokens"]
 
     status_map      = await _dict_map(db, DictionaryType.VACANCY_STATUS)
@@ -1189,6 +1201,12 @@ async def get_dashboard_metrics(
         if exclude_field != "recruiter" and f_recruiters and v.recruiter_id not in f_recruiters:
             return False
         if exclude_field != "block" and f_blocks and v.block_id not in f_blocks:
+            return False
+        if exclude_field != "source" and f_sources and v.source_id not in f_sources:
+            return False
+        if exclude_field != "replacement_type" and f_replacement_types and v.replacement_type_id not in f_replacement_types:
+            return False
+        if exclude_field != "employment_type" and f_employment_types and v.employment_type_id not in f_employment_types:
             return False
         if exclude_field != "status" and allowed_status_names is not None:
             if eff_st not in allowed_status_names:
@@ -1706,14 +1724,20 @@ async def get_dashboard_metrics(
     avail_status_names = {get_effective_status(v) for v in all_vacs if matches_filters(v, "status")}
     avail_status_names.discard(None)
     avail_statuses   = {sid for sid, name in status_map.items() if name in avail_status_names}
+    avail_sources           = {v.source_id for v in all_vacs if v.source_id and matches_filters(v, "source")}
+    avail_replacement_types = {v.replacement_type_id for v in all_vacs if v.replacement_type_id and matches_filters(v, "replacement_type")}
+    avail_employment_types  = {v.employment_type_id for v in all_vacs if v.employment_type_id and matches_filters(v, "employment_type")}
 
-    filter_blocks         = _opts(block_map, avail_blocks)
-    filter_projects       = _opts(project_map, avail_projects)
-    filter_it_roles       = _opts(it_role_map, avail_it_roles)
-    filter_levels         = _opts(level_map, avail_levels)
-    filter_admin_managers = _opts(admin_mgr_map, avail_admin_mgrs)
-    filter_recruiters     = [r for r in recruiters_opts if r["id"] in avail_recruiters]
-    filter_statuses       = _opts(status_map, avail_statuses)
+    filter_blocks            = _opts(block_map, avail_blocks)
+    filter_projects          = _opts(project_map, avail_projects)
+    filter_it_roles          = _opts(it_role_map, avail_it_roles)
+    filter_levels            = _opts(level_map, avail_levels)
+    filter_admin_managers    = _opts(admin_mgr_map, avail_admin_mgrs)
+    filter_recruiters        = [r for r in recruiters_opts if r["id"] in avail_recruiters]
+    filter_statuses          = _opts(status_map, avail_statuses)
+    filter_sources           = _opts(source_map, avail_sources)
+    filter_replacement_types = _opts(replacement_map, avail_replacement_types)
+    filter_employment_types  = _opts(employment_map, avail_employment_types)
 
     vac_items = []
     for v in all_vacs:
@@ -1741,7 +1765,10 @@ async def get_dashboard_metrics(
         (not f_admin_mgrs or v.admin_manager_id in f_admin_mgrs) and
         (not f_projects or v.project_id in f_projects) and
         (not f_recruiters or v.recruiter_id in f_recruiters) and
-        (not f_blocks or v.block_id in f_blocks)
+        (not f_blocks or v.block_id in f_blocks) and
+        (not f_sources or v.source_id in f_sources) and
+        (not f_replacement_types or v.replacement_type_id in f_replacement_types) and
+        (not f_employment_types or v.employment_type_id in f_employment_types)
     ]
     chart_ivakhin_statuses = _calculate_ivakhin_statuses(
         ivakhin_vacs, block_map, status_map, hold_intervals, dt_start, dt_end,
@@ -1770,14 +1797,17 @@ async def get_dashboard_metrics(
         "chart_avg_days_timeline": chart_avg_days_timeline,
         "chart_ivakhin_statuses":  chart_ivakhin_statuses,
         "filters": {
-            "blocks":         filter_blocks,
-            "projects":       filter_projects,
-            "it_roles":       filter_it_roles,
-            "levels":         filter_levels,
-            "admin_managers": filter_admin_managers,
-            "recruiters":     filter_recruiters,
-            "statuses":       filter_statuses,
-            "vacancies":      filter_vacancies,
+            "blocks":            filter_blocks,
+            "projects":          filter_projects,
+            "it_roles":          filter_it_roles,
+            "levels":            filter_levels,
+            "admin_managers":    filter_admin_managers,
+            "recruiters":        filter_recruiters,
+            "statuses":          filter_statuses,
+            "sources":           filter_sources,
+            "replacement_types": filter_replacement_types,
+            "employment_types":  filter_employment_types,
+            "vacancies":         filter_vacancies,
         },
     }
 
@@ -1793,6 +1823,9 @@ async def export_recruiter_load(
     recruiter_ids:      Optional[str] = Query(None),
     block_ids:          Optional[str] = Query(None),
     status_ids:         Optional[str] = Query(None),
+    source_ids:         Optional[str] = Query(None),
+    replacement_type_ids: Optional[str] = Query(None),
+    employment_type_ids: Optional[str] = Query(None),
     vacancy_ids:        Optional[str] = Query(None),
     block_id:           Optional[int] = Query(None),
     project_id:         Optional[int] = Query(None),
@@ -1808,7 +1841,7 @@ async def export_recruiter_load(
     flt = _parse_dashboard_filters(
         start_date, end_date, it_role_ids, level_ids, admin_manager_ids,
         project_ids, recruiter_ids, block_ids, status_ids, vacancy_ids,
-        block_id, project_id,
+        block_id, project_id, source_ids, replacement_type_ids, employment_type_ids,
     )
     dt_start, dt_end = flt["dt_start"], flt["dt_end"]
     f_it_roles = flt["f_it_roles"]
@@ -1818,16 +1851,20 @@ async def export_recruiter_load(
     f_recruiters = flt["f_recruiters"]
     f_blocks = flt["f_blocks"]
     f_statuses = flt["f_statuses"]
+    f_sources = flt["f_sources"]
+    f_replacement_types = flt["f_replacement_types"]
+    f_employment_types = flt["f_employment_types"]
     f_vac_tokens = flt["f_vac_tokens"]
 
     status_map = await _dict_map(db, DictionaryType.VACANCY_STATUS)
     all_vacs = (await db.execute(
         select(
-            Vacancy.id, Vacancy.vacancy_id, Vacancy.status_id,
+            Vacancy.id, Vacancy.vacancy_id, Vacancy.status_id, Vacancy.source_id,
             Vacancy.block_id, Vacancy.project_id,
             Vacancy.it_role_id, Vacancy.level_id,
             Vacancy.admin_manager_id, Vacancy.recruiter_id,
             Vacancy.co_recruiter_id,
+            Vacancy.replacement_type_id, Vacancy.employment_type_id,
             Vacancy.open_date, Vacancy.close_date,
             Vacancy.status_changed_at, Vacancy.quantity,
         )
@@ -1857,6 +1894,9 @@ async def export_recruiter_load(
         (not f_admin_mgrs or v.admin_manager_id in f_admin_mgrs) and
         (not f_projects or v.project_id in f_projects) and
         (not f_blocks or v.block_id in f_blocks) and
+        (not f_sources or v.source_id in f_sources) and
+        (not f_replacement_types or v.replacement_type_id in f_replacement_types) and
+        (not f_employment_types or v.employment_type_id in f_employment_types) and
         (allowed_status_names is None or eff_cache.get(v.id) in allowed_status_names)
     ]
 
@@ -1887,6 +1927,9 @@ async def export_ivakhin_statuses(
     recruiter_ids:      Optional[str] = Query(None),
     block_ids:          Optional[str] = Query(None),
     status_ids:         Optional[str] = Query(None),
+    source_ids:         Optional[str] = Query(None),
+    replacement_type_ids: Optional[str] = Query(None),
+    employment_type_ids: Optional[str] = Query(None),
     vacancy_ids:        Optional[str] = Query(None),
     block_id:           Optional[int] = Query(None),
     project_id:         Optional[int] = Query(None),
@@ -1902,7 +1945,7 @@ async def export_ivakhin_statuses(
     flt = _parse_dashboard_filters(
         start_date, end_date, it_role_ids, level_ids, admin_manager_ids,
         project_ids, recruiter_ids, block_ids, status_ids, vacancy_ids,
-        block_id, project_id,
+        block_id, project_id, source_ids, replacement_type_ids, employment_type_ids,
     )
     dt_start, dt_end = flt["dt_start"], flt["dt_end"]
     f_it_roles = flt["f_it_roles"]
@@ -1912,6 +1955,9 @@ async def export_ivakhin_statuses(
     f_recruiters = flt["f_recruiters"]
     f_blocks = flt["f_blocks"]
     f_statuses = flt["f_statuses"]
+    f_sources = flt["f_sources"]
+    f_replacement_types = flt["f_replacement_types"]
+    f_employment_types = flt["f_employment_types"]
     f_vac_tokens = flt["f_vac_tokens"]
 
     status_map = await _dict_map(db, DictionaryType.VACANCY_STATUS)
@@ -1920,10 +1966,11 @@ async def export_ivakhin_statuses(
 
     all_vacs = (await db.execute(
         select(
-            Vacancy.id, Vacancy.vacancy_id, Vacancy.status_id,
+            Vacancy.id, Vacancy.vacancy_id, Vacancy.status_id, Vacancy.source_id,
             Vacancy.block_id, Vacancy.project_id,
             Vacancy.it_role_id, Vacancy.level_id,
             Vacancy.admin_manager_id, Vacancy.recruiter_id,
+            Vacancy.replacement_type_id, Vacancy.employment_type_id,
             Vacancy.open_date, Vacancy.close_date,
             Vacancy.status_changed_at, Vacancy.quantity,
         )
@@ -1944,7 +1991,10 @@ async def export_ivakhin_statuses(
         (not f_admin_mgrs or v.admin_manager_id in f_admin_mgrs) and
         (not f_projects or v.project_id in f_projects) and
         (not f_recruiters or v.recruiter_id in f_recruiters) and
-        (not f_blocks or v.block_id in f_blocks)
+        (not f_blocks or v.block_id in f_blocks) and
+        (not f_sources or v.source_id in f_sources) and
+        (not f_replacement_types or v.replacement_type_id in f_replacement_types) and
+        (not f_employment_types or v.employment_type_id in f_employment_types)
     ]
 
     months_data = _calculate_ivakhin_statuses(
@@ -1970,6 +2020,9 @@ async def export_closed_by_recruiter(
     recruiter_ids:      Optional[str] = Query(None),
     block_ids:          Optional[str] = Query(None),
     status_ids:         Optional[str] = Query(None),
+    source_ids:         Optional[str] = Query(None),
+    replacement_type_ids: Optional[str] = Query(None),
+    employment_type_ids: Optional[str] = Query(None),
     vacancy_ids:        Optional[str] = Query(None),
     block_id:           Optional[int] = Query(None),
     project_id:         Optional[int] = Query(None),
@@ -1987,7 +2040,7 @@ async def export_closed_by_recruiter(
     flt = _parse_dashboard_filters(
         start_date, end_date, it_role_ids, level_ids, admin_manager_ids,
         project_ids, recruiter_ids, block_ids, status_ids, vacancy_ids,
-        block_id, project_id,
+        block_id, project_id, source_ids, replacement_type_ids, employment_type_ids,
     )
     dt_start, dt_end = flt["dt_start"], flt["dt_end"]
     f_it_roles = flt["f_it_roles"]
@@ -1997,6 +2050,9 @@ async def export_closed_by_recruiter(
     f_recruiters = flt["f_recruiters"]
     f_blocks = flt["f_blocks"]
     f_statuses = flt["f_statuses"]
+    f_sources = flt["f_sources"]
+    f_replacement_types = flt["f_replacement_types"]
+    f_employment_types = flt["f_employment_types"]
     f_vac_tokens = flt["f_vac_tokens"]
 
     status_map = await _dict_map(db, DictionaryType.VACANCY_STATUS)
@@ -2004,11 +2060,12 @@ async def export_closed_by_recruiter(
 
     all_vacs = (await db.execute(
         select(
-            Vacancy.id, Vacancy.vacancy_id, Vacancy.status_id,
+            Vacancy.id, Vacancy.vacancy_id, Vacancy.status_id, Vacancy.source_id,
             Vacancy.block_id, Vacancy.project_id,
             Vacancy.it_role_id, Vacancy.level_id,
             Vacancy.admin_manager_id, Vacancy.recruiter_id,
             Vacancy.co_recruiter_id,
+            Vacancy.replacement_type_id, Vacancy.employment_type_id,
             Vacancy.open_date, Vacancy.close_date,
             Vacancy.status_changed_at, Vacancy.quantity,
         )
@@ -2038,6 +2095,9 @@ async def export_closed_by_recruiter(
         (not f_projects or v.project_id in f_projects) and
         (not f_recruiters or v.recruiter_id in f_recruiters) and
         (not f_blocks or v.block_id in f_blocks) and
+        (not f_sources or v.source_id in f_sources) and
+        (not f_replacement_types or v.replacement_type_id in f_replacement_types) and
+        (not f_employment_types or v.employment_type_id in f_employment_types) and
         (allowed_status_names is None or eff_cache.get(v.id) in allowed_status_names)
     ]
 

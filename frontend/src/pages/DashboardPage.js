@@ -215,9 +215,8 @@ const DashboardPage = () => {
 
   const [editingReportId, setEditingReportId] = useState(null);
   const [reportCandidateEvents, setReportCandidateEvents] = useState([]);
-  const [reportActiveCandidate, setReportActiveCandidate] = useState(null);
+  const [editingActiveCandidates, setEditingActiveCandidates] = useState([]);
   const [eventVacancies, setEventVacancies] = useState([]);
-  const [candPrefillLoading, setCandPrefillLoading] = useState(false);
   const [candModalState, setCandModalState] = useState({
     open: false,
     initialEvent: null,
@@ -463,6 +462,7 @@ const DashboardPage = () => {
       : resolveUserId(tpl.recruiter_id, tpl.recruiter_name);
 
     setEditingVacancy(null);
+    setEditingActiveCandidates([]);
     statusChangedManualRef.current = false;
     form.resetFields();
     form.setFieldsValue({
@@ -515,6 +515,7 @@ const DashboardPage = () => {
 
   const handleCreate = () => {
     setEditingVacancy(null);
+    setEditingActiveCandidates([]);
     statusChangedManualRef.current = false;
     form.resetFields();
     const openStatus = (dictionaries.vacancy_status || []).find((d) => d.value === 'Открыта');
@@ -526,6 +527,13 @@ const DashboardPage = () => {
       ...(isRecruiter && user?.id ? { recruiter_id: user.id } : {}),
     });
     setDrawerVisible(true);
+    setEditingActiveCandidates([]);
+    if (record?.id) {
+      api
+        .get(`/events/vacancies/${record.id}/report-candidates`)
+        .then((res) => setEditingActiveCandidates(res.data?.items || []))
+        .catch(() => setEditingActiveCandidates([]));
+    }
   };
 
   const handleStatusChange = (val) => {
@@ -599,6 +607,13 @@ const DashboardPage = () => {
       ) || null,
     });
     setDrawerVisible(true);
+    setEditingActiveCandidates([]);
+    if (record?.id) {
+      api
+        .get(`/events/vacancies/${record.id}/report-candidates`)
+        .then((res) => setEditingActiveCandidates(res.data?.items || []))
+        .catch(() => setEditingActiveCandidates([]));
+    }
   };
 
   const handleSave = async () => {
@@ -863,28 +878,11 @@ const DashboardPage = () => {
     }
     try {
       const res = await api.get(
-        `/events/candidates?vacancy_id=${vacancyId}&week_number=${week}&year=${year}&limit=50`
+        `/events/vacancies/${vacancyId}/report-candidates?week_number=${week}&year=${year}`
       );
       setReportCandidateEvents(res.data?.items || []);
     } catch {
       setReportCandidateEvents([]);
-    }
-  }, []);
-
-  const loadReportActiveCandidate = useCallback(async (vacancyId) => {
-    if (!vacancyId) {
-      setReportActiveCandidate(null);
-      return;
-    }
-    try {
-      const res = await api.get(`/events/vacancies/${vacancyId}/latest-candidate`);
-      if (res.data?.is_active && res.data?.event) {
-        setReportActiveCandidate(res.data.event);
-      } else {
-        setReportActiveCandidate(null);
-      }
-    } catch {
-      setReportActiveCandidate(null);
     }
   }, []);
 
@@ -899,7 +897,7 @@ const DashboardPage = () => {
     }
   }, []);
 
-  const handleOpenAddCandidateFromReport = async () => {
+  const handleOpenAddCandidateFromReport = () => {
     if (!reportVacancy || !isReportEditable) return;
     const periodVal = reportForm.getFieldValue('week_period') || '';
     const [yr, wk] = periodVal.split('-').map(Number);
@@ -913,22 +911,9 @@ const DashboardPage = () => {
           : dayjs();
     const reportWeekObj = yr && wk ? { week: wk, year: yr } : null;
 
-    setCandPrefillLoading(true);
-    let activeEvent = null;
-    try {
-      const res = await api.get(`/events/vacancies/${reportVacancy.id}/latest-candidate`);
-      if (res.data?.is_active && res.data?.event) {
-        activeEvent = res.data.event;
-      }
-    } catch {
-      // fallback to empty create form
-    } finally {
-      setCandPrefillLoading(false);
-    }
-
     setCandModalState({
       open: true,
-      initialEvent: activeEvent,
+      initialEvent: null,
       presetVacancy: reportVacancy,
       defaultEventDate: defDate,
       defaultRejectionReasons: null,
@@ -940,13 +925,11 @@ const DashboardPage = () => {
   const handleReportClick = async (vacancy) => {
     setReportVacancy(vacancy);
     setEditingReportId(null);
-    setReportActiveCandidate(null);
     const currentWeek = dayjs().isoWeek();
     const currentYear = dayjs().year();
     const weekPeriod = `${currentYear}-${currentWeek}`;
     setIsReportWeekEditable(checkWeekEditable(weekPeriod));
     loadReportCandidates(vacancy.id, currentWeek, currentYear);
-    loadReportActiveCandidate(vacancy.id);
     loadEventVacancies();
 
     reportForm.resetFields();
@@ -1300,7 +1283,7 @@ const DashboardPage = () => {
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       <Typography.Text style={{ fontSize: 13, fontWeight: 500 }}>
-                        Финалисты за неделю
+                        Финалисты
                       </Typography.Text>
                       <span
                         style={{
@@ -1319,33 +1302,28 @@ const DashboardPage = () => {
                       </span>
                     </div>
                     {isReportEditable && (
-                      <Tooltip
-                        title={
-                          reportActiveCandidate
-                            ? `Активный финалист: ${reportActiveCandidate.candidate_name} (${reportActiveCandidate.stage})`
-                            : undefined
-                        }
+                      <Button
+                        size="small"
+                        icon={<PlusOutlined style={{ fontSize: 12 }} />}
+                        style={{ fontSize: 13, fontWeight: 500, height: 28, padding: '0 10px' }}
+                        onClick={handleOpenAddCandidateFromReport}
+                        data-testid="add-candidate-from-report-btn"
                       >
-                        <Button
-                          size="small"
-                          loading={candPrefillLoading}
-                          icon={
-                            reportActiveCandidate
-                              ? <EditOutlined style={{ fontSize: 12 }} />
-                              : <PlusOutlined style={{ fontSize: 12 }} />
-                          }
-                          style={{ fontSize: 13, fontWeight: 500, height: 28, padding: '0 10px' }}
-                          onClick={handleOpenAddCandidateFromReport}
-                        >
-                          {reportActiveCandidate ? 'Редактировать кандидата' : 'Добавить кандидата'}
-                        </Button>
-                      </Tooltip>
+                        Добавить кандидата
+                      </Button>
                     )}
                   </div>
 
-                  {reportCandidateEvents.length > 0 && (
+                  {reportCandidateEvents.length > 0 && (() => {
+                    const curPeriod = reportForm.getFieldValue('week_period') || '';
+                    const [selYr, selWk] = curPeriod.split('-').map(Number);
+                    return (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 }}>
-                      {reportCandidateEvents.map((ev) => (
+                      {reportCandidateEvents.map((ev) => {
+                        const isCarryOver = Boolean(
+                          selWk && selYr && (ev.week_number !== selWk || ev.year !== selYr)
+                        );
+                        return (
                         <div
                           key={ev.id}
                           role={isReportEditable ? 'button' : undefined}
@@ -1393,12 +1371,27 @@ const DashboardPage = () => {
                             cursor: isReportEditable ? 'pointer' : 'default',
                           }}
                         >
-                          <Typography.Text
-                            ellipsis={{ tooltip: ev.candidate_name }}
-                            style={{ fontSize: 13, fontWeight: 500, minWidth: 0, flex: 1 }}
-                          >
-                            {ev.candidate_name}
-                          </Typography.Text>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+                            <Typography.Text
+                              ellipsis={{ tooltip: ev.candidate_name }}
+                              style={{ fontSize: 13, fontWeight: 500, minWidth: 0 }}
+                            >
+                              {ev.candidate_name}
+                            </Typography.Text>
+                            {isCarryOver && (
+                              <span
+                                style={{
+                                  fontSize: 11,
+                                  color: token.colorTextTertiary,
+                                  whiteSpace: 'nowrap',
+                                  flexShrink: 0,
+                                  fontVariantNumeric: 'tabular-nums',
+                                }}
+                              >
+                                с нед. {ev.week_number}
+                              </span>
+                            )}
+                          </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                             <Tag
                               color={getStageTagColor(ev.stage)}
@@ -1411,9 +1404,11 @@ const DashboardPage = () => {
                             )}
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
-                  )}
+                    );
+                  })()}
                 </div>
               </Form>
             </div>
@@ -1817,6 +1812,42 @@ const DashboardPage = () => {
                     ))}
                   </div>
                 )}
+
+                {editingActiveCandidates.length > 1 && (() => {
+                  const others = editingActiveCandidates.slice(1);
+                  return (
+                    <div className="vd-other-candidates">
+                      <div className="vd-other-candidates-title">
+                        Также в работе ({others.length})
+                      </div>
+                      <div className="vd-other-candidates-list">
+                        {others.map((cand) => {
+                          const meta = [
+                            cand.source_name,
+                            cand.salary_gross ? `${Number(cand.salary_gross).toLocaleString('ru-RU')} ₽` : null,
+                            cand.city_text,
+                          ].filter(Boolean).join(' · ');
+                          return (
+                            <div key={cand.id} className="vd-other-candidate-item">
+                              <div style={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: '2px 8px', minWidth: 0 }}>
+                                <span style={{ fontWeight: 500, color: 'var(--text-color)' }}>
+                                  {cand.candidate_name}
+                                </span>
+                                {meta && <span className="vd-other-candidate-meta">{meta}</span>}
+                              </div>
+                              <Tag
+                                color={getStageTagColor(cand.stage)}
+                                style={{ margin: 0, border: 'none', fontSize: 11, flexShrink: 0 }}
+                              >
+                                {cand.stage}
+                              </Tag>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             ) : (
               <div className="vd-finalist-empty">
@@ -1846,7 +1877,6 @@ const DashboardPage = () => {
             const periodVal = reportForm.getFieldValue('week_period') || '';
             const [yr, wk] = periodVal.split('-').map(Number);
             loadReportCandidates(reportVacancy.id, wk, yr);
-            loadReportActiveCandidate(reportVacancy.id);
             try {
               const [repRes, vacRes] = await Promise.all([
                 api.get(`/reports/vacancy/${reportVacancy.id}`),

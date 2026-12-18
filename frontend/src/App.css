@@ -799,6 +799,43 @@ body {
   padding: 3px 0;
 }
 
+.vacancy-edit-drawer .vd-other-candidates {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color);
+}
+
+.vacancy-edit-drawer .vd-other-candidates-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+}
+
+.vacancy-edit-drawer .vd-other-candidates-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vacancy-edit-drawer .vd-other-candidate-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--card-bg);
+  border: 1px solid var(--border-color);
+  font-size: 13px;
+}
+
+.vacancy-edit-drawer .vd-other-candidate-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .vacancy-edit-drawer .vd-finalist-empty {
   margin-top: 20px;
   padding: 12px 16px;

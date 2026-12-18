@@ -606,6 +606,8 @@ class CandidateEventUpdate(BaseModel):
     offer_rejection_reason: Optional[Union[str, List[str]]] = None
     event_date: Optional[date] = None
     exit_date: Optional[date] = None
+    report_week_number: Optional[int] = None
+    report_year: Optional[int] = None
     comment: Optional[str] = None
     sync_vacancy_card: bool = True
 
@@ -649,6 +651,12 @@ class CandidateEventResponse(BaseModel):
     exit_date: Optional[date] = None
     week_number: int
     year: int
+    offer_made_week: Optional[int] = None
+    offer_made_year: Optional[int] = None
+    offer_accepted_week: Optional[int] = None
+    offer_accepted_year: Optional[int] = None
+    rejected_week: Optional[int] = None
+    rejected_year: Optional[int] = None
     comment: Optional[str] = None
     created_by_id: Optional[int] = None
     created_by_name: Optional[str] = None

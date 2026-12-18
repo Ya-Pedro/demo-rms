@@ -384,6 +384,12 @@ class VacancyCandidateEvent(Base):
     exit_date              = Column(Date, nullable=True, comment="Дата выхода кандидата")
     week_number            = Column(Integer, nullable=False, index=True)
     year                   = Column(Integer, nullable=False, index=True)
+    offer_made_week        = Column(Integer, nullable=True)
+    offer_made_year        = Column(Integer, nullable=True)
+    offer_accepted_week    = Column(Integer, nullable=True)
+    offer_accepted_year    = Column(Integer, nullable=True)
+    rejected_week          = Column(Integer, nullable=True)
+    rejected_year          = Column(Integer, nullable=True)
 
     # Аудит и перенос из истории
     comment                = Column(Text, nullable=True)

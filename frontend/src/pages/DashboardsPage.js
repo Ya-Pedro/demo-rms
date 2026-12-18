@@ -2168,8 +2168,11 @@ export default function DashboardsPage() {
   const [projectIds,     setProjectIds]    = useState(() => savedDashboardsFilters?.projectIds ?? null);
   const [recruiterIds,   setRecruiterIds]  = useState(() => savedDashboardsFilters?.recruiterIds ?? null);
   const [blockIds,       setBlockIds]      = useState(() => savedDashboardsFilters?.blockIds ?? null);
-  const [statusIds,      setStatusIds]     = useState(() => savedDashboardsFilters?.statusIds ?? null);
-  const [vacancyIds,     setVacancyIds]    = useState(() => savedDashboardsFilters?.vacancyIds ?? null);
+  const [statusIds,          setStatusIds]          = useState(() => savedDashboardsFilters?.statusIds ?? null);
+  const [sourceIds,          setSourceIds]          = useState(() => savedDashboardsFilters?.sourceIds ?? null);
+  const [replacementTypeIds, setReplacementTypeIds] = useState(() => savedDashboardsFilters?.replacementTypeIds ?? null);
+  const [employmentTypeIds,  setEmploymentTypeIds]  = useState(() => savedDashboardsFilters?.employmentTypeIds ?? null);
+  const [vacancyIds,         setVacancyIds]         = useState(() => savedDashboardsFilters?.vacancyIds ?? null);
   const [groupBy,        setGroupBy]       = useState(() => savedDashboardsFilters?.groupBy ?? 'it_role');
 
   const [exportingRecruiterLoad, setExportingRecruiterLoad] = useState(false);
@@ -2269,24 +2272,30 @@ export default function DashboardsPage() {
       recruiterIds,
       blockIds,
       statusIds,
+      sourceIds,
+      replacementTypeIds,
+      employmentTypeIds,
       vacancyIds,
       groupBy,
     });
-  }, [period, itRoleIds, levelIds, adminMgrIds, projectIds, recruiterIds, blockIds, statusIds, vacancyIds, groupBy]);
+  }, [period, itRoleIds, levelIds, adminMgrIds, projectIds, recruiterIds, blockIds, statusIds, sourceIds, replacementTypeIds, employmentTypeIds, vacancyIds, groupBy]);
 
   const buildParams = () => {
     const p = new URLSearchParams();
     if (period?.[0]) p.append('start_date', period[0].format('YYYY-MM-DD'));
     if (period?.[1]) p.append('end_date',   period[1].format('YYYY-MM-DD'));
-    if (itRoleIds?.length)    p.append('it_role_ids',       itRoleIds.join(','));
-    if (levelIds?.length)     p.append('level_ids',         levelIds.join(','));
-    if (adminMgrIds?.length)  p.append('admin_manager_ids', adminMgrIds.join(','));
-    if (projectIds?.length)   p.append('project_ids',       projectIds.join(','));
-    if (recruiterIds?.length) p.append('recruiter_ids',     recruiterIds.join(','));
-    if (blockIds?.length)     p.append('block_ids',         blockIds.join(','));
-    if (statusIds?.length)    p.append('status_ids',        statusIds.join(','));
-    if (vacancyIds?.length)   p.append('vacancy_ids',       vacancyIds.join(','));
-    if (groupBy)              p.append('group_by',          groupBy);
+    if (itRoleIds?.length)          p.append('it_role_ids',          itRoleIds.join(','));
+    if (levelIds?.length)           p.append('level_ids',            levelIds.join(','));
+    if (adminMgrIds?.length)        p.append('admin_manager_ids',    adminMgrIds.join(','));
+    if (projectIds?.length)         p.append('project_ids',          projectIds.join(','));
+    if (recruiterIds?.length)       p.append('recruiter_ids',        recruiterIds.join(','));
+    if (blockIds?.length)           p.append('block_ids',            blockIds.join(','));
+    if (statusIds?.length)          p.append('status_ids',           statusIds.join(','));
+    if (sourceIds?.length)          p.append('source_ids',           sourceIds.join(','));
+    if (replacementTypeIds?.length) p.append('replacement_type_ids', replacementTypeIds.join(','));
+    if (employmentTypeIds?.length)  p.append('employment_type_ids',  employmentTypeIds.join(','));
+    if (vacancyIds?.length)         p.append('vacancy_ids',          vacancyIds.join(','));
+    if (groupBy)                    p.append('group_by',             groupBy);
     return p;
   };
 
@@ -2377,7 +2386,8 @@ export default function DashboardsPage() {
       'dashboards',
       period?.[0]?.format('YYYY-MM-DD') || null,
       period?.[1]?.format('YYYY-MM-DD') || null,
-      itRoleIds, levelIds, adminMgrIds, projectIds, recruiterIds, blockIds, statusIds, vacancyIds, groupBy
+      itRoleIds, levelIds, adminMgrIds, projectIds, recruiterIds, blockIds, statusIds,
+      sourceIds, replacementTypeIds, employmentTypeIds, vacancyIds, groupBy
     ],
     queryFn: fetchDashboardData,
     keepPreviousData: true,
@@ -2401,6 +2411,9 @@ export default function DashboardsPage() {
     clean(recruiterIds, data.filters.recruiters, setRecruiterIds);
     clean(blockIds, data.filters.blocks, setBlockIds);
     clean(statusIds, data.filters.statuses, setStatusIds);
+    clean(sourceIds, data.filters.sources, setSourceIds);
+    clean(replacementTypeIds, data.filters.replacement_types, setReplacementTypeIds);
+    clean(employmentTypeIds, data.filters.employment_types, setEmploymentTypeIds);
     clean(vacancyIds, data.filters.vacancies, setVacancyIds);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data?.filters]);
@@ -2414,12 +2427,15 @@ export default function DashboardsPage() {
     setRecruiterIds(null);
     setBlockIds(null);
     setStatusIds(null);
+    setSourceIds(null);
+    setReplacementTypeIds(null);
+    setEmploymentTypeIds(null);
     setVacancyIds(null);
     saveSavedDashboardsFilters(null);
   };
 
   const f = data?.filters || {};
-  const hasFilters = period || itRoleIds || levelIds || adminMgrIds || projectIds || recruiterIds || blockIds || statusIds || vacancyIds;
+  const hasFilters = period || itRoleIds || levelIds || adminMgrIds || projectIds || recruiterIds || blockIds || statusIds || sourceIds || replacementTypeIds || employmentTypeIds || vacancyIds;
 
   const chart1 = data?.chart1_source    || [];
   const chart2 = data?.chart2_open_closed || { total: 0, open: 0, closed: 0, hold: 0, cancel: 0 };
@@ -2814,6 +2830,9 @@ export default function DashboardsPage() {
           <ExcelFilterSelect title="Рекрутер" allLabel="Все рекрутеры" value={recruiterIds} onChange={setRecruiterIds} options={f.recruiters} isMobile={isMobile} />
           <ExcelFilterSelect title="ИТ Блок" allLabel="Все блоки" value={blockIds} onChange={setBlockIds} options={f.blocks} isMobile={isMobile} />
           <ExcelFilterSelect title="Статус" allLabel="Все статусы" value={statusIds} onChange={setStatusIds} options={f.statuses} isMobile={isMobile} style={{ minWidth: isMobile ? 120 : 140 }} />
+          <ExcelFilterSelect title="Источник найма" allLabel="Все источники" value={sourceIds} onChange={setSourceIds} options={f.sources} isMobile={isMobile} style={{ minWidth: isMobile ? 130 : 150 }} />
+          <ExcelFilterSelect title="Тип вакансии" allLabel="Все типы" value={replacementTypeIds} onChange={setReplacementTypeIds} options={f.replacement_types} isMobile={isMobile} style={{ minWidth: isMobile ? 120 : 135 }} />
+          <ExcelFilterSelect title="Вид занятости" allLabel="Все виды" value={employmentTypeIds} onChange={setEmploymentTypeIds} options={f.employment_types} isMobile={isMobile} style={{ minWidth: isMobile ? 130 : 150 }} />
           <ExcelFilterSelect title="ID вакансии" allLabel="Все вакансии" value={vacancyIds} onChange={setVacancyIds} options={f.vacancies} isMobile={isMobile} style={{ minWidth: isMobile ? 110 : 130 }} />
 
           {hasFilters && (

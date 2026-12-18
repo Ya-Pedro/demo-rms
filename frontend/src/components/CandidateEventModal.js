@@ -253,6 +253,10 @@ const CandidateEventModal = ({
         if (values.vacancy_id && values.vacancy_id !== initialEvent.vacancy_id) {
           payload.vacancy_id = values.vacancy_id;
         }
+        if (reportWeek?.week && reportWeek?.year) {
+          payload.report_week_number = reportWeek.week;
+          payload.report_year = reportWeek.year;
+        }
         const res = await api.patch(`/events/candidates/${initialEvent.id}`, payload);
         saved = res.data;
         message.success(
