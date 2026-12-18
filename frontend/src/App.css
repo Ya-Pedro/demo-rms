@@ -1494,3 +1494,18 @@ th.ant-table-cell-ellipsis .ant-table-column-title {
 .rms-csm-row--pinned .rms-csm-row-actions {
   opacity: 1;
 }
+
+/* Horizontal drag-to-scroll (left mouse button) on Events > Candidates & Offers */
+.events-cand-drag-scroll .ant-table-tbody {
+  cursor: grab;
+}
+.events-cand-drag-scroll .ant-table-tbody button,
+.events-cand-drag-scroll .ant-table-tbody a,
+.events-cand-drag-scroll .ant-table-tbody .ant-btn {
+  cursor: pointer;
+}
+.events-cand-drag-scroll.events-drag-scrolling,
+.events-cand-drag-scroll.events-drag-scrolling * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
