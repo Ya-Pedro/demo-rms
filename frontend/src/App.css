@@ -1495,17 +1495,22 @@ th.ant-table-cell-ellipsis .ant-table-column-title {
   opacity: 1;
 }
 
-/* Horizontal drag-to-scroll (left mouse button) on Events > Candidates & Offers */
-.events-cand-drag-scroll .ant-table-tbody {
+/* Horizontal drag-to-scroll (left mouse button) on wide tables */
+.rms-drag-scroll-table .ant-table-tbody {
   cursor: grab;
 }
-.events-cand-drag-scroll .ant-table-tbody button,
-.events-cand-drag-scroll .ant-table-tbody a,
-.events-cand-drag-scroll .ant-table-tbody .ant-btn {
+.rms-drag-scroll-table .ant-table-tbody button,
+.rms-drag-scroll-table .ant-table-tbody a,
+.rms-drag-scroll-table .ant-table-tbody .ant-btn,
+.rms-drag-scroll-table .ant-table-tbody .ant-checkbox-wrapper {
   cursor: pointer;
 }
-.events-cand-drag-scroll.events-drag-scrolling,
-.events-cand-drag-scroll.events-drag-scrolling * {
+.rms-drag-scroll-table .ant-table-tbody input[type='text'],
+.rms-drag-scroll-table .ant-table-tbody textarea {
+  cursor: text;
+}
+.rms-drag-scroll-table.rms-drag-scrolling,
+.rms-drag-scroll-table.rms-drag-scrolling * {
   cursor: grabbing !important;
   user-select: none !important;
 }

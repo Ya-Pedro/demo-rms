@@ -42,6 +42,7 @@ import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import customParseFormat from 'dayjs/plugin/customParseFormat';
 import { api } from '../App';
+import useTableDragScroll from '../hooks/useTableDragScroll';
 
 dayjs.extend(isoWeek);
 dayjs.extend(customParseFormat);
@@ -352,6 +353,7 @@ const VacancyTable = ({
   const openHistoryDrawer  = useCallback((record) => setHistoryDrawer({ open: true,  vacancy: record }), []);
   const closeHistoryDrawer = useCallback(() => setHistoryDrawer({ open: false, vacancy: null }), []);
   const tableWrapRef = useRef(null);
+  const handleTableDragScroll = useTableDragScroll(tableWrapRef);
 
   const [importOpen,                 setImportOpen]                 = useState(false);
   const [importFile,                 setImportFile]                 = useState(null);
@@ -1366,7 +1368,12 @@ const VacancyTable = ({
         )}
       </div>
 
-      <div ref={tableWrapRef} style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+      <div
+        ref={tableWrapRef}
+        className="rms-drag-scroll-table"
+        onMouseDown={handleTableDragScroll}
+        style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}
+      >
         <Table
           components={TABLE_COMPONENTS}
           dataSource={data}

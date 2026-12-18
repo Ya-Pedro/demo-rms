@@ -21,6 +21,7 @@ import ColumnSettingsModal, {
   buildOrderedColumns,
 } from '../components/ColumnSettingsModal';
 import useIsMobile from '../hooks/useIsMobile';
+import useTableDragScroll from '../hooks/useTableDragScroll';
 import { OFFER_REJECTION_REASONS, FINALIST_REJECTION_REASONS } from './DashboardPage';
 import {
   createDateFilterDropdown,
@@ -1035,6 +1036,7 @@ const ReportsPage = () => {
   }), [rawColumns, rawColMap, columnOrder, mergedColumnsStateMap, isAdmin, handleResize]);
 
   const tableWrapRef = useRef(null);
+  const handleTableDragScroll = useTableDragScroll(tableWrapRef);
 
   useEffect(() => {
     const el = tableWrapRef.current;
@@ -1262,7 +1264,12 @@ const ReportsPage = () => {
             </Button>
           </div>
         )}
-        <div ref={tableWrapRef} style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+        <div
+          ref={tableWrapRef}
+          className="rms-drag-scroll-table"
+          onMouseDown={handleTableDragScroll}
+          style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}
+        >
         <Table
           components={TABLE_COMPONENTS}
           columns={columns}

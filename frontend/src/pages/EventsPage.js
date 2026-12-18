@@ -43,6 +43,7 @@ import { ResizableHeaderCell, clampColWidth } from '../components/ColumnSettings
 
 const TABLE_COMPONENTS = { header: { cell: ResizableHeaderCell } };
 import useIsMobile from '../hooks/useIsMobile';
+import useTableDragScroll from '../hooks/useTableDragScroll';
 
 const { Text } = Typography;
 const { RangePicker } = DatePicker;
@@ -231,80 +232,7 @@ const EventsPage = () => {
 
   // Horizontal drag-to-scroll (left mouse button) for Candidates & Offers table
   const candTableWrapRef = useRef(null);
-  const candDragCleanupRef = useRef(null);
-
-  useEffect(() => () => {
-    candDragCleanupRef.current?.();
-  }, []);
-
-  const handleCandTableMouseDown = useCallback((e) => {
-    if (e.button !== 0 || e.shiftKey) return;
-    const target = e.target;
-    if (!target || typeof target.closest !== 'function') return;
-    if (!target.closest('.ant-table-tbody')) return;
-    if (
-      target.closest(
-        'button, a, input, textarea, select, [role="button"], .ant-btn, .ant-pagination, .ant-table-thead'
-      )
-    ) {
-      return;
-    }
-    const wrapper = candTableWrapRef.current;
-    if (!wrapper) return;
-    const scrollEl =
-      wrapper.querySelector('.ant-table-content') ||
-      wrapper.querySelector('.ant-table-body');
-    if (!scrollEl || scrollEl.scrollWidth <= scrollEl.clientWidth) return;
-
-    const startX = e.clientX;
-    const startScrollLeft = scrollEl.scrollLeft;
-    let dragging = false;
-
-    const cleanup = () => {
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-      wrapper.classList.remove('events-drag-scrolling');
-      document.body.style.cursor = '';
-      candDragCleanupRef.current = null;
-    };
-
-    const onMouseMove = (moveEvent) => {
-      const dx = moveEvent.clientX - startX;
-      if (!dragging) {
-        if (Math.abs(dx) < 5) return;
-        dragging = true;
-        wrapper.classList.add('events-drag-scrolling');
-        document.body.style.cursor = 'grabbing';
-        try {
-          window.getSelection?.()?.removeAllRanges?.();
-        } catch {
-          // ignore selection clear errors
-        }
-      }
-      moveEvent.preventDefault();
-      scrollEl.scrollLeft = startScrollLeft - dx;
-    };
-
-    const onMouseUp = () => {
-      const didDrag = dragging;
-      cleanup();
-      if (didDrag) {
-        const suppressClick = (clickEv) => {
-          clickEv.preventDefault();
-          clickEv.stopPropagation();
-        };
-        window.addEventListener('click', suppressClick, true);
-        window.setTimeout(() => {
-          window.removeEventListener('click', suppressClick, true);
-        }, 0);
-      }
-    };
-
-    candDragCleanupRef.current?.();
-    candDragCleanupRef.current = cleanup;
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-  }, []);
+  const handleCandTableMouseDown = useTableDragScroll(candTableWrapRef);
 
   // Per-account UI preferences (admin / superadmin)
   const [viewPrefs, setViewPrefs] = useState(() => {
@@ -1487,7 +1415,7 @@ const EventsPage = () => {
             <div
               ref={candTableWrapRef}
               data-tour-events="cand-table"
-              className="events-cand-drag-scroll"
+              className="rms-drag-scroll-table"
               onMouseDown={handleCandTableMouseDown}
             >
               <Table
