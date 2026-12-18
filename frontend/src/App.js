@@ -112,7 +112,7 @@ const processQueue = (error, token = null) => {
   failedQueue = [];
 };
 
-const rawVersion = process.env.REACT_APP_VERSION || 'v0.5.7';
+const rawVersion = process.env.REACT_APP_VERSION || 'v0.5.9';
 export const APP_VERSION = rawVersion.startsWith('v') ? rawVersion : `v${rawVersion}`;
 
 const forceLogout = () => {
