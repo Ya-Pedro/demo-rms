@@ -1315,6 +1315,7 @@ async def test_vacancy_edit_restrictions_hold_cancel_block_candidate_sync_and_da
                 "block_id": 20,
                 "recruiter_id": 3,
                 "open_date": (today - timedelta(days=20)).isoformat(),
+                "resume_at_customer": 1,
             },
         )
     ).json()
@@ -1331,6 +1332,7 @@ async def test_vacancy_edit_restrictions_hold_cancel_block_candidate_sync_and_da
                 "block_id": 20,
                 "recruiter_id": 3,
                 "open_date": (today - timedelta(days=20)).isoformat(),
+                "resume_at_customer": 1,
             },
         )
     ).json()

@@ -35,6 +35,7 @@ import pytest
 from fastapi_cache import FastAPICache
 from fastapi_cache.backends.inmemory import InMemoryBackend
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from auth import create_access_token, get_password_hash
@@ -601,7 +602,591 @@ async def test_e2e_api_cross_week_close_and_hold_appear_in_only_active_work():
         await engine.dispose()
 
 
+@pytest.mark.asyncio
+async def test_e2e_historical_snapshots_multi_candidates_rollbacks_rejections_and_transfers():
+    """
+    Полный сквозной E2E-тест исторических срезов «Отчётов» по неделям после:
+    1) добавления 1-го, 2-го, 3-го и 4-го параллельных кандидатов на разных неделях;
+    2) продвижения статусов на новой неделе (не должно протекать в прошлую неделю — кейс #9153!);
+    3) отказов кандидатам (Отказ от оффера / Отказ финалисту), переключения на следующего лидера,
+       закрытия через победителя с авто-отказом остальным;
+    4) ручного перевода в Hold и возврата в Открыта;
+    5) переноса кандидата с одной вакансии на другую;
+    6) legacy-записей CANDIDATE_EVENT без vacancy_card_diff (реальный кейс #9153 в БД).
+    """
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    Session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def override_db():
+        async with Session() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = override_db
+    FastAPICache.init(InMemoryBackend(), prefix="test-hist-cand-e2e", key_builder=rms_key_builder)
+
+    try:
+        async with Session() as db:
+            pwd = get_password_hash("Pass123!")
+            sa = User(email="sa@hist.test", hashed_password=pwd, full_name="Супер Админ", role=UserRole.SUPERADMIN, is_active=True)
+            rec = User(email="rec@hist.test", hashed_password=pwd, full_name="Новикова Юлия", role=UserRole.RECRUITER, is_active=True)
+            db.add_all([sa, rec])
+
+            statuses = {}
+            for name in (
+                "Открыта", "Hold", "Отмена", "Закрыта",
+                "Преоффер", "Проверка СБ", "Согласование фин условий",
+                "Оффер", "Подготовка документов", "Выход",
+            ):
+                d = Dictionary(type=DictionaryType.VACANCY_STATUS, value=name)
+                db.add(d)
+                statuses[name] = d
+
+            src_hh = Dictionary(type=DictionaryType.SOURCE, value="hh")
+            src_rec = Dictionary(type=DictionaryType.SOURCE, value="рекомендация")
+            db.add_all([src_hh, src_rec])
+            await db.commit()
+            for obj in (sa, rec, src_hh, src_rec, *statuses.values()):
+                await db.refresh(obj)
+
+        sa_hdr = {"Authorization": f"Bearer {create_access_token({'sub': sa.email, 'role': sa.role.value})}"}
+        rec_hdr = {"Authorization": f"Bearer {create_access_token({'sub': rec.email, 'role': rec.role.value})}"}
+
+        today = date.today()
+        w0_yr, w0_wk, _ = today.isocalendar()
+        d_w1 = today - timedelta(days=7)
+        w1_yr, w1_wk, _ = d_w1.isocalendar()
+        d_w2 = today - timedelta(days=14)
+        w2_yr, w2_wk, _ = d_w2.isocalendar()
+        d_open = today - timedelta(days=21)
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # Создаём вакансии (открыты 3 недели назад через SA, чтобы open_date и status_changed_at были в прошлом)
+            async def _mk_vac(name: str):
+                r = await client.post("/api/vacancies", json={
+                    "position_name": name,
+                    "status_id": statuses["Открыта"].id,
+                    "recruiter_id": rec.id,
+                    "open_date": d_open.isoformat(),
+                    "status_changed_at": d_open.isoformat(),
+                    "quantity": 1,
+                }, headers=sa_hdr)
+                assert r.status_code in (200, 201), r.text
+                body = r.json()
+                return body["id"], body["vacancy_id"]
+
+            v1_id, v1_code = await _mk_vac("Multi-Cand Vacancy")
+            v2_id, v2_code = await _mk_vac("Reject & Hold Rollback")
+            v3_id, v3_code = await _mk_vac("Transfer Source")
+            v4_id, v4_code = await _mk_vac("Transfer Target")
+            v5_id, v5_code = await _mk_vac("Backward Stage Rollback")
+            v6_id, v6_code = await _mk_vac("Case 9160 SA Manual Override")
+
+            # У свежесозданной вакансии НЕ должно быть фантомного пустого WeeklyReport!
+            v6_initial_reps = (await client.get(f"/api/reports/vacancy/{v6_id}", headers=sa_hdr)).json()["items"]
+            assert v6_initial_reps == [], f"Фантомный пустой отчёт создан при создании вакансии: {v6_initial_reps}"
+
+            # --- СЦЕНАРИЙ A: V1 — несколько кандидатов через 3 недели (W-2 -> W-1 -> W0) ---
+            # W-2: Кандидат Анна (Преоффер, 200k, hh)
+            ev_anna = (await client.post("/api/events/candidates", json={
+                "vacancy_id": v1_id,
+                "candidate_name": "Анна Преоффер",
+                "stage": "Преоффер",
+                "salary_gross": 200000,
+                "source_id": src_hh.id,
+                "event_date": d_w2.isoformat(),
+                "report_week_number": w2_wk,
+                "report_year": w2_yr,
+            }, headers=rec_hdr)).json()
+
+            # W-1: Кандидат Борис (Оффер, 280k, рекомендация, Москва) + Виктор (Проверка СБ, 220k)
+            ev_boris = (await client.post("/api/events/candidates", json={
+                "vacancy_id": v1_id,
+                "candidate_name": "Борис Оффер",
+                "stage": "Оффер",
+                "salary_gross": 280000,
+                "source_id": src_rec.id,
+                "city_text": "Москва",
+                "event_date": d_w1.isoformat(),
+                "report_week_number": w1_wk,
+                "report_year": w1_yr,
+            }, headers=rec_hdr)).json()
+
+            ev_viktor = (await client.post("/api/events/candidates", json={
+                "vacancy_id": v1_id,
+                "candidate_name": "Виктор СБ",
+                "stage": "Проверка СБ",
+                "salary_gross": 220000,
+                "event_date": d_w1.isoformat(),
+                "report_week_number": w1_wk,
+                "report_year": w1_yr,
+            }, headers=rec_hdr)).json()
+
+            # W0 (сегодня): Борис -> Оффер принят -> Выход -> Отказ от оффера -> добавлен Дмитрий -> Анна Закрыта!
+            assert (await client.patch(f"/api/events/candidates/{ev_boris['id']}", json={
+                "stage": "Оффер принят",
+                "report_week_number": w0_wk,
+                "report_year": w0_yr,
+            }, headers=rec_hdr)).status_code == 200
+
+            assert (await client.patch(f"/api/events/candidates/{ev_boris['id']}", json={
+                "stage": "Выход",
+                "exit_date": (today + timedelta(days=7)).isoformat(),
+                "report_week_number": w0_wk,
+                "report_year": w0_yr,
+            }, headers=rec_hdr)).status_code == 200
+
+            # Проверяем промежуточный срез W-1 (кейс #9153): в W-1 статус ОБЯЗАН оставаться "Оффер", не "Выход"!
+            r_v1_w1_mid = (await client.get(
+                "/api/reports/all",
+                params={"year": w1_yr, "week_number": w1_wk, "search_vacancy_id": v1_code},
+                headers=rec_hdr,
+            )).json()["items"]
+            assert len(r_v1_w1_mid) == 1
+            assert r_v1_w1_mid[0]["status_name"] == "Оффер", f"Статус из W0 протёк в W-1: {r_v1_w1_mid[0]}"
+            assert r_v1_w1_mid[0]["candidate_name"] == "Борис Оффер"
+            assert r_v1_w1_mid[0]["close_date"] is None
+            assert r_v1_w1_mid[0]["status_changed_at"] == d_w1.isoformat()
+
+            # Борис отказывается от оффера в W0 -> вакансия переключается на Виктора (Проверка СБ), НЕ в Открыта!
+            assert (await client.patch(f"/api/events/candidates/{ev_boris['id']}", json={
+                "stage": "Отказ от оффера",
+                "offer_rejection_reason": "Контроффер",
+                "report_week_number": w0_wk,
+                "report_year": w0_yr,
+            }, headers=rec_hdr)).status_code == 200
+
+            v1_now = (await client.get(f"/api/vacancies/{v1_id}", headers=rec_hdr)).json()
+            assert v1_now["status"]["value"] == "Проверка СБ"
+            assert v1_now["candidate_name"] == "Виктор СБ"
+            assert v1_now["offer_accepted_cnt"] == 0
+
+            # Добавляем 4-го кандидата Дмитрий и закрываем вакансию через Анну -> Виктор и Дмитрий авто-отказ!
+            ev_dmitry = (await client.post("/api/events/candidates", json={
+                "vacancy_id": v1_id,
+                "candidate_name": "Дмитрий Фин",
+                "stage": "Согласование фин условий",
+                "event_date": today.isoformat(),
+                "report_week_number": w0_wk,
+                "report_year": w0_yr,
+            }, headers=rec_hdr)).json()
+
+            assert (await client.patch(f"/api/events/candidates/{ev_anna['id']}", json={
+                "stage": "Закрыта",
+                "report_week_number": w0_wk,
+                "report_year": w0_yr,
+            }, headers=rec_hdr)).status_code == 200
+
+            rc_w0 = (await client.get(
+                f"/api/events/vacancies/{v1_id}/report-candidates",
+                params={"week_number": w0_wk, "year": w0_yr},
+                headers=rec_hdr,
+            )).json()["items"]
+            rc_map = {x["candidate_name"]: (x["stage"], x["offer_rejection_reason"]) for x in rc_w0}
+            assert rc_map["Анна Преоффер"][0] == "Закрыта"
+            assert rc_map["Виктор СБ"] == ("Отказ финалисту", "Выбрали другого кандидата")
+            assert rc_map["Дмитрий Фин"] == ("Отказ финалисту", "Выбрали другого кандидата")
+            assert rc_map["Борис Оффер"] == ("Отказ от оффера", "Контроффер")
+
+            # Проверяем исторические срезы V1 на ВСЕХ трёх неделях (W-2, W-1, W0) с only_active_work=true!
+            v1_w2 = (await client.get(
+                "/api/reports/all",
+                params={"year": w2_yr, "week_number": w2_wk, "search_vacancy_id": v1_code, "only_active_work": "true"},
+                headers=rec_hdr,
+            )).json()["items"]
+            assert len(v1_w2) == 1
+            assert v1_w2[0]["status_name"] == "Преоффер"
+            assert v1_w2[0]["candidate_name"] == "Анна Преоффер"
+            assert v1_w2[0]["salary_gross"] == 200000
+            assert v1_w2[0]["source_name"] == "hh"
+            assert v1_w2[0]["close_date"] is None
+            assert v1_w2[0]["total_offer_made"] == 1  # Преоффер входит в OFFER_STAGES -> Оффер сделан = 1
+            assert v1_w2[0]["total_offer_accepted"] == 0
+
+            v1_w1 = (await client.get(
+                "/api/reports/all",
+                params={"year": w1_yr, "week_number": w1_wk, "search_vacancy_id": v1_code, "only_active_work": "true"},
+                headers=rec_hdr,
+            )).json()["items"]
+            assert len(v1_w1) == 1
+            assert v1_w1[0]["status_name"] == "Оффер"
+            assert v1_w1[0]["candidate_name"] == "Борис Оффер"
+            assert v1_w1[0]["salary_gross"] == 280000
+            assert v1_w1[0]["source_name"] == "рекомендация"
+            assert v1_w1[0]["city_name"] == "Москва"
+            assert v1_w1[0]["close_date"] is None
+            assert v1_w1[0]["total_offer_made"] == 1  # Борис (Оффер=1), Виктор (Проверка СБ=0)
+            assert v1_w1[0]["total_offer_accepted"] == 0
+
+            v1_w0 = (await client.get(
+                "/api/reports/all",
+                params={"year": w0_yr, "week_number": w0_wk, "search_vacancy_id": v1_code, "only_active_work": "true"},
+                headers=rec_hdr,
+            )).json()["items"]
+            assert len(v1_w0) == 1
+            assert v1_w0[0]["status_name"] == "Закрыта"
+            assert v1_w0[0]["candidate_name"] == "Анна Преоффер"
+            assert v1_w0[0]["salary_gross"] == 200000
+            assert v1_w0[0]["close_date"] == today.isoformat()
+            assert v1_w0[0]["total_offer_made"] == 1  # Дмитрий (Фин условия=1), Анна уже засчитана на W-2!
+            assert v1_w0[0]["total_offer_accepted"] == 1
+
+            # --- СЦЕНАРИЙ B: V2 — отказ единственному финалисту -> Открыта -> Hold -> возврат в Открыта ---
+            ev_elena = (await client.post("/api/events/candidates", json={
+                "vacancy_id": v2_id,
+                "candidate_name": "Елена СБ",
+                "stage": "Проверка СБ",
+                "event_date": d_w1.isoformat(),
+                "report_week_number": w1_wk,
+                "report_year": w1_yr,
+            }, headers=rec_hdr)).json()
+
+            # Пока активный кандидат Елена на вакансии, рекрутер НЕ может вручную поставить Hold / Открыта / Отмена
+            for forbidden_st in ("Hold", "Открыта", "Отмена"):
+                r_forb = await client.patch(f"/api/vacancies/{v2_id}", json={
+                    "status_id": statuses[forbidden_st].id,
+                }, headers=rec_hdr)
+                assert r_forb.status_code == 400, f"Ожидали 400 при ручной смене на {forbidden_st}: {r_forb.text}"
+
+            # В W0: отказ финалисту -> вакансия возвращается в Открыта -> затем Hold -> затем возврат с Hold в Открыта
+            assert (await client.patch(f"/api/events/candidates/{ev_elena['id']}", json={
+                "stage": "Отказ финалисту",
+                "offer_rejection_reason": "Не прошел проверку СБ",
+                "report_week_number": w0_wk,
+                "report_year": w0_yr,
+            }, headers=rec_hdr)).status_code == 200
+
+            assert (await client.patch(f"/api/vacancies/{v2_id}", json={
+                "status_id": statuses["Hold"].id,
+            }, headers=rec_hdr)).status_code == 200
+
+            assert (await client.patch(f"/api/vacancies/{v2_id}", json={
+                "status_id": statuses["Открыта"].id,
+            }, headers=rec_hdr)).status_code == 200
+
+            # На W-1 V2 всё ещё "Проверка СБ" / "Елена СБ", без причины отказа!
+            v2_w1 = (await client.get(
+                "/api/reports/all",
+                params={"year": w1_yr, "week_number": w1_wk, "search_vacancy_id": v2_code, "only_active_work": "true"},
+                headers=rec_hdr,
+            )).json()["items"]
+            assert len(v2_w1) == 1
+            assert v2_w1[0]["status_name"] == "Проверка СБ"
+            assert v2_w1[0]["candidate_name"] == "Елена СБ"
+            assert not v2_w1[0]["finalist_rejection_reason"]
+            assert v2_w1[0]["total_offer_made"] == 0  # Проверка СБ без флага is_offer -> Оффер сделан = 0
+
+            # На W0 V2 в "Только с движениями" как Открыта, candidate_name=None, причина отказа записана!
+            v2_w0 = (await client.get(
+                "/api/reports/all",
+                params={"year": w0_yr, "week_number": w0_wk, "search_vacancy_id": v2_code, "only_active_work": "true"},
+                headers=rec_hdr,
+            )).json()["items"]
+            assert len(v2_w0) == 1
+            assert v2_w0[0]["status_name"] == "Открыта"
+            assert not v2_w0[0]["candidate_name"]
+            assert v2_w0[0]["finalist_rejection_reason"] == "Не прошел проверку СБ"
+
+            # --- СЦЕНАРИЙ C: Перенос кандидата Олег в W0 с V3 на V4 ---
+            ev_oleg = (await client.post("/api/events/candidates", json={
+                "vacancy_id": v3_id,
+                "candidate_name": "Олег Перенос",
+                "stage": "Оффер",
+                "salary_gross": 250000,
+                "event_date": d_w1.isoformat(),
+                "report_week_number": w1_wk,
+                "report_year": w1_yr,
+            }, headers=rec_hdr)).json()
+
+            assert (await client.patch(f"/api/events/candidates/{ev_oleg['id']}", json={
+                "vacancy_id": v4_id,
+                "report_week_number": w0_wk,
+                "report_year": w0_yr,
+            }, headers=rec_hdr)).status_code == 200
+
+            # В W-1: V3 всё ещё "Оффер" / "Олег Перенос", а V4 — "Открыта" / None!
+            v3_w1 = (await client.get(
+                "/api/reports/all",
+                params={"year": w1_yr, "week_number": w1_wk, "search_vacancy_id": v3_code},
+                headers=rec_hdr,
+            )).json()["items"]
+            v4_w1 = (await client.get(
+                "/api/reports/all",
+                params={"year": w1_yr, "week_number": w1_wk, "search_vacancy_id": v4_code},
+                headers=rec_hdr,
+            )).json()["items"]
+            assert v3_w1[0]["status_name"] == "Оффер" and v3_w1[0]["candidate_name"] == "Олег Перенос"
+            assert v4_w1[0]["status_name"] == "Открыта" and not v4_w1[0]["candidate_name"]
+
+            # В W0: V3 откатилась в Открыта, а V4 стала Оффер / Олег Перенос!
+            v3_w0 = (await client.get(
+                "/api/reports/all",
+                params={"year": w0_yr, "week_number": w0_wk, "search_vacancy_id": v3_code},
+                headers=rec_hdr,
+            )).json()["items"]
+            v4_w0 = (await client.get(
+                "/api/reports/all",
+                params={"year": w0_yr, "week_number": w0_wk, "search_vacancy_id": v4_code},
+                headers=rec_hdr,
+            )).json()["items"]
+            assert v3_w0[0]["status_name"] == "Открыта" and not v3_w0[0]["candidate_name"]
+            assert v4_w0[0]["status_name"] == "Оффер" and v4_w0[0]["candidate_name"] == "Олег Перенос"
+
+            # --- СЦЕНАРИЙ E: Откаты этапов назад (Согласование фин условий -> Оффер принят -> Выход -> откат на Оффер -> Закрыта -> Отказ финалисту) ---
+            ev_maria = (await client.post("/api/events/candidates", json={
+                "vacancy_id": v5_id,
+                "candidate_name": "Мария Откат",
+                "stage": "Согласование фин условий",
+                "salary_gross": 190000,
+                "event_date": d_w1.isoformat(),
+                "report_week_number": w1_wk,
+                "report_year": w1_yr,
+            }, headers=rec_hdr)).json()
+
+            # W0: Оффер принят -> Выход (с датой выхода) -> откат обратно на Оффер (offer_accepted=0, close_date=None)
+            assert (await client.patch(f"/api/events/candidates/{ev_maria['id']}", json={
+                "stage": "Оффер принят",
+                "report_week_number": w0_wk,
+                "report_year": w0_yr,
+            }, headers=rec_hdr)).status_code == 200
+            assert (await client.patch(f"/api/events/candidates/{ev_maria['id']}", json={
+                "stage": "Выход",
+                "exit_date": (today + timedelta(days=5)).isoformat(),
+                "report_week_number": w0_wk,
+                "report_year": w0_yr,
+            }, headers=rec_hdr)).status_code == 200
+
+            v5_exit = (await client.get(f"/api/vacancies/{v5_id}", headers=rec_hdr)).json()
+            assert v5_exit["status"]["value"] == "Выход"
+            assert v5_exit["offer_accepted_cnt"] == 1
+            assert v5_exit["close_date"] == (today + timedelta(days=5)).isoformat()
+
+            # Откатываем назад: Выход -> Оффер (с очисткой exit_date)
+            assert (await client.patch(f"/api/events/candidates/{ev_maria['id']}", json={
+                "stage": "Оффер",
+                "exit_date": None,
+                "report_week_number": w0_wk,
+                "report_year": w0_yr,
+            }, headers=rec_hdr)).status_code == 200
+            v5_back = (await client.get(f"/api/vacancies/{v5_id}", headers=rec_hdr)).json()
+            assert v5_back["status"]["value"] == "Оффер"
+            assert v5_back["offer_accepted_cnt"] == 0
+            assert v5_back["close_date"] is None
+
+            # Снова закрываем, а затем откатываем в Отказ финалисту (по ТЗ: offer_made=1 ОСТАЁТСЯ, offer_accepted=0!)
+            assert (await client.patch(f"/api/events/candidates/{ev_maria['id']}", json={
+                "stage": "Закрыта",
+                "report_week_number": w0_wk,
+                "report_year": w0_yr,
+            }, headers=rec_hdr)).status_code == 200
+            assert (await client.patch(f"/api/events/candidates/{ev_maria['id']}", json={
+                "stage": "Отказ финалисту",
+                "offer_rejection_reason": "Отмена потребности",
+                "report_week_number": w0_wk,
+                "report_year": w0_yr,
+            }, headers=rec_hdr)).status_code == 200
+
+            v5_final = (await client.get(f"/api/vacancies/{v5_id}", headers=rec_hdr)).json()
+            assert v5_final["status"]["value"] == "Открыта"
+            assert v5_final["candidate_name"] is None
+            assert v5_final["close_date"] is None
+            assert v5_final["offer_accepted_cnt"] == 0
+            assert v5_final["finalist_rejection_reason"] == "Отмена потребности"
+            async with Session() as db:
+                db_v5 = (await db.execute(select(Vacancy).where(Vacancy.id == v5_id))).scalar_one()
+                assert db_v5.offer_made == 1  # Оффер сделан НЕ списывается при отказе!
+                assert db_v5.offer_accepted_cnt == 0
+
+            # Исторический срез V5 на W-1: Согласование фин условий / Мария Откат / offer_made=1 / без причины отказа!
+            v5_w1 = (await client.get(
+                "/api/reports/all",
+                params={"year": w1_yr, "week_number": w1_wk, "search_vacancy_id": v5_code, "only_active_work": "true"},
+                headers=rec_hdr,
+            )).json()["items"]
+            assert len(v5_w1) == 1
+            assert v5_w1[0]["status_name"] == "Согласование фин условий"
+            assert v5_w1[0]["candidate_name"] == "Мария Откат"
+            assert v5_w1[0]["salary_gross"] == 190000
+            assert not v5_w1[0]["finalist_rejection_reason"]
+            assert v5_w1[0]["close_date"] is None
+            assert v5_w1[0]["total_offer_made"] == 1
+            assert v5_w1[0]["total_offer_accepted"] == 0
+
+            # Исторический срез V5 на W0: Открыта / None / Отмена потребности / offer_made=0 / offer_accepted=0!
+            v5_w0 = (await client.get(
+                "/api/reports/all",
+                params={"year": w0_yr, "week_number": w0_wk, "search_vacancy_id": v5_code, "only_active_work": "true"},
+                headers=rec_hdr,
+            )).json()["items"]
+            assert len(v5_w0) == 1
+            assert v5_w0[0]["status_name"] == "Открыта"
+            assert not v5_w0[0]["candidate_name"]
+            assert v5_w0[0]["finalist_rejection_reason"] == "Отмена потребности"
+            assert v5_w0[0]["close_date"] is None
+            assert v5_w0[0]["total_offer_made"] == 0
+            assert v5_w0[0]["total_offer_accepted"] == 0
+
+            # --- СЦЕНАРИЙ F: Кейс #9160 (новый + legacy): Открыта в W-1 -> Преоффер в W0 -> SA вручную возвращает в Открыта в W0 ---
+            # 1) Новый поток (с vacancy_card_diff):
+            assert (await client.post("/api/events/candidates", json={
+                "vacancy_id": v6_id,
+                "candidate_name": "аа",
+                "stage": "Преоффер",
+                "event_date": today.isoformat(),
+                "report_week_number": w0_wk,
+                "report_year": w0_yr,
+            }, headers=sa_hdr)).status_code == 201
+
+            # До ручного отката: W-1 ОБЯЗАН быть Открыта (не Преоффер!), W0 = Преоффер
+            v6_w1_pre = (await client.get(
+                "/api/reports/all",
+                params={"year": w1_yr, "week_number": w1_wk, "search_vacancy_id": v6_code},
+                headers=sa_hdr,
+            )).json()["items"]
+            assert len(v6_w1_pre) == 1
+            assert v6_w1_pre[0]["status_name"] == "Открыта"
+            assert not v6_w1_pre[0]["candidate_name"]
+
+            # SA вручную меняет статус Преоффер -> Открыта в редактировании вакансии на W0
+            assert (await client.patch(f"/api/vacancies/{v6_id}", json={
+                "status_id": statuses["Открыта"].id,
+            }, headers=sa_hdr)).status_code == 200
+
+            # После ручного отката: W-1 ВСЁ ЕЩЁ Открыта (не Преоффер!), W0 = Открыта!
+            v6_w1_post = (await client.get(
+                "/api/reports/all",
+                params={"year": w1_yr, "week_number": w1_wk, "search_vacancy_id": v6_code},
+                headers=sa_hdr,
+            )).json()["items"]
+            assert len(v6_w1_post) == 1
+            assert v6_w1_post[0]["status_name"] == "Открыта", f"Кейс #9160 (new): W-1 сломан: {v6_w1_post[0]}"
+            assert not v6_w1_post[0]["candidate_name"]
+            assert v6_w1_post[0]["status_changed_at"] == d_open.isoformat()
+
+            v6_w0_post = (await client.get(
+                "/api/reports/all",
+                params={"year": w0_yr, "week_number": w0_wk, "search_vacancy_id": v6_code},
+                headers=sa_hdr,
+            )).json()["items"]
+            assert len(v6_w0_post) == 1
+            assert v6_w0_post[0]["status_name"] == "Открыта"
+
+            # 2) Legacy-копия #9160 (без vacancy_card_diff, как сейчас в проде на spb):
+            async with Session() as db:
+                v_9160 = Vacancy(
+                    vacancy_id="9160L",
+                    position_name="Legacy 9160 Copy",
+                    status_id=statuses["Открыта"].id,
+                    recruiter_id=rec.id,
+                    open_date=d_w1,
+                    status_changed_at=today,
+                    candidate_name="аа",
+                )
+                db.add(v_9160)
+                await db.flush()
+                db.add_all([
+                    VacancyHistory(
+                        vacancy_id=v_9160.id, user_id=sa.id, action_type="CREATE",
+                        created_at=datetime(d_w1.year, d_w1.month, d_w1.day, 15, 58, tzinfo=timezone.utc),
+                        status_name_snapshot="Открыта",
+                        changes=json.dumps({
+                            "Статус вакансии": {"old": "—", "new": "Открыта"},
+                            "Дата изменения статуса": {"old": "—", "new": d_w1.strftime("%d.%m.%Y")},
+                        }, ensure_ascii=False),
+                    ),
+                    VacancyHistory(
+                        vacancy_id=v_9160.id, user_id=sa.id, action_type="CANDIDATE_EVENT",
+                        created_at=datetime(today.year, today.month, today.day, 7, 29, tzinfo=timezone.utc),
+                        status_name_snapshot="Преоффер", candidate_name_snapshot="аа",
+                        context_snapshot=json.dumps({
+                            "status_id": statuses["Преоффер"].id,
+                            "status_name": "Открыта",
+                            "candidate_name": "аа",
+                        }, ensure_ascii=False),
+                        changes=json.dumps({
+                            "Кандидат": {"old": "—", "new": "аа"},
+                            "Этап": {"old": "—", "new": "Преоффер"},
+                            "Дата события": {"old": "—", "new": today.strftime("%d.%m.%Y")},
+                        }, ensure_ascii=False),
+                    ),
+                    VacancyHistory(
+                        vacancy_id=v_9160.id, user_id=sa.id, action_type="UPDATE",
+                        created_at=datetime(today.year, today.month, today.day, 7, 34, tzinfo=timezone.utc),
+                        status_name_snapshot="Открыта", candidate_name_snapshot="аа",
+                        changes=json.dumps({
+                            "Статус вакансии": {"old": "Преоффер", "new": "Открыта"},
+                        }, ensure_ascii=False),
+                    ),
+                ])
+                await db.commit()
+
+            leg9160_w1 = (await client.get(
+                "/api/reports/all",
+                params={"year": w1_yr, "week_number": w1_wk, "search_vacancy_id": "9160L"},
+                headers=sa_hdr,
+            )).json()["items"]
+            assert len(leg9160_w1) == 1
+            assert leg9160_w1[0]["status_name"] == "Открыта", f"Кейс #9160 (legacy): W-1 сломан: {leg9160_w1[0]}"
+            assert not leg9160_w1[0]["candidate_name"]
+            assert leg9160_w1[0]["status_changed_at"] == d_w1.isoformat()
+
+            # --- СЦЕНАРИЙ D: Legacy CANDIDATE_EVENT без vacancy_card_diff (реальная копия #9153) ---
+            async with Session() as db:
+                v_leg = Vacancy(
+                    vacancy_id="9153L",
+                    position_name="Legacy 9153 Copy",
+                    status_id=statuses["Выход"].id,
+                    recruiter_id=rec.id,
+                    open_date=d_open,
+                    status_changed_at=today,
+                    candidate_name="Те ст",
+                )
+                db.add(v_leg)
+                await db.flush()
+                db.add_all([
+                    VacancyHistory(
+                        vacancy_id=v_leg.id, user_id=rec.id, action_type="CANDIDATE_EVENT",
+                        created_at=datetime(d_w1.year, d_w1.month, d_w1.day, 15, 0, tzinfo=timezone.utc),
+                        status_name_snapshot="Оффер принят", candidate_name_snapshot="Те ст",
+                        context_snapshot=json.dumps({"status_id": statuses["Выход"].id, "status_name": "Открыта", "candidate_name": "Те ст"}, ensure_ascii=False),
+                        changes=json.dumps({"Кандидат": {"old": "—", "new": "Те ст"}, "Этап": {"old": "—", "new": "Оффер принят"}, "Дата события": {"old": "—", "new": d_w1.strftime("%d.%m.%Y")}}, ensure_ascii=False),
+                    ),
+                    VacancyHistory(
+                        vacancy_id=v_leg.id, user_id=rec.id, action_type="CANDIDATE_EVENT",
+                        created_at=datetime(today.year, today.month, today.day, 7, 22, tzinfo=timezone.utc),
+                        status_name_snapshot="Отказ финалисту", candidate_name_snapshot="Ив",
+                        context_snapshot=json.dumps({"status_id": statuses["Подготовка документов"].id, "status_name": "Выход", "candidate_name": "Ив", "salary_gross": 200000}, ensure_ascii=False),
+                        changes=json.dumps({"Этап": {"old": "Выход", "new": "Отказ финалисту"}, "Причина отказа финалисту": {"old": "—", "new": "Отмена потребности"}}, ensure_ascii=False),
+                    ),
+                    VacancyHistory(
+                        vacancy_id=v_leg.id, user_id=rec.id, action_type="CANDIDATE_EVENT",
+                        created_at=datetime(today.year, today.month, today.day, 7, 24, tzinfo=timezone.utc),
+                        status_name_snapshot="Выход", candidate_name_snapshot="Те ст",
+                        context_snapshot=json.dumps({"status_id": statuses["Выход"].id, "status_name": "Подготовка документов", "candidate_name": "Те ст"}, ensure_ascii=False),
+                        changes=json.dumps({"Этап": {"old": "Оффер принят", "new": "Выход"}}, ensure_ascii=False),
+                    ),
+                ])
+                await db.commit()
+
+            leg_w1 = (await client.get(
+                "/api/reports/all",
+                params={"year": w1_yr, "week_number": w1_wk, "search_vacancy_id": "9153L"},
+                headers=rec_hdr,
+            )).json()["items"]
+            assert len(leg_w1) == 1
+            assert leg_w1[0]["status_name"] == "Выход"
+            assert leg_w1[0]["candidate_name"] == "Ив"
+            assert leg_w1[0]["salary_gross"] == 200000
+            assert leg_w1[0]["status_changed_at"] == d_w1.isoformat()
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()
+
+
 if __name__ == "__main__":
     asyncio.run(test_only_active_work_includes_status_changes_and_closures_across_all_modes())
     asyncio.run(test_e2e_api_cross_week_close_and_hold_appear_in_only_active_work())
+    asyncio.run(test_e2e_historical_snapshots_multi_candidates_rollbacks_rejections_and_transfers())
     print("REPORTS MOVEMENTS FILTER TESTS PASSED 100%!")

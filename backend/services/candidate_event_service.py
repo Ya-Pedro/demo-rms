@@ -493,6 +493,67 @@ def _is_internal_transfer_source(source_name: Optional[str]) -> bool:
     return "внутренний перевод" in str(source_name).strip().lower()
 
 
+def _resolve_candidate_action_date(
+    req_week: Optional[int],
+    req_year: Optional[int],
+    explicit_date: Optional[date] = None,
+) -> date:
+    """
+    Определяет дату действия для исторического среза отчётов и status_changed_at:
+    - если явно передана event_date -> используем её;
+    - если передана отчётная неделя отличная от текущей -> конец прошлой недели (или начало будущей);
+    - иначе -> сегодняшняя локальная дата.
+    """
+    if explicit_date is not None:
+        return explicit_date
+    today = local_today()
+    if req_week and req_year:
+        cur_iso = today.isocalendar()
+        if int(cur_iso[0]) == int(req_year) and int(cur_iso[1]) == int(req_week):
+            return today
+        wk_start = _iso_week_monday(int(req_year), int(req_week))
+        wk_end = wk_start + timedelta(days=6)
+        return wk_end if wk_end < today else wk_start
+    return today
+
+
+def _snapshot_vacancy_card_for_history(vacancy: Optional[Vacancy]) -> dict[str, str]:
+    """Снимок полей карточки вакансии в метках HIST_LABEL_TO_SPEC для точного исторического отката."""
+    if vacancy is None:
+        return {}
+
+    def _fmt_d(val: Any) -> str:
+        return val.strftime("%d.%m.%Y") if val else "—"
+
+    city_val = _parse_snap_str(vacancy.city_text) or _safe_rel_attr(vacancy, "city", "value") or "—"
+    return {
+        "Статус вакансии": _safe_rel_attr(vacancy, "status", "value") or "—",
+        "Дата изменения статуса": _fmt_d(vacancy.status_changed_at),
+        "Дата закрытия": _fmt_d(vacancy.close_date),
+        "ФИО кандидата": _parse_snap_str(vacancy.candidate_name) or "—",
+        "Компания кандидата": _parse_snap_str(vacancy.candidate_company) or "—",
+        "Источник найма": _safe_rel_attr(vacancy, "source", "value") or "—",
+        "Внутренний перевод": _safe_rel_attr(vacancy, "internal_transfer", "value") or "—",
+        "Зарплата (Gross)": str(vacancy.salary_gross) if vacancy.salary_gross is not None else "—",
+        "ФИО рекомендателя": _parse_snap_str(vacancy.recommender_name) or "—",
+        "Город": city_val,
+        "Причина отказа от оффера": _parse_snap_str(vacancy.offer_rejection_reason) or "—",
+        "Причина отказа финалисту": _parse_snap_str(vacancy.finalist_rejection_reason) or "—",
+        "Комментарий": _parse_snap_str(vacancy.comment) or "—",
+    }
+
+
+def _build_vacancy_card_diff(
+    before: dict[str, str],
+    after: dict[str, str],
+) -> dict[str, dict[str, str]]:
+    return {
+        label: {"old": before.get(label, "—"), "new": after.get(label, "—")}
+        for label in after
+        if before.get(label, "—") != after.get(label, "—")
+    }
+
+
 class CandidateEventService:
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -513,16 +574,23 @@ class CandidateEventService:
             select(Vacancy)
             .options(
                 selectinload(Vacancy.status),
+                selectinload(Vacancy.level),
                 selectinload(Vacancy.it_role),
                 selectinload(Vacancy.project),
                 selectinload(Vacancy.block),
                 selectinload(Vacancy.admin_manager),
+                selectinload(Vacancy.team_lead),
                 selectinload(Vacancy.source),
                 selectinload(Vacancy.internal_transfer),
+                selectinload(Vacancy.replacement_type),
+                selectinload(Vacancy.employment_type),
+                selectinload(Vacancy.feasibility),
+                selectinload(Vacancy.city),
                 selectinload(Vacancy.recruiter),
                 selectinload(Vacancy.co_recruiter),
             )
             .where(Vacancy.id == vacancy_id)
+            .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 
@@ -975,11 +1043,7 @@ class CandidateEventService:
         if active_events:
             pref_id = trigger_event.id if (trigger_event and trigger_event.vacancy_id == vacancy.id) else None
             leader = max(active_events, key=lambda e: _candidate_priority_key(e, preferred_event_id=pref_id))
-            eff_status_date = (
-                status_change_date
-                if (trigger_event and leader.id == trigger_event.id and status_change_date)
-                else (leader.event_date or local_today())
-            )
+            eff_status_date = status_change_date or leader.event_date or local_today()
             vacancy.candidate_name = leader.candidate_name
             vacancy.candidate_company = leader.candidate_company
             vacancy.source_id = leader.source_id
@@ -1043,7 +1107,7 @@ class CandidateEventService:
             open_status_id = await self._resolve_open_status_id()
             if open_status_id and vacancy.status_id != open_status_id:
                 vacancy.status_id = open_status_id
-                vacancy.status_changed_at = local_today()
+                vacancy.status_changed_at = status_change_date or local_today()
         return None
 
     async def _auto_reject_other_active_candidates(
@@ -1107,16 +1171,25 @@ class CandidateEventService:
                 user=current_user,
                 is_update=True,
                 old_fields=old_fields,
+                extra_context={
+                    "action_date": _resolve_candidate_action_date(action_week, action_year).isoformat(),
+                },
             )
 
         await self.db.flush()
         return affected_weeks
 
-    async def _restore_vacancy_from_remaining_events(self, vacancy: Vacancy) -> None:
+    async def _restore_vacancy_from_remaining_events(
+        self,
+        vacancy: Vacancy,
+        *,
+        status_change_date: Optional[date] = None,
+    ) -> None:
         """Восстанавливает карточку вакансии после переноса кандидата на другую вакансию."""
         await self._sync_vacancy_card_from_all_events(
             vacancy,
             trigger_event=None,
+            status_change_date=status_change_date,
             force_open_if_empty=False,
         )
 
@@ -1579,6 +1652,7 @@ class CandidateEventService:
         self.db.add(event)
         await self.db.flush()
 
+        before_card = _snapshot_vacancy_card_for_history(vacancy)
         extra_weeks_to_sync: set[tuple[int, int]] = set()
         if payload.sync_vacancy_card:
             if stage == "Закрыта":
@@ -1607,11 +1681,17 @@ class CandidateEventService:
         from services.vacancy_history_service import VacancyHistoryService
         hist = VacancyHistoryService(self.db)
         vacancy_reloaded = await self.load_vacancy_full(vacancy.id)
+        after_card = _snapshot_vacancy_card_for_history(vacancy_reloaded or vacancy)
+        card_diff = _build_vacancy_card_diff(before_card, after_card) if payload.sync_vacancy_card else {}
+        create_extra_ctx: dict[str, Any] = {"action_date": ev_date.isoformat()}
+        if card_diff:
+            create_extra_ctx["vacancy_card_diff"] = card_diff
         await hist.record_candidate_event(
             vacancy=vacancy_reloaded or vacancy,
             event=event,
             user=current_user,
             is_update=False,
+            extra_context=create_extra_ctx,
         )
 
         await self.db.commit()
@@ -1645,6 +1725,7 @@ class CandidateEventService:
         from services.vacancy_history_service import VacancyHistoryService
         old_fields = VacancyHistoryService.build_candidate_event_fields(event)
         old_vacancy_id = event.vacancy_id
+        old_event_date = event.event_date
         old_week = int(event.week_number)
         old_year = int(event.year)
         old_stage = event.stage
@@ -1818,10 +1899,25 @@ class CandidateEventService:
 
         await self.db.flush()
 
+        before_old_card = _snapshot_vacancy_card_for_history(old_vacancy)
+        before_new_card = _snapshot_vacancy_card_for_history(new_vacancy)
+        effective_action_date = _resolve_candidate_action_date(
+            req_report_week,
+            req_report_year,
+            explicit_date=(
+                event.event_date
+                if ("event_date" in update_data and event.event_date != old_event_date)
+                else None
+            ),
+        )
+
         # Если кандидат перенесён с другой вакансии — откатываем старую вакансию и все затронутые недели её отчётов
         if transferred and old_vacancy is not None:
             _apply_comment_to_vacancy(old_vacancy, None, old_comment=old_comment)
-            await self._restore_vacancy_from_remaining_events(old_vacancy)
+            await self._restore_vacancy_from_remaining_events(
+                old_vacancy,
+                status_change_date=effective_action_date,
+            )
             old_vac_weeks = {
                 wk
                 for wk in ((old_week, old_year), old_made_wk, old_acc_wk, old_rej_wk)
@@ -1840,10 +1936,22 @@ class CandidateEventService:
 
             hist_old = VacancyHistoryService(self.db)
             new_vac_label = f"#{new_vacancy.vacancy_id or new_vacancy.id} {new_vacancy.position_name}" if new_vacancy else "—"
+            old_vacancy_reloaded = await self.load_vacancy_full(old_vacancy.id) or old_vacancy
+            old_card_diff = _build_vacancy_card_diff(
+                before_old_card,
+                _snapshot_vacancy_card_for_history(old_vacancy_reloaded),
+            )
+            old_extra_ctx: dict[str, Any] = {
+                "candidate_name": event.candidate_name,
+                "event_id": event.id,
+                "action_date": effective_action_date.isoformat(),
+            }
+            if old_card_diff:
+                old_extra_ctx["vacancy_card_diff"] = old_card_diff
             old_snap = await hist_old._snapshot_kwargs(
                 old_vacancy.id,
-                vacancy=await self.load_vacancy_full(old_vacancy.id) or old_vacancy,
-                extra={"candidate_name": event.candidate_name, "event_id": event.id},
+                vacancy=old_vacancy_reloaded,
+                extra=old_extra_ctx,
             )
             self.db.add(
                 VacancyHistory(
@@ -1874,9 +1982,7 @@ class CandidateEventService:
             await self._sync_vacancy_card_from_all_events(
                 vacancy,
                 trigger_event=event,
-                status_change_date=(
-                    event.event_date if "event_date" in update_data else local_today()
-                ),
+                status_change_date=effective_action_date,
             )
             if transferred:
                 _apply_comment_to_vacancy(vacancy, event.comment, old_comment=None)
@@ -1917,6 +2023,17 @@ class CandidateEventService:
 
         hist = VacancyHistoryService(self.db)
         vacancy_reloaded = await self.load_vacancy_full(vacancy.id) if vacancy else None
+        new_card_diff = (
+            _build_vacancy_card_diff(
+                before_new_card,
+                _snapshot_vacancy_card_for_history(vacancy_reloaded or vacancy),
+            )
+            if (sync_card and vacancy is not None)
+            else {}
+        )
+        upd_extra_ctx: dict[str, Any] = {"action_date": effective_action_date.isoformat()}
+        if new_card_diff:
+            upd_extra_ctx["vacancy_card_diff"] = new_card_diff
         if transferred:
             new_vac_label = f"#{vacancy.vacancy_id or vacancy.id} {vacancy.position_name}" if vacancy else "—"
             old_fields["Вакансия"] = old_vac_label
@@ -1927,6 +2044,7 @@ class CandidateEventService:
                 is_update=True,
                 old_fields=old_fields,
                 extra_changes={"Вакансия": {"old": old_vac_label, "new": new_vac_label}},
+                extra_context=upd_extra_ctx,
             )
         else:
             await hist.record_candidate_event(
@@ -1935,6 +2053,7 @@ class CandidateEventService:
                 user=current_user,
                 is_update=True,
                 old_fields=old_fields,
+                extra_context=upd_extra_ctx,
             )
 
         await self.db.commit()

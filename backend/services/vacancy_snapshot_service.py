@@ -447,6 +447,7 @@ async def reconstruct_vacancy_snapshots(
                 VacancyHistory.vacancy_id,
                 VacancyHistory.action_type,
                 VacancyHistory.changes,
+                VacancyHistory.context_snapshot,
                 VacancyHistory.created_at,
             )
             .where(
@@ -458,7 +459,7 @@ async def reconstruct_vacancy_snapshots(
     ).all()
 
     events_by_vac: dict[int, dict[str, list[tuple]]] = defaultdict(lambda: defaultdict(list))
-    cand_close_events_by_vac: dict[int, list[tuple]] = defaultdict(list)
+    legacy_cand_events_by_vac: dict[int, list[tuple]] = defaultdict(list)
     for hr in hist_rows:
         if not hr.changes:
             continue
@@ -469,23 +470,54 @@ async def reconstruct_vacancy_snapshots(
         if not isinstance(ch_dict, dict):
             continue
         if hr.action_type == "CANDIDATE_EVENT":
-            stage_ch = ch_dict.get("Этап")
-            if isinstance(stage_ch, dict) and _hist_to_raw(stage_ch.get("new")) == "Закрыта":
+            ctx_dict: dict[str, Any] = {}
+            if hr.context_snapshot:
+                try:
+                    parsed_ctx = (
+                        json.loads(hr.context_snapshot)
+                        if isinstance(hr.context_snapshot, str)
+                        else hr.context_snapshot
+                    )
+                    if isinstance(parsed_ctx, dict):
+                        ctx_dict = parsed_ctx
+                except Exception:
+                    ctx_dict = {}
+
+            cand_ev_date = (
+                _parse_hist_date(str(ctx_dict["action_date"]))
+                if ctx_dict.get("action_date")
+                else None
+            )
+            if cand_ev_date is None:
                 ev_dt_ch = ch_dict.get("Дата события")
-                cand_ev_date = (
-                    _parse_hist_date(_hist_to_raw(ev_dt_ch.get("new")))
-                    if isinstance(ev_dt_ch, dict)
-                    else None
-                )
-                if cand_ev_date is None:
-                    cand_ev_date = _resolve_history_event_date(hr.action_type, ch_dict, hr.created_at)
-                if cand_ev_date is not None:
-                    cand_close_events_by_vac[hr.vacancy_id].append((
+                if isinstance(ev_dt_ch, dict) and ev_dt_ch.get("new"):
+                    cand_ev_date = _parse_hist_date(_hist_to_raw(ev_dt_ch.get("new")))
+            if cand_ev_date is None:
+                cand_ev_date = _resolve_history_event_date(hr.action_type, ch_dict, hr.created_at)
+            if cand_ev_date is None:
+                continue
+
+            card_diff = ctx_dict.get("vacancy_card_diff")
+            if isinstance(card_diff, dict):
+                for label, ch in card_diff.items():
+                    if label not in HIST_LABEL_TO_SPEC or not isinstance(ch, dict):
+                        continue
+                    events_by_vac[hr.vacancy_id][label].append((
                         cand_ev_date,
                         hr.created_at or datetime.min.replace(tzinfo=timezone.utc),
                         hr.id,
-                        _hist_to_raw(stage_ch.get("old")),
+                        hr.action_type,
+                        _hist_to_raw(ch.get("old")),
+                        _hist_to_raw(ch.get("new")),
                     ))
+            else:
+                legacy_cand_events_by_vac[hr.vacancy_id].append((
+                    cand_ev_date,
+                    hr.created_at or datetime.min.replace(tzinfo=timezone.utc),
+                    hr.id,
+                    ctx_dict,
+                    ch_dict,
+                ))
             continue
         ev_date = _resolve_history_event_date(hr.action_type, ch_dict, hr.created_at)
         if ev_date is None:
@@ -598,36 +630,118 @@ async def reconstruct_vacancy_snapshots(
                 else:
                     row[id_key] = None
 
-        # Если вакансия была закрыта через карточку кандидата (CANDIDATE_EVENT) уже ПОСЛЕ cutoff_date,
-        # откатываем её статус на этап до закрытия, чтобы она не выпадала из отчёта за прошлый период.
-        st_updates_after = [
-            e for e in vac_events.get("Статус вакансии", [])
-            if e[0] > cutoff_date and e[3] != "CREATE"
+        # Fallback для исторических записей CANDIDATE_EVENT, созданных до появления vacancy_card_diff:
+        # если после cutoff_date были изменения этапов финалистов без diff-а карточки вакансии,
+        # восстанавливаем статус, дату изменения статуса, дату закрытия и кандидата на cutoff_date.
+        legacy_evs = sorted(
+            legacy_cand_events_by_vac.get(v.id, []),
+            key=lambda e: (e[0], e[1], e[2]),
+        )
+        legacy_after = [
+            e for e in legacy_evs
+            if e[0] > cutoff_date and isinstance(e[4].get("Этап"), dict)
         ]
-        if row.get("status_name") == "Закрыта" and not st_updates_after:
-            close_evs = sorted(
-                cand_close_events_by_vac.get(v.id, []),
-                key=lambda e: (e[0], e[1], e[2]),
+        if legacy_after:
+            first_leg = legacy_after[0]
+            first_leg_ctx = first_leg[3]
+            first_leg_ch = first_leg[4]
+            legacy_before = [e for e in legacy_evs if e[0] <= cutoff_date]
+            st_dtype = DictionaryType.VACANCY_STATUS.value
+
+            st_after_exact = [
+                e for e in vac_events.get("Статус вакансии", [])
+                if e[0] > cutoff_date and e[3] != "CREATE"
+            ]
+            has_earlier_exact_status = bool(
+                st_after_exact
+                and min(st_after_exact, key=lambda e: (e[0], e[1], e[2]))[:3] <= first_leg[:3]
             )
-            if close_evs and all(e[0] > cutoff_date for e in close_evs):
-                first_close_after = close_evs[0]
-                prev_stage = first_close_after[3]
-                st_dtype = DictionaryType.VACANCY_STATUS.value
-                fallback_status = None
-                if prev_stage:
-                    if (st_dtype, prev_stage) in dict_exact or (st_dtype, prev_stage.lower()) in dict_lower:
-                        fallback_status = prev_stage
-                if not fallback_status:
-                    fallback_status = "Открыта"
-                row["status_name"] = fallback_status
+            if not has_earlier_exact_status:
+                # В legacy CANDIDATE_EVENT поле ctx["status_name"] хранило статус вакансии ДО синхронизации
+                cand_prev_status = _hist_to_raw(first_leg_ctx.get("status_name"))
+                prev_stage_val = _hist_to_raw(first_leg_ch.get("Этап", {}).get("old"))
+                resolved_status = None
+                for candidate_st in (cand_prev_status, prev_stage_val):
+                    if candidate_st and (
+                        (st_dtype, candidate_st) in dict_exact
+                        or (st_dtype, candidate_st.lower()) in dict_lower
+                    ):
+                        resolved_status = candidate_st
+                        break
+                if not resolved_status:
+                    resolved_status = "Открыта"
+                row["status_name"] = resolved_status
                 row["status_id"] = (
-                    dict_exact.get((st_dtype, fallback_status))
-                    or dict_lower.get((st_dtype, fallback_status.lower()))
+                    dict_exact.get((st_dtype, resolved_status))
+                    or dict_lower.get((st_dtype, resolved_status.lower()))
                 )
-                if row.get("close_date") is not None and row["close_date"] > cutoff_date:
+
+            cd_after_exact = [
+                e for e in vac_events.get("Дата закрытия", [])
+                if e[0] > cutoff_date and e[3] != "CREATE"
+            ]
+            has_earlier_exact_cd = bool(
+                cd_after_exact
+                and min(cd_after_exact, key=lambda e: (e[0], e[1], e[2]))[:3] <= first_leg[:3]
+            )
+            if not has_earlier_exact_cd:
+                if row.get("close_date") is not None and (
+                    row["close_date"] > cutoff_date or row.get("status_name") != "Закрыта"
+                ):
                     row["close_date"] = None
-                if row.get("status_changed_at") is not None and row["status_changed_at"] > cutoff_date:
-                    row["status_changed_at"] = None
+
+            sc_after_exact = [
+                e for e in vac_events.get("Дата изменения статуса", [])
+                if e[0] > cutoff_date and e[3] != "CREATE"
+            ]
+            has_earlier_exact_sc = bool(
+                sc_after_exact
+                and min(sc_after_exact, key=lambda e: (e[0], e[1], e[2]))[:3] <= first_leg[:3]
+            )
+            if not has_earlier_exact_sc and row.get("status_changed_at") is not None and row["status_changed_at"] > cutoff_date:
+                prev_dates: list[date] = []
+                for e in vac_events.get("Дата изменения статуса", []):
+                    if e[0] <= cutoff_date:
+                        pd_val = _parse_hist_date(e[5])
+                        if pd_val and pd_val <= cutoff_date:
+                            prev_dates.append(pd_val)
+                for e in vac_events.get("Статус вакансии", []):
+                    if e[0] <= cutoff_date:
+                        prev_dates.append(e[0])
+                for e in legacy_before:
+                    if isinstance(e[4].get("Этап"), dict):
+                        prev_dates.append(e[0])
+                row["status_changed_at"] = max(prev_dates) if prev_dates else None
+
+            cn_after_exact = [
+                e for e in vac_events.get("ФИО кандидата", [])
+                if e[0] > cutoff_date and e[3] != "CREATE"
+            ]
+            has_earlier_exact_cn = bool(
+                cn_after_exact
+                and min(cn_after_exact, key=lambda e: (e[0], e[1], e[2]))[:3] <= first_leg[:3]
+            )
+            if not has_earlier_exact_cn:
+                st_old_raw = _hist_to_raw(first_leg_ch.get("Этап", {}).get("old"))
+                st_new_raw = _hist_to_raw(first_leg_ch.get("Этап", {}).get("new"))
+                cand_ch = first_leg_ch.get("Кандидат")
+                leg_cand_name = _hist_to_raw(first_leg_ctx.get("candidate_name"))
+                if (
+                    st_old_raw
+                    and st_old_raw not in ("Отказ от оффера", "Отказ финалисту")
+                    and st_new_raw in ("Отказ от оффера", "Отказ финалисту")
+                    and leg_cand_name
+                ):
+                    row["candidate_name"] = leg_cand_name
+                    if first_leg_ctx.get("salary_gross") is not None:
+                        row["salary_gross"] = first_leg_ctx.get("salary_gross")
+                elif (
+                    isinstance(cand_ch, dict)
+                    and _hist_to_raw(cand_ch.get("old")) is None
+                    and _hist_to_raw(cand_ch.get("new")) == row.get("candidate_name")
+                    and not legacy_before
+                ):
+                    row["candidate_name"] = None
 
         snapshots.append(_finalize_computed_fields(row, cutoff_date))
 

@@ -702,6 +702,7 @@ async def _get_non_funnel_movement_vacancy_ids(
                 VacancyHistory.vacancy_id,
                 VacancyHistory.action_type,
                 VacancyHistory.changes,
+                VacancyHistory.context_snapshot,
                 VacancyHistory.created_at,
             ).where(
                 VacancyHistory.vacancy_id.is_not(None),
@@ -734,17 +735,39 @@ async def _get_non_funnel_movement_vacancy_ids(
             if any(_date_in_period(d, p_start, p_end) for d in cand_dates):
                 moved_ids.add(hr.vacancy_id)
         elif hr.action_type == "CANDIDATE_EVENT":
-            if "Этап" not in ch_dict:
+            ctx_dict: dict = {}
+            if hr.context_snapshot:
+                try:
+                    parsed_ctx = (
+                        json.loads(hr.context_snapshot)
+                        if isinstance(hr.context_snapshot, str)
+                        else hr.context_snapshot
+                    )
+                    if isinstance(parsed_ctx, dict):
+                        ctx_dict = parsed_ctx
+                except Exception:
+                    ctx_dict = {}
+            card_diff = ctx_dict.get("vacancy_card_diff") if isinstance(ctx_dict.get("vacancy_card_diff"), dict) else {}
+            has_stage_or_status = (
+                "Этап" in ch_dict
+                or "Перенос кандидата" in ch_dict
+                or "Статус вакансии" in card_diff
+                or "Дата закрытия" in card_diff
+            )
+            if not has_stage_or_status:
                 continue
             if not has_bounds:
                 moved_ids.add(hr.vacancy_id)
                 continue
-            ev_dt_ch = ch_dict.get("Дата события")
             resolved_d = (
-                _parse_hist_date(str(ev_dt_ch.get("new")))
-                if isinstance(ev_dt_ch, dict) and ev_dt_ch.get("new")
+                _parse_hist_date(str(ctx_dict["action_date"]))
+                if ctx_dict.get("action_date")
                 else None
             )
+            if resolved_d is None:
+                ev_dt_ch = ch_dict.get("Дата события")
+                if isinstance(ev_dt_ch, dict) and ev_dt_ch.get("new"):
+                    resolved_d = _parse_hist_date(str(ev_dt_ch.get("new")))
             if resolved_d is None:
                 resolved_d = _resolve_history_event_date(hr.action_type, ch_dict, hr.created_at)
             if _date_in_period(resolved_d, p_start, p_end):

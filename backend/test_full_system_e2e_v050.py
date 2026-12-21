@@ -698,16 +698,33 @@ async def test_entire_rms_system_from_zero_all_roles_and_modules(full_system_ctx
     )
     assert prev_rep_v1.status_code == 201, prev_rep_v1.text
 
-    # Update current-week auto-created report on v1 with manual funnel metrics
+    # Create (or update if already exists) current-week report on v1 with manual funnel metrics
     v1_reps = (await client.get(f"/api/reports/vacancy/{v1['id']}", headers=_auth_hdr(rec_a_tok))).json()["items"]
-    v1_cur_rep = next(r for r in v1_reps if r["week_number"] == cur_week and r["year"] == cur_year)
-    assert (
-        await client.patch(
-            f"/api/reports/{v1_cur_rep['id']}",
-            headers=_auth_hdr(rec_a_tok),
-            json={"resumes_sent": 10, "candidates_agreed": 4, "interviews_planned": 3, "interviews_conducted": 2},
-        )
-    ).status_code == 200
+    v1_cur_rep = next((r for r in v1_reps if r["week_number"] == cur_week and r["year"] == cur_year), None)
+    if v1_cur_rep is not None:
+        assert (
+            await client.patch(
+                f"/api/reports/{v1_cur_rep['id']}",
+                headers=_auth_hdr(rec_a_tok),
+                json={"resumes_sent": 10, "candidates_agreed": 4, "interviews_planned": 3, "interviews_conducted": 2},
+            )
+        ).status_code == 200
+    else:
+        assert (
+            await client.post(
+                "/api/reports",
+                headers=_auth_hdr(rec_a_tok),
+                json={
+                    "vacancy_id": v1["id"],
+                    "week_number": cur_week,
+                    "year": cur_year,
+                    "resumes_sent": 10,
+                    "candidates_agreed": 4,
+                    "interviews_planned": 3,
+                    "interviews_conducted": 2,
+                },
+            )
+        ).status_code == 201
 
     # Verify Fix B: GET /api/vacancies/{id} returns REAL current-week metrics (NOT zeros)!
     v1_single = (await client.get(f"/api/vacancies/{v1['id']}", headers=_auth_hdr(rec_a_tok))).json()

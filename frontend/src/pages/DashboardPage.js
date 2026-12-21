@@ -214,6 +214,22 @@ const DashboardPage = () => {
   const [isReportWeekEditable, setIsReportWeekEditable] = useState(true);
 
   const [editingReportId, setEditingReportId] = useState(null);
+  const [hasFilledReport, setHasFilledReport] = useState(false);
+
+  const isReportFilled = (r) =>
+    Boolean(
+      r && (
+        (r.resumes_sent || 0) > 0 ||
+        (r.candidates_agreed || 0) > 0 ||
+        (r.interviews_planned || 0) > 0 ||
+        (r.interviews_conducted || 0) > 0 ||
+        (r.offer_made || 0) > 0 ||
+        (r.offer_accepted || 0) > 0 ||
+        Boolean(r.offer_rejection_reason && String(r.offer_rejection_reason).trim()) ||
+        Boolean(r.finalist_rejection_reason && String(r.finalist_rejection_reason).trim()) ||
+        Boolean(r.updated_at)
+      )
+    );
   const [reportCandidateEvents, setReportCandidateEvents] = useState([]);
   const [editingActiveCandidates, setEditingActiveCandidates] = useState([]);
   const [eventVacancies, setEventVacancies] = useState([]);
@@ -918,6 +934,7 @@ const DashboardPage = () => {
   const handleReportClick = async (vacancy) => {
     setReportVacancy(vacancy);
     setEditingReportId(null);
+    setHasFilledReport(false);
     const currentWeek = dayjs().isoWeek();
     const currentYear = dayjs().year();
     const weekPeriod = `${currentYear}-${currentWeek}`;
@@ -943,6 +960,7 @@ const DashboardPage = () => {
       const existing = reports.find(r => r.week_number === currentWeek && r.year === currentYear && (!isRecruiter || !r.user_id || r.user_id === user?.id));
       if (existing) {
         setEditingReportId(existing.id);
+        setHasFilledReport(isReportFilled(existing));
         reportForm.setFieldsValue({
           resumes_sent: existing.resumes_sent || 0,
           candidates_agreed: existing.candidates_agreed || 0,
@@ -967,7 +985,9 @@ const DashboardPage = () => {
       const reports = res.data.items || [];
       const existing = reports.find(r => r.week_number === week && r.year === year && (!isRecruiter || !r.user_id || r.user_id === user?.id));
       if (existing) {
+        const filled = isReportFilled(existing);
         setEditingReportId(existing.id);
+        setHasFilledReport(filled);
         reportForm.setFieldsValue({
           resumes_sent: existing.resumes_sent || 0,
           candidates_agreed: existing.candidates_agreed || 0,
@@ -976,9 +996,12 @@ const DashboardPage = () => {
           offer_made: existing.offer_made || 0,
           offer_accepted: existing.offer_accepted || 0,
         });
-        message.info('Найден существующий отчёт за эту неделю — данные загружены для редактирования');
+        if (filled) {
+          message.info('Найден существующий отчёт за эту неделю — данные загружены для редактирования');
+        }
       } else {
         setEditingReportId(null);
+        setHasFilledReport(false);
         reportForm.setFieldsValue({
           resumes_sent: 0,
           candidates_agreed: 0,
@@ -1032,6 +1055,7 @@ const DashboardPage = () => {
 
       setReportModalVisible(false);
       setEditingReportId(null);
+      setHasFilledReport(false);
 
       actionRef.current?.reload();
     } catch (error) {
@@ -1063,8 +1087,8 @@ const DashboardPage = () => {
       <Modal
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingRight: 24 }}>
-            <span>{editingReportId ? 'Редактировать отчёт' : 'Добавить отчёт'}</span>
-            {editingReportId && isReportEditable && (
+            <span>{hasFilledReport ? 'Редактировать отчёт' : 'Добавить отчёт'}</span>
+            {hasFilledReport && isReportEditable && (
               <Tag
                 color="processing"
                 style={{ margin: 0, border: 'none', fontSize: 11, fontWeight: 500, lineHeight: '20px' }}
@@ -1075,7 +1099,7 @@ const DashboardPage = () => {
           </div>
         }
         open={reportModalVisible}
-        onCancel={() => { setReportModalVisible(false); setEditingReportId(null); }}
+        onCancel={() => { setReportModalVisible(false); setEditingReportId(null); setHasFilledReport(false); }}
         onOk={handleReportSave}
         okText="Сохранить"
         cancelText="Отмена"
@@ -1887,12 +1911,14 @@ const DashboardPage = () => {
               );
               if (existing) {
                 setEditingReportId(existing.id);
+                setHasFilledReport(isReportFilled(existing));
                 reportForm.setFieldsValue({
                   offer_made: existing.offer_made || 0,
                   offer_accepted: existing.offer_accepted || 0,
                 });
               } else {
                 setEditingReportId(null);
+                setHasFilledReport(false);
                 reportForm.setFieldsValue({
                   offer_made: 0,
                   offer_accepted: 0,

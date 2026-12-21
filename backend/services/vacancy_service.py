@@ -444,6 +444,22 @@ class VacancyService:
         monday = get_current_week_monday()
         now_utc = datetime.now(timezone.utc)
 
+        has_initial_report_data = (
+            any(
+                (funnel.get(k) or 0) > 0
+                for k in (
+                    "resumes_sent",
+                    "candidates_agreed",
+                    "interviews_planned",
+                    "interviews_conducted",
+                    "offer_made",
+                    "offer_accepted",
+                )
+            )
+            or bool(funnel.get("offer_rejection_reason"))
+            or bool(funnel.get("finalist_rejection_reason"))
+        )
+
         if qty > 1:
             for _ in range(qty):
                 row_data = dict(vacancy_data)
@@ -452,8 +468,25 @@ class VacancyService:
                 v = await self.repo.create(row_data)
                 v.vacancy_id = str(v.id)
                 created_list.append(v)
+                if has_initial_report_data:
+                    await self.repo.create_week_report({
+                        "vacancy_id": v.id,
+                        "week_number": week_num,
+                        "year": yr,
+                        "week_start": monday,
+                        "report_date": now_utc,
+                        "user_id": current_user.id if current_user else None,
+                        **funnel,
+                    })
+            await self.repo.commit()
+            vacancy = created_list[0]
+        else:
+            vacancy = await self.repo.create(vacancy_data)
+            vacancy.vacancy_id = str(vacancy.id)
+            created_list.append(vacancy)
+            if has_initial_report_data:
                 await self.repo.create_week_report({
-                    "vacancy_id": v.id,
+                    "vacancy_id": vacancy.id,
                     "week_number": week_num,
                     "year": yr,
                     "week_start": monday,
@@ -461,21 +494,6 @@ class VacancyService:
                     "user_id": current_user.id if current_user else None,
                     **funnel,
                 })
-            await self.repo.commit()
-            vacancy = created_list[0]
-        else:
-            vacancy = await self.repo.create(vacancy_data)
-            vacancy.vacancy_id = str(vacancy.id)
-            created_list.append(vacancy)
-            await self.repo.create_week_report({
-                "vacancy_id": vacancy.id,
-                "week_number": week_num,
-                "year": yr,
-                "week_start": monday,
-                "report_date": now_utc,
-                "user_id": current_user.id if current_user else None,
-                **funnel,
-            })
             await self.repo.commit()
 
         await self.repo.refresh(vacancy)
@@ -624,10 +642,13 @@ class VacancyService:
         if funnel_updates:
             week_num, yr = get_current_week_info()
             week_report = await self.repo.get_week_report(vacancy_id, week_num, yr)
+            has_report_metrics_update = any(
+                k != "comment" for k in funnel_updates
+            )
             if week_report:
                 for field, value in funnel_updates.items():
                     setattr(week_report, field, value)
-            else:
+            elif has_report_metrics_update:
                 await self.repo.create_week_report({
                     "vacancy_id": vacancy_id,
                     "week_number": week_num,

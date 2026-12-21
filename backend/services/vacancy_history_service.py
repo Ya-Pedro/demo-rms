@@ -511,6 +511,7 @@ class VacancyHistoryService:
         is_update: bool = False,
         old_fields: Optional[dict[str, str]] = None,
         extra_changes: Optional[dict[str, dict[str, str]]] = None,
+        extra_context: Optional[dict[str, Any]] = None,
     ) -> None:
         after_fields = self.build_candidate_event_fields(event)
         if is_update:
@@ -533,20 +534,24 @@ class VacancyHistoryService:
             if extra_changes:
                 changes.update(extra_changes)
 
+        extra_snap: dict[str, Any] = {
+            "candidate_name": event.candidate_name,
+            "owner_recruiter_id": event.owner_recruiter_id,
+            "recruiter_name": event.owner_recruiter_name,
+            "stage": event.stage,
+            "is_offer": event.is_offer,
+            "offer_rejection_reason": event.offer_rejection_reason,
+            "week_number": event.week_number,
+            "year": event.year,
+            "event_id": event.id,
+        }
+        if extra_context:
+            extra_snap.update(extra_context)
+
         snap_kwargs = await self._snapshot_kwargs(
             event.vacancy_id,
             vacancy=vacancy,
-            extra={
-                "candidate_name": event.candidate_name,
-                "owner_recruiter_id": event.owner_recruiter_id,
-                "recruiter_name": event.owner_recruiter_name,
-                "stage": event.stage,
-                "is_offer": event.is_offer,
-                "offer_rejection_reason": event.offer_rejection_reason,
-                "week_number": event.week_number,
-                "year": event.year,
-                "event_id": event.id,
-            },
+            extra=extra_snap,
         )
         self._add(VacancyHistory(
             vacancy_id=event.vacancy_id,
