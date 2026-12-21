@@ -19,6 +19,7 @@ import {
   ApiOutlined,
   MailOutlined,
   AuditOutlined,
+  DatabaseOutlined,
 } from '@ant-design/icons';
 
 export const ThemeContext = createContext({
@@ -44,6 +45,7 @@ import IntegrationsPage from './pages/IntegrationsPage';
 import ChangePasswordModal from './pages/ChangePasswordModal';
 import TwoFactorSettings from './components/TwoFactorSettings';
 import SmtpSettingsModal from './components/SmtpSettingsModal';
+import SystemBackupModal from './components/SystemBackupModal';
 import ErrorBoundary from './components/ErrorBoundary';
 
 import './App.css';
@@ -377,10 +379,16 @@ const MainLayout = ({ children }) => {
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [twoFactorOpen, setTwoFactorOpen] = useState(false);
   const [smtpModalOpen, setSmtpModalOpen] = useState(false);
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
 
   const isSmtpManager = useMemo(() => {
     const email = (user?.email || '').trim().toLowerCase();
     return email === 'yuliya.e.novikova@rt.ru' || email === 'irek.nasibullin@rt.ru';
+  }, [user]);
+
+  const isFullBackupManager = useMemo(() => {
+    const email = (user?.email || '').trim().toLowerCase();
+    return user?.role === 'superadmin' && email === 'yuliya.e.novikova@rt.ru';
   }, [user]);
 
   const refreshUser = async () => {
@@ -560,6 +568,14 @@ const MainLayout = ({ children }) => {
         onClick: () => setSmtpModalOpen(true),
       },
     ] : []),
+    ...(isFullBackupManager ? [
+      {
+        key: 'system-backup',
+        icon: <DatabaseOutlined />,
+        label: 'Экспорт и импорт данных',
+        onClick: () => setBackupModalOpen(true),
+      },
+    ] : []),
     {
       key: 'version',
       label: <span style={{ fontSize: 12, color: isDarkMode ? '#8b949e' : '#64748b' }}>Версия {APP_VERSION}</span>,
@@ -734,6 +750,12 @@ const MainLayout = ({ children }) => {
           open={smtpModalOpen}
           onClose={() => setSmtpModalOpen(false)}
           user={user}
+        />
+      )}
+      {isFullBackupManager && (
+        <SystemBackupModal
+          open={backupModalOpen}
+          onClose={() => setBackupModalOpen(false)}
         />
       )}
     </Layout>

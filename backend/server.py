@@ -45,6 +45,7 @@ from routers.notes_router import router as notes_router
 from routers.notifications_router import router as notifications_router
 from routers.integration_router import router as integration_router
 from routers.events_router import router as events_router
+from routers.backup_router import router as backup_router
 from services.scheduler_service import WeeklyReminderScheduler
 import services.scheduler_service as scheduler_module
 
@@ -226,6 +227,7 @@ app.include_router(notes_router, prefix="/api")
 app.include_router(notifications_router, prefix="/api")
 app.include_router(integration_router, prefix="/api")
 app.include_router(events_router, prefix="/api")
+app.include_router(backup_router, prefix="/api")
 
 @app.get("/api")
 async def root():
