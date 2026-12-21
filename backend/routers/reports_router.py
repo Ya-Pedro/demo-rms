@@ -13,13 +13,23 @@ from sqlalchemy.orm import selectinload
 from typing import Optional, List
 from datetime import datetime, date, timedelta
 from io import BytesIO
+import json
 import logging
 
 import pandas as pd
 from fastapi_cache import FastAPICache
 
 from database import get_db
-from models import User, Vacancy, WeeklyReport, UserRole, Dictionary, DictionaryType
+from models import (
+    User,
+    Vacancy,
+    WeeklyReport,
+    VacancyHistory,
+    VacancyCandidateEvent,
+    UserRole,
+    Dictionary,
+    DictionaryType,
+)
 from schemas import (
     WeeklyReportCreate, WeeklyReportUpdate, WeeklyReportResponse, WeeklyReportListResponse
 )
@@ -36,6 +46,11 @@ from services.repositories.vacancy_repository import order_expr
 from services.delegation_service import DelegationService
 from services.vacancy_snapshot_service import (
     local_today,
+    to_local_date,
+    get_week_start,
+    get_week_end,
+    _parse_hist_date,
+    _resolve_history_event_date,
     resolve_period_bounds,
     load_reference_maps,
     reconstruct_vacancy_snapshots,
@@ -569,6 +584,212 @@ def _parse_reports_filter_spec(
     }
 
 
+def _date_in_period(
+    d: Optional[date],
+    p_start: Optional[date],
+    p_end: Optional[date],
+) -> bool:
+    if d is None:
+        return False
+    if p_start is not None and d < p_start:
+        return False
+    if p_end is not None and d > p_end:
+        return False
+    return True
+
+
+def _week_in_period(yr: Optional[int], wk: Optional[int], fspec: dict) -> bool:
+    if not yr or not wk:
+        return False
+    if fspec.get("week_number") is not None:
+        target_y = fspec["year"] if fspec.get("year") is not None else datetime.now().year
+        return int(yr) == int(target_y) and int(wk) == int(fspec["week_number"])
+    p_start = fspec.get("p_start")
+    p_end = fspec.get("p_end")
+    if p_start is None and p_end is None:
+        return True
+    try:
+        ws = get_week_start(int(yr), int(wk))
+        we = get_week_end(int(yr), int(wk))
+    except Exception:
+        return False
+    if p_start is not None and we < p_start:
+        return False
+    if p_end is not None and ws > p_end:
+        return False
+    return True
+
+
+def _row_has_snapshot_status_movement(row: dict, fspec: dict) -> bool:
+    """
+    Проверяет, было ли на самом снимке вакансии движение по закрытию или смене статуса
+    в выбранном периоде (исключая первичное создание открытой вакансии без изменений).
+    """
+    p_start = fspec.get("p_start")
+    p_end = fspec.get("p_end")
+    cd = row.get("close_date")
+    if _date_in_period(cd, p_start, p_end):
+        return True
+
+    sc = row.get("status_changed_at")
+    if _date_in_period(sc, p_start, p_end):
+        st_name = (row.get("status_name") or "").strip()
+        od = row.get("open_date")
+        if st_name != "Открыта" or od is None or sc != od:
+            return True
+    return False
+
+
+async def _get_non_funnel_movement_vacancy_ids(
+    db: AsyncSession,
+    fspec: dict,
+    *,
+    include_vacancy_dates: bool = True,
+) -> set[int]:
+    """
+    Возвращает множество ID вакансий с нечисловыми движениями за выбранный период
+    (или за всё время, если период не задан):
+    - закрытие вакансии (close_date в периоде);
+    - смена статуса вакансии (status_changed_at в периоде, кроме первичного создания «Открыта»);
+    - запись в VacancyHistory о смене статуса/даты закрытия (UPDATE) или этапа кандидата (CANDIDATE_EVENT);
+    - событие кандидата (VacancyCandidateEvent) с датой или milestone-неделей в периоде.
+    """
+    p_start = fspec.get("p_start")
+    p_end = fspec.get("p_end")
+    has_bounds = (p_start is not None) or (p_end is not None) or (fspec.get("week_number") is not None)
+    moved_ids: set[int] = set()
+
+    # 1. Прямые даты на Vacancy (для SQL-режима; в историческом режиме проверяются по снимку)
+    if include_vacancy_dates:
+        open_res = await db.execute(
+            select(Dictionary.id).where(
+                Dictionary.type == DictionaryType.VACANCY_STATUS,
+                Dictionary.value == "Открыта",
+            )
+        )
+        open_status_ids = [r[0] for r in open_res.all()]
+
+        close_conds = [Vacancy.close_date.is_not(None)]
+        status_date_conds = [Vacancy.status_changed_at.is_not(None)]
+        if p_start is not None:
+            close_conds.append(Vacancy.close_date >= p_start)
+            status_date_conds.append(Vacancy.status_changed_at >= p_start)
+        if p_end is not None:
+            close_conds.append(Vacancy.close_date <= p_end)
+            status_date_conds.append(Vacancy.status_changed_at <= p_end)
+
+        non_initial_open_conds = [
+            Vacancy.open_date.is_(None),
+            Vacancy.status_changed_at != Vacancy.open_date,
+        ]
+        if open_status_ids:
+            non_initial_open_conds.append(
+                or_(Vacancy.status_id.not_in(open_status_ids), Vacancy.status_id.is_(None))
+            )
+        status_date_conds.append(or_(*non_initial_open_conds))
+
+        vac_date_rows = (
+            await db.execute(
+                select(Vacancy.id).where(or_(and_(*close_conds), and_(*status_date_conds)))
+            )
+        ).all()
+        moved_ids.update(r[0] for r in vac_date_rows if r[0] is not None)
+
+    # 2. История изменений: смена статуса / даты закрытия (UPDATE) и этапы финалистов (CANDIDATE_EVENT)
+    hist_rows = (
+        await db.execute(
+            select(
+                VacancyHistory.vacancy_id,
+                VacancyHistory.action_type,
+                VacancyHistory.changes,
+                VacancyHistory.created_at,
+            ).where(
+                VacancyHistory.vacancy_id.is_not(None),
+                VacancyHistory.action_type.in_(["UPDATE", "CANDIDATE_EVENT"]),
+            )
+        )
+    ).all()
+
+    for hr in hist_rows:
+        if hr.vacancy_id in moved_ids or not hr.changes:
+            continue
+        try:
+            ch_dict = json.loads(hr.changes) if isinstance(hr.changes, str) else hr.changes
+        except Exception:
+            continue
+        if not isinstance(ch_dict, dict):
+            continue
+
+        if hr.action_type == "UPDATE":
+            if "Статус вакансии" not in ch_dict and "Дата закрытия" not in ch_dict:
+                continue
+            if not has_bounds:
+                moved_ids.add(hr.vacancy_id)
+                continue
+            cand_dates: list[Optional[date]] = [to_local_date(hr.created_at)]
+            for d_key in ("Дата закрытия", "Дата изменения статуса"):
+                d_ch = ch_dict.get(d_key)
+                if isinstance(d_ch, dict) and d_ch.get("new"):
+                    cand_dates.append(_parse_hist_date(str(d_ch["new"])))
+            if any(_date_in_period(d, p_start, p_end) for d in cand_dates):
+                moved_ids.add(hr.vacancy_id)
+        elif hr.action_type == "CANDIDATE_EVENT":
+            if "Этап" not in ch_dict:
+                continue
+            if not has_bounds:
+                moved_ids.add(hr.vacancy_id)
+                continue
+            ev_dt_ch = ch_dict.get("Дата события")
+            resolved_d = (
+                _parse_hist_date(str(ev_dt_ch.get("new")))
+                if isinstance(ev_dt_ch, dict) and ev_dt_ch.get("new")
+                else None
+            )
+            if resolved_d is None:
+                resolved_d = _resolve_history_event_date(hr.action_type, ch_dict, hr.created_at)
+            if _date_in_period(resolved_d, p_start, p_end):
+                moved_ids.add(hr.vacancy_id)
+
+    # 3. События кандидатов (VacancyCandidateEvent): event_date и milestone-недели
+    ev_rows = (
+        await db.execute(
+            select(
+                VacancyCandidateEvent.vacancy_id,
+                VacancyCandidateEvent.event_date,
+                VacancyCandidateEvent.year,
+                VacancyCandidateEvent.week_number,
+                VacancyCandidateEvent.offer_made_year,
+                VacancyCandidateEvent.offer_made_week,
+                VacancyCandidateEvent.offer_accepted_year,
+                VacancyCandidateEvent.offer_accepted_week,
+                VacancyCandidateEvent.rejected_year,
+                VacancyCandidateEvent.rejected_week,
+            ).where(VacancyCandidateEvent.vacancy_id.is_not(None))
+        )
+    ).all()
+
+    for ev in ev_rows:
+        if ev.vacancy_id in moved_ids:
+            continue
+        if not has_bounds:
+            moved_ids.add(ev.vacancy_id)
+            continue
+        if _date_in_period(ev.event_date, p_start, p_end):
+            moved_ids.add(ev.vacancy_id)
+            continue
+        for yr, wk in (
+            (ev.year, ev.week_number),
+            (ev.offer_made_year, ev.offer_made_week),
+            (ev.offer_accepted_year, ev.offer_accepted_week),
+            (ev.rejected_year, ev.rejected_week),
+        ):
+            if _week_in_period(yr, wk, fspec):
+                moved_ids.add(ev.vacancy_id)
+                break
+
+    return moved_ids
+
+
 def _build_report_join_conditions(fspec: dict) -> list:
     conds = [WeeklyReport.vacancy_id == Vacancy.id]
     week_number = fspec["week_number"]
@@ -879,16 +1100,21 @@ async def _build_reports_agg_query(
                 having_conditions.append(hexpr == parsed_h)
 
     if fspec["only_active_work"]:
-        having_conditions.append(
-            (
-                func.coalesce(func.sum(WeeklyReport.resumes_sent), 0) +
-                func.coalesce(func.sum(WeeklyReport.candidates_agreed), 0) +
-                func.coalesce(func.sum(WeeklyReport.interviews_planned), 0) +
-                func.coalesce(func.sum(WeeklyReport.interviews_conducted), 0) +
-                func.coalesce(func.sum(WeeklyReport.offer_made), 0) +
-                func.coalesce(func.sum(WeeklyReport.offer_accepted), 0)
-            ) > 0
+        movement_vac_ids = await _get_non_funnel_movement_vacancy_ids(
+            db, fspec, include_vacancy_dates=True
         )
+        funnel_positive = (
+            func.coalesce(func.sum(WeeklyReport.resumes_sent), 0) +
+            func.coalesce(func.sum(WeeklyReport.candidates_agreed), 0) +
+            func.coalesce(func.sum(WeeklyReport.interviews_planned), 0) +
+            func.coalesce(func.sum(WeeklyReport.interviews_conducted), 0) +
+            func.coalesce(func.sum(WeeklyReport.offer_made), 0) +
+            func.coalesce(func.sum(WeeklyReport.offer_accepted), 0)
+        ) > 0
+        if movement_vac_ids:
+            having_conditions.append(or_(funnel_positive, Vacancy.id.in_(movement_vac_ids)))
+        else:
+            having_conditions.append(funnel_positive)
 
     if having_conditions:
         agg_q = agg_q.having(and_(*having_conditions))
@@ -896,7 +1122,11 @@ async def _build_reports_agg_query(
     return agg_q
 
 
-def _matches_historical_fixed_filters(row: dict, fspec: dict) -> bool:
+def _matches_historical_fixed_filters(
+    row: dict,
+    fspec: dict,
+    movement_vac_ids: Optional[set[int]] = None,
+) -> bool:
     if not row_matches_text_filter(row.get("recruiter_name"), fspec["rec_str"], alt_val=row.get("co_recruiter_name")):
         return False
     if not row_matches_text_filter(row.get("co_recruiter_name"), fspec["co_rec_str"]):
@@ -983,7 +1213,11 @@ def _matches_historical_fixed_filters(row: dict, fspec: dict) -> bool:
             (row.get("total_offer_made") or 0) +
             (row.get("total_offer_accepted") or 0)
         )
-        if movements <= 0:
+        has_status_or_event_movement = (
+            _row_has_snapshot_status_movement(row, fspec)
+            or (movement_vac_ids is not None and row["id"] in movement_vac_ids)
+        )
+        if movements <= 0 and not has_status_or_event_movement:
             return False
 
     return True
@@ -1076,7 +1310,15 @@ async def _load_historical_report_state(
     snapshots = await reconstruct_vacancy_snapshots(
         db, vacancies, fspec["cutoff_date"], metrics_map, refs
     )
-    base_rows = [s for s in snapshots if _matches_historical_fixed_filters(s, fspec)]
+    movement_vac_ids: Optional[set[int]] = None
+    if fspec["only_active_work"]:
+        movement_vac_ids = await _get_non_funnel_movement_vacancy_ids(
+            db, fspec, include_vacancy_dates=False
+        )
+    base_rows = [
+        s for s in snapshots
+        if _matches_historical_fixed_filters(s, fspec, movement_vac_ids=movement_vac_ids)
+    ]
     inactive_ids = set(await _get_inactive_status_ids(db))
     matches_facets = _make_report_facet_matcher(fspec, inactive_ids)
     return base_rows, matches_facets, refs

@@ -349,9 +349,15 @@ async def test_parallel_candidates_priority_carryover_cross_week_offers_and_auto
     v1 = (await client.get(f"/api/vacancies/{v1_id}", headers=h_rec)).json()
     assert v1["status"]["value"] == "Выход"
     assert v1["offer_accepted_cnt"] == 1
-    # В текущей неделе (51) offer_made == 0 (оффер был на 50-й), offer_accepted == 1!
-    assert v1["offer_made"] == 0
-    assert v1["offer_accepted"] == 1
+    # В Неделе 51 offer_made == 0 (оффер был на 50-й), offer_accepted == 1!
+    v1_w51 = next(
+        x for x in (
+            await client.get("/api/vacancies?week_number=51&year=2026", headers=h_rec)
+        ).json()["items"]
+        if x["id"] == v1_id
+    )
+    assert v1_w51["offer_made"] == 0
+    assert v1_w51["offer_accepted"] == 1
     async with SessionLocal() as db:
         db_v1 = (await db.execute(select(Vacancy).where(Vacancy.id == v1_id))).scalar_one()
         assert db_v1.offer_made == 2

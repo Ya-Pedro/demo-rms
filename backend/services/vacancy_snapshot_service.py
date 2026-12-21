@@ -451,13 +451,14 @@ async def reconstruct_vacancy_snapshots(
             )
             .where(
                 VacancyHistory.vacancy_id.in_(vac_ids),
-                VacancyHistory.action_type.in_(["CREATE", "UPDATE", "OFFER_REJECTION", "REPORT"]),
+                VacancyHistory.action_type.in_(["CREATE", "UPDATE", "OFFER_REJECTION", "REPORT", "CANDIDATE_EVENT"]),
             )
             .order_by(VacancyHistory.created_at.asc(), VacancyHistory.id.asc())
         )
     ).all()
 
     events_by_vac: dict[int, dict[str, list[tuple]]] = defaultdict(lambda: defaultdict(list))
+    cand_close_events_by_vac: dict[int, list[tuple]] = defaultdict(list)
     for hr in hist_rows:
         if not hr.changes:
             continue
@@ -466,6 +467,25 @@ async def reconstruct_vacancy_snapshots(
         except Exception:
             continue
         if not isinstance(ch_dict, dict):
+            continue
+        if hr.action_type == "CANDIDATE_EVENT":
+            stage_ch = ch_dict.get("Этап")
+            if isinstance(stage_ch, dict) and _hist_to_raw(stage_ch.get("new")) == "Закрыта":
+                ev_dt_ch = ch_dict.get("Дата события")
+                cand_ev_date = (
+                    _parse_hist_date(_hist_to_raw(ev_dt_ch.get("new")))
+                    if isinstance(ev_dt_ch, dict)
+                    else None
+                )
+                if cand_ev_date is None:
+                    cand_ev_date = _resolve_history_event_date(hr.action_type, ch_dict, hr.created_at)
+                if cand_ev_date is not None:
+                    cand_close_events_by_vac[hr.vacancy_id].append((
+                        cand_ev_date,
+                        hr.created_at or datetime.min.replace(tzinfo=timezone.utc),
+                        hr.id,
+                        _hist_to_raw(stage_ch.get("old")),
+                    ))
             continue
         ev_date = _resolve_history_event_date(hr.action_type, ch_dict, hr.created_at)
         if ev_date is None:
@@ -577,6 +597,37 @@ async def reconstruct_vacancy_snapshots(
                     row[id_key] = uid
                 else:
                     row[id_key] = None
+
+        # Если вакансия была закрыта через карточку кандидата (CANDIDATE_EVENT) уже ПОСЛЕ cutoff_date,
+        # откатываем её статус на этап до закрытия, чтобы она не выпадала из отчёта за прошлый период.
+        st_updates_after = [
+            e for e in vac_events.get("Статус вакансии", [])
+            if e[0] > cutoff_date and e[3] != "CREATE"
+        ]
+        if row.get("status_name") == "Закрыта" and not st_updates_after:
+            close_evs = sorted(
+                cand_close_events_by_vac.get(v.id, []),
+                key=lambda e: (e[0], e[1], e[2]),
+            )
+            if close_evs and all(e[0] > cutoff_date for e in close_evs):
+                first_close_after = close_evs[0]
+                prev_stage = first_close_after[3]
+                st_dtype = DictionaryType.VACANCY_STATUS.value
+                fallback_status = None
+                if prev_stage:
+                    if (st_dtype, prev_stage) in dict_exact or (st_dtype, prev_stage.lower()) in dict_lower:
+                        fallback_status = prev_stage
+                if not fallback_status:
+                    fallback_status = "Открыта"
+                row["status_name"] = fallback_status
+                row["status_id"] = (
+                    dict_exact.get((st_dtype, fallback_status))
+                    or dict_lower.get((st_dtype, fallback_status.lower()))
+                )
+                if row.get("close_date") is not None and row["close_date"] > cutoff_date:
+                    row["close_date"] = None
+                if row.get("status_changed_at") is not None and row["status_changed_at"] > cutoff_date:
+                    row["status_changed_at"] = None
 
         snapshots.append(_finalize_computed_fields(row, cutoff_date))
 
