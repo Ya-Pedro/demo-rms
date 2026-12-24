@@ -120,7 +120,7 @@ const SystemBackupModal = ({ open, onClose }) => {
   const loadSummary = useCallback(async () => {
     setSummaryLoading(true);
     try {
-      const res = await api.get('/backup/summary', { timeout: 60000 });
+      const res = await api.get('/backup/summary', { timeout: 120000 });
       setSummary(res.data);
     } catch (err) {
       message.error(extractErrorMessage(err, 'Не удалось получить сводку по базе данных'));
@@ -142,7 +142,7 @@ const SystemBackupModal = ({ open, onClose }) => {
     try {
       const res = await api.get('/backup/export', {
         responseType: 'blob',
-        timeout: 300000,
+        timeout: 600000,
       });
       const headerFilename = res.headers?.['x-backup-filename'];
       const cd = res.headers?.['content-disposition'] || '';
@@ -197,7 +197,7 @@ const SystemBackupModal = ({ open, onClose }) => {
       formData.append('file', file);
       const res = await api.post('/backup/preview', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
-        timeout: 180000,
+        timeout: 300000,
       });
       setPreview(res.data);
     } catch (err) {
@@ -217,7 +217,7 @@ const SystemBackupModal = ({ open, onClose }) => {
       formData.append('file', selectedFile);
       const res = await api.post('/backup/import', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
-        timeout: 300000,
+        timeout: 600000,
       });
 
       queryClient.clear();

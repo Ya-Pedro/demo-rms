@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from io import BytesIO
 from typing import Any, List, Optional
 from urllib.parse import quote
@@ -30,7 +30,6 @@ from services.candidate_event_service import (
 from services.vacancy_snapshot_service import (
     DEFAULT_FINALIST_REJECTION_REASONS,
     DEFAULT_OFFER_REJECTION_REASONS,
-    to_local_date,
     to_local_datetime,
 )
 
@@ -755,6 +754,7 @@ async def export_global_history(
 @router.post("/backfill")
 async def backfill_history_and_candidates(
     dry_run: bool = Query(True),
+    batch_limit: Optional[int] = Query(None, ge=50, le=5000),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -764,7 +764,7 @@ async def backfill_history_and_candidates(
             detail="Только администратор может запускать восстановление истории",
         )
     svc = HistoryBackfillService(db)
-    res = await svc.run_backfill(dry_run=dry_run)
+    res = await svc.run_backfill(dry_run=dry_run, batch_limit=batch_limit)
     if not dry_run:
         await _clear_dashboards_cache()
     return res

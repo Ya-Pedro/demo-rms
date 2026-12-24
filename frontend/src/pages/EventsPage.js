@@ -6,6 +6,7 @@ import {
   Divider,
   Input,
   Modal,
+  Progress,
   Select,
   Space,
   Table,
@@ -276,6 +277,7 @@ const EventsPage = () => {
   const [backfillOpen, setBackfillOpen] = useState(false);
   const [backfillLoading, setBackfillLoading] = useState(false);
   const [backfillPreview, setBackfillPreview] = useState(null);
+  const [backfillProgress, setBackfillProgress] = useState(null);
 
   const loadOptions = useCallback(async () => {
     try {
@@ -551,7 +553,7 @@ const EventsPage = () => {
       const isCand = activeTab === 'candidates';
       const qs = buildQueryString(isCand ? buildCandParams(false) : buildHistParams(false));
       const url = `/events/${isCand ? 'candidates' : 'history'}/export${qs ? `?${qs}` : ''}`;
-      const res = await api.get(url, { responseType: 'blob' });
+      const res = await api.get(url, { responseType: 'blob', timeout: 300000 });
       const blob = new Blob([res.data], {
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       });
@@ -574,6 +576,7 @@ const EventsPage = () => {
     setBackfillOpen(true);
     setBackfillLoading(true);
     setBackfillPreview(null);
+    setBackfillProgress(null);
     try {
       const res = await api.post('/events/backfill?dry_run=true', null, { timeout: 300000 });
       setBackfillPreview(res.data);
@@ -591,23 +594,69 @@ const EventsPage = () => {
 
   const applyBackfill = async () => {
     setBackfillLoading(true);
+    const snapTotal = backfillPreview?.history_snapshots_to_fill || 0;
+    const evTotal = backfillPreview?.candidate_events_to_create || 0;
+    let totalFilled = 0;
+    let totalCreated = 0;
+    setBackfillProgress({
+      snapshotsDone: 0,
+      snapshotsTotal: snapTotal,
+      eventsDone: 0,
+      eventsTotal: evTotal,
+    });
+
     try {
-      const res = await api.post('/events/backfill?dry_run=false', null, { timeout: 300000 });
-      const d = res.data || {};
+      const BATCH_LIMIT = 800;
+      const MAX_BATCHES = 500;
+      for (let step = 0; step < MAX_BATCHES; step += 1) {
+        const res = await api.post(
+          `/events/backfill?dry_run=false&batch_limit=${BATCH_LIMIT}`,
+          null,
+          { timeout: 300000 }
+        );
+        const d = res.data || {};
+        const stepFilled = d.history_snapshots_filled || 0;
+        const stepCreated = d.candidate_events_created || 0;
+        totalFilled += stepFilled;
+        totalCreated += stepCreated;
+
+        const nextSnapTotal = Math.max(snapTotal, totalFilled + (d.history_snapshots_remaining || 0));
+        const nextEvTotal = Math.max(evTotal, totalCreated + (d.candidate_events_remaining || 0));
+        setBackfillProgress({
+          snapshotsDone: totalFilled,
+          snapshotsTotal: nextSnapTotal,
+          eventsDone: totalCreated,
+          eventsTotal: nextEvTotal,
+        });
+
+        if (!d.has_more || (stepFilled === 0 && stepCreated === 0)) {
+          break;
+        }
+      }
+
       message.success(
-        `Готово: снимков ${d.history_snapshots_filled || 0}, кандидатов ${d.candidate_events_created || 0}`
+        `Готово: снимков ${totalFilled}, кандидатов ${totalCreated}`
       );
       setBackfillOpen(false);
+      setBackfillProgress(null);
       fetchCandidates();
       if (activeTab === 'history') fetchHistory();
     } catch (err) {
       const detail = err?.response?.data?.detail;
-      const msg =
+      const baseMsg =
         (typeof detail === 'string' && detail) ||
         (err?.code === 'ECONNABORTED'
-          ? 'Превышено время ожидания ответа сервера. Обновите страницу — перенос мог уже завершиться.'
+          ? 'Превышено время ожидания ответа сервера'
           : 'Ошибка переноса истории');
-      message.error(msg);
+      const partialNote =
+        totalFilled > 0 || totalCreated > 0
+          ? ` (успело перенестись: снимков ${totalFilled}, кандидатов ${totalCreated} — можно нажать «Перенести» повторно для продолжения)`
+          : '';
+      message.error(`${baseMsg}${partialNote}`, 8);
+      if (totalFilled > 0 || totalCreated > 0) {
+        fetchCandidates();
+        if (activeTab === 'history') fetchHistory();
+      }
     } finally {
       setBackfillLoading(false);
     }
@@ -1648,11 +1697,19 @@ const EventsPage = () => {
       <Modal
         title="Перенос из существующей истории"
         open={backfillOpen}
-        onCancel={() => setBackfillOpen(false)}
+        onCancel={() => {
+          if (!backfillLoading) {
+            setBackfillOpen(false);
+            setBackfillProgress(null);
+          }
+        }}
+        closable={!backfillLoading}
+        maskClosable={!backfillLoading}
         onOk={applyBackfill}
         okText="Перенести"
         cancelText="Отмена"
         confirmLoading={backfillLoading}
+        cancelButtonProps={{ disabled: backfillLoading }}
         okButtonProps={{
           disabled:
             backfillLoading ||
@@ -1758,6 +1815,33 @@ const EventsPage = () => {
                 {backfillPreview.candidate_events_to_create} кандидатов — при переносе будут
                 восстановлены все.
               </Text>
+            )}
+
+            {backfillLoading && backfillProgress && (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: `1px solid ${token.colorBorderSecondary}`,
+                  background: token.colorFillAlter,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
+                  <Text type="secondary">Выполняется перенос...</Text>
+                  <Text style={{ fontVariantNumeric: 'tabular-nums' }}>
+                    Снимки: {backfillProgress.snapshotsDone} / {backfillProgress.snapshotsTotal} · Кандидаты: {backfillProgress.eventsDone} / {backfillProgress.eventsTotal}
+                  </Text>
+                </div>
+                <Progress
+                  size="small"
+                  percent={(() => {
+                    const tot = (backfillProgress.snapshotsTotal || 0) + (backfillProgress.eventsTotal || 0);
+                    const done = (backfillProgress.snapshotsDone || 0) + (backfillProgress.eventsDone || 0);
+                    return tot > 0 ? Math.min(99, Math.round((done / tot) * 100)) : 0;
+                  })()}
+                  status="active"
+                />
+              </div>
             )}
 
             {(backfillPreview.history_snapshots_to_fill || 0) === 0 &&

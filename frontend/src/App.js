@@ -78,7 +78,7 @@ const isPublicAuthRequest = (url = '') =>
 
 const api = axios.create({
   baseURL: BACKEND_URL ? `${BACKEND_URL}/api` : '/api',
-  timeout: 20000,
+  timeout: 120000,
 });
 
 api.interceptors.request.use((config) => {
@@ -114,7 +114,7 @@ const processQueue = (error, token = null) => {
   failedQueue = [];
 };
 
-const rawVersion = process.env.REACT_APP_VERSION || 'v0.6.1';
+const rawVersion = process.env.REACT_APP_VERSION || 'v0.6.2';
 export const APP_VERSION = rawVersion.startsWith('v') ? rawVersion : `v${rawVersion}`;
 
 const forceLogout = () => {

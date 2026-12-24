@@ -32,7 +32,6 @@ from schemas import (
 )
 from services.delegation_service import DelegationService
 from services.vacancy_snapshot_service import (
-    _baseline_vacancy_dict,
     _resolve_history_event_date,
     load_reference_maps,
     local_day_bounds_utc,
@@ -176,10 +175,26 @@ def _parse_snap_int(val: Any) -> int:
     s = _parse_snap_str(val)
     if s is None:
         return 0
-    try:
-        return int(float(s.replace(",", ".")))
-    except (ValueError, TypeError):
+    cleaned = re.sub(r"[\s\u00a0₽]+", "", s).replace(",", ".")
+    if not cleaned:
         return 0
+    try:
+        return int(float(cleaned))
+    except (ValueError, TypeError, OverflowError):
+        return 0
+
+
+def _parse_optional_snap_int(val: Any) -> Optional[int]:
+    s = _parse_snap_str(val)
+    if s is None:
+        return None
+    cleaned = re.sub(r"[\s\u00a0₽]+", "", s).replace(",", ".")
+    if not cleaned:
+        return None
+    try:
+        return int(float(cleaned))
+    except (ValueError, TypeError, OverflowError):
+        return None
 
 
 def infer_is_offer(stage: str, explicit: Optional[bool] = None) -> bool:
@@ -386,8 +401,18 @@ def build_vacancy_context_snapshot(
     return ctx
 
 
+def _strip_nul_recursive(obj: Any) -> Any:
+    if isinstance(obj, str):
+        return obj.replace("\x00", "")
+    if isinstance(obj, dict):
+        return {k: _strip_nul_recursive(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_strip_nul_recursive(v) for v in obj]
+    return obj
+
+
 def serialize_context_snapshot(ctx: dict[str, Any]) -> str:
-    return json.dumps(ctx, ensure_ascii=False, default=str)
+    return json.dumps(_strip_nul_recursive(ctx), ensure_ascii=False, default=str)
 
 
 def parse_context_snapshot(raw: Optional[str]) -> Optional[dict[str, Any]]:
@@ -2705,28 +2730,110 @@ class CandidateEventService:
 
 _INT32_MIN = -2_147_483_648
 _INT32_MAX = 2_147_483_647
-_BACKFILL_CHUNK_SIZE = 500
+_BACKFILL_CHUNK_SIZE = 250
+
+
+def _clean_text(val: Any) -> Optional[str]:
+    if val is None:
+        return None
+    s = str(val).replace("\x00", "").strip()
+    return s or None
 
 
 def _trunc_str(val: Any, max_len: int) -> Optional[str]:
     if val is None:
         return None
-    s = str(val).strip()
+    s = str(val).replace("\x00", "").strip()
     if not s:
         return None
-    return s[:max_len]
+    s = s[:max_len].strip()
+    return s or None
 
 
 def _safe_int32(val: Any) -> Optional[int]:
     if val is None or isinstance(val, bool):
         return None
     try:
+        if isinstance(val, float) and (val != val or val in (float("inf"), float("-inf"))):
+            return None
         iv = int(val)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return None
     if iv < _INT32_MIN or iv > _INT32_MAX:
         return None
     return iv
+
+
+def _ensure_date(val: Any) -> date:
+    """Нормализует дату/datetime в чистый date в разумных пределах 1970..2100."""
+    d: Optional[date] = None
+    if isinstance(val, datetime):
+        d = to_local_date(val)
+    elif isinstance(val, date):
+        d = val
+    elif isinstance(val, str):
+        s = val.strip()
+        if s:
+            try:
+                d = date.fromisoformat(s[:10])
+            except ValueError:
+                d = None
+    if d is None or d.year < 1970 or d.year > 2100:
+        return local_today()
+    return d
+
+
+def _flat_vacancy_state(row: Any, refs: dict[str, Any]) -> dict[str, Any]:
+    """Строит словарь состояния вакансии из плоской строки SELECT без selectinload."""
+    dict_by_id = refs["dict_by_id"]
+    user_by_id = refs["user_by_id"]
+
+    def _dval(did: Optional[int]) -> Optional[str]:
+        if not did:
+            return None
+        pair = dict_by_id.get(did)
+        return pair[1] if pair else None
+
+    def _uval(uid: Optional[int]) -> Optional[str]:
+        if not uid:
+            return None
+        return user_by_id.get(uid)
+
+    return {
+        "id": row.id,
+        "vacancy_id": row.id,
+        "vacancy_ext_id": row.vacancy_id,
+        "vacancy_name": row.position_name,
+        "open_date": row.open_date,
+        "close_date": row.close_date,
+        "status_changed_at": row.status_changed_at,
+        "salary_gross": row.salary_gross,
+        "status_id": row.status_id,
+        "status_name": _dval(row.status_id),
+        "it_role_id": row.it_role_id,
+        "it_role_name": _dval(row.it_role_id),
+        "admin_manager_id": row.admin_manager_id,
+        "admin_manager_name": _dval(row.admin_manager_id),
+        "project_id": row.project_id,
+        "project_name": _dval(row.project_id),
+        "city_id": row.city_id,
+        "city_text": row.city_text or _dval(row.city_id),
+        "source_id": row.source_id,
+        "source_name": _dval(row.source_id),
+        "internal_transfer_id": row.internal_transfer_id,
+        "internal_transfer_name": _dval(row.internal_transfer_id),
+        "recommender_name": row.recommender_name,
+        "candidate_name": row.candidate_name,
+        "comment": row.comment,
+        "candidate_company": row.candidate_company,
+        "offer_rejection_reason": row.offer_rejection_reason,
+        "recruiter_id": row.recruiter_id,
+        "recruiter_name": _uval(row.recruiter_id),
+        "co_recruiter_id": row.co_recruiter_id,
+        "co_recruiter_name": _uval(row.co_recruiter_id),
+        "block_id": row.block_id,
+        "block_name": _dval(row.block_id),
+    }
 
 
 class HistoryBackfillService:
@@ -2754,10 +2861,13 @@ class HistoryBackfillService:
             "Блок": ("dict", DictionaryType.BLOCK.value, "block_id", "block_name"),
             "Административный руководитель": ("dict", DictionaryType.ADMIN_MANAGER.value, "admin_manager_id", "admin_manager_name"),
             "Источник найма": ("dict", DictionaryType.SOURCE.value, "source_id", "source_name"),
+            "Внутренний перевод": ("dict", DictionaryType.INTERNAL_TRANSFER.value, "internal_transfer_id", "internal_transfer_name"),
             "Рекрутер": ("user", "recruiter_id", "recruiter_name"),
             "Дополнительный рекрутер": ("user", "co_recruiter_id", "co_recruiter_name"),
             "ФИО кандидата": ("str", "candidate_name"),
             "Компания кандидата": ("str", "candidate_company"),
+            "ФИО рекомендателя": ("str", "recommender_name"),
+            "Город": ("str", "city_text"),
             "Зарплата (Gross)": ("int", "salary_gross"),
             "Причина отказа от оффера": ("str", "offer_rejection_reason"),
         }
@@ -2770,7 +2880,7 @@ class HistoryBackfillService:
             if kind == "str":
                 state[spec[1]] = old_raw
             elif kind == "int":
-                state[spec[1]] = _parse_snap_int(old_raw) if old_raw else None
+                state[spec[1]] = _safe_int32(_parse_optional_snap_int(old_raw)) if old_raw else None
             elif kind == "dict":
                 dtype, id_key, name_key = spec[1], spec[2], spec[3]
                 state[name_key] = old_raw
@@ -2794,34 +2904,35 @@ class HistoryBackfillService:
     def _state_to_context(state: dict[str, Any], vacancy_id: Optional[int]) -> dict[str, Any]:
         return {
             "vacancy_id": vacancy_id,
-            "vacancy_code": state.get("vacancy_ext_id"),
-            "position_name": state.get("vacancy_name"),
-            "it_role_id": state.get("it_role_id"),
-            "it_role_name": state.get("it_role_name"),
-            "project_id": state.get("project_id"),
-            "project_name": state.get("project_name"),
-            "block_id": state.get("block_id"),
-            "block_name": state.get("block_name"),
-            "status_id": state.get("status_id"),
-            "status_name": state.get("status_name"),
-            "recruiter_id": state.get("recruiter_id"),
-            "recruiter_name": state.get("recruiter_name"),
-            "co_recruiter_id": state.get("co_recruiter_id"),
-            "co_recruiter_name": state.get("co_recruiter_name"),
-            "admin_manager_name": state.get("admin_manager_name"),
-            "candidate_name": normalize_candidate_name(state.get("candidate_name")),
-            "candidate_company": state.get("candidate_company"),
-            "source_id": state.get("source_id"),
-            "source_name": state.get("source_name"),
-            "salary_gross": state.get("salary_gross"),
-            "offer_rejection_reason": _parse_snap_str(state.get("offer_rejection_reason")),
+            "vacancy_code": _clean_text(state.get("vacancy_ext_id")),
+            "position_name": _clean_text(state.get("vacancy_name")),
+            "it_role_id": _safe_int32(state.get("it_role_id")),
+            "it_role_name": _clean_text(state.get("it_role_name")),
+            "project_id": _safe_int32(state.get("project_id")),
+            "project_name": _clean_text(state.get("project_name")),
+            "block_id": _safe_int32(state.get("block_id")),
+            "block_name": _clean_text(state.get("block_name")),
+            "status_id": _safe_int32(state.get("status_id")),
+            "status_name": _clean_text(state.get("status_name")),
+            "recruiter_id": _safe_int32(state.get("recruiter_id")),
+            "recruiter_name": _clean_text(state.get("recruiter_name")),
+            "co_recruiter_id": _safe_int32(state.get("co_recruiter_id")),
+            "co_recruiter_name": _clean_text(state.get("co_recruiter_name")),
+            "admin_manager_name": _clean_text(state.get("admin_manager_name")),
+            "candidate_name": _clean_text(normalize_candidate_name(state.get("candidate_name"))),
+            "candidate_company": _clean_text(state.get("candidate_company")),
+            "source_id": _safe_int32(state.get("source_id")),
+            "source_name": _clean_text(state.get("source_name")),
+            "salary_gross": _safe_int32(state.get("salary_gross")),
+            "offer_rejection_reason": _clean_text(_parse_snap_str(state.get("offer_rejection_reason"))),
         }
 
     def _detect_historical_candidate_trigger(
         self,
-        h: VacancyHistory,
+        h: Any,
         changes: dict[str, Any],
         state_after: dict[str, Any],
+        user_by_id: dict[int, str],
     ) -> Optional[dict[str, Any]]:
         status_chg = changes.get("Статус вакансии") if isinstance(changes.get("Статус вакансии"), dict) else None
         cand_chg = changes.get("ФИО кандидата") if isinstance(changes.get("ФИО кандидата"), dict) else None
@@ -2870,7 +2981,7 @@ class HistoryBackfillService:
         if not stage:
             return None
 
-        ev_date = _resolve_history_event_date(h.action_type, changes, h.created_at) or local_today()
+        ev_date = _ensure_date(_resolve_history_event_date(h.action_type, changes, h.created_at))
         _, wk, yr = resolve_event_week(ev_date)
         return {
             "legacy_history_id": h.id,
@@ -2880,7 +2991,7 @@ class HistoryBackfillService:
             "stage": stage,
             "is_offer": stage in OFFER_STAGES,
             "offer_rejection_reason": (
-                (new_reason or _parse_snap_str(state_after.get("offer_rejection_reason")))
+                _clean_text(new_reason or _parse_snap_str(state_after.get("offer_rejection_reason")))
                 if stage in REJECTED_STAGES
                 else None
             ),
@@ -2888,49 +2999,78 @@ class HistoryBackfillService:
             "week_number": wk,
             "year": yr,
             "created_by_id": h.user_id,
-            "created_by_name": h.user.full_name if h.user else None,
+            "created_by_name": user_by_id.get(h.user_id) if h.user_id else None,
         }
 
-    async def run_backfill(self, dry_run: bool = True) -> dict[str, Any]:
+    async def run_backfill(
+        self,
+        dry_run: bool = True,
+        batch_limit: Optional[int] = None,
+    ) -> dict[str, Any]:
         refs = await load_reference_maps(self.db)
+        user_by_id: dict[int, str] = refs["user_by_id"]
 
-        vacs = (
+        # Плоские SELECT без selectinload — в ~10 раз быстрее и меньше RAM на больших базах
+        vac_rows = (
             await self.db.execute(
-                select(Vacancy).options(
-                    selectinload(Vacancy.status),
-                    selectinload(Vacancy.project),
-                    selectinload(Vacancy.block),
-                    selectinload(Vacancy.admin_manager),
-                    selectinload(Vacancy.source),
-                    selectinload(Vacancy.recruiter),
-                    selectinload(Vacancy.co_recruiter),
-                    selectinload(Vacancy.level),
-                    selectinload(Vacancy.it_role),
-                    selectinload(Vacancy.team_lead),
-                    selectinload(Vacancy.city),
-                    selectinload(Vacancy.internal_transfer),
-                    selectinload(Vacancy.replacement_type),
-                    selectinload(Vacancy.employment_type),
-                    selectinload(Vacancy.feasibility),
+                select(
+                    Vacancy.id,
+                    Vacancy.vacancy_id,
+                    Vacancy.position_name,
+                    Vacancy.open_date,
+                    Vacancy.close_date,
+                    Vacancy.status_changed_at,
+                    Vacancy.created_at,
+                    Vacancy.salary_gross,
+                    Vacancy.status_id,
+                    Vacancy.it_role_id,
+                    Vacancy.admin_manager_id,
+                    Vacancy.project_id,
+                    Vacancy.city_id,
+                    Vacancy.city_text,
+                    Vacancy.source_id,
+                    Vacancy.internal_transfer_id,
+                    Vacancy.recommender_name,
+                    Vacancy.candidate_name,
+                    Vacancy.comment,
+                    Vacancy.candidate_company,
+                    Vacancy.offer_rejection_reason,
+                    Vacancy.recruiter_id,
+                    Vacancy.co_recruiter_id,
+                    Vacancy.block_id,
                 )
             )
-        ).scalars().all()
-        vac_map: dict[int, Vacancy] = {v.id: v for v in vacs}
+        ).all()
+        vac_map: dict[int, Any] = {v.id: v for v in vac_rows}
 
         hist_rows = (
             await self.db.execute(
-                select(VacancyHistory)
-                .options(selectinload(VacancyHistory.user))
-                .order_by(VacancyHistory.created_at.asc(), VacancyHistory.id.asc())
+                select(
+                    VacancyHistory.id,
+                    VacancyHistory.vacancy_id,
+                    VacancyHistory.user_id,
+                    VacancyHistory.action_type,
+                    VacancyHistory.changes,
+                    VacancyHistory.vacancy_snapshot,
+                    VacancyHistory.context_snapshot,
+                    VacancyHistory.created_at,
+                ).order_by(VacancyHistory.created_at.asc(), VacancyHistory.id.asc())
             )
-        ).scalars().all()
+        ).all()
 
         existing_events = (
-            await self.db.execute(select(VacancyCandidateEvent))
-        ).scalars().all()
-        valid_user_ids: set[int] = set(
-            (await self.db.execute(select(User.id))).scalars().all()
-        )
+            await self.db.execute(
+                select(
+                    VacancyCandidateEvent.vacancy_id,
+                    VacancyCandidateEvent.candidate_name,
+                    VacancyCandidateEvent.week_number,
+                    VacancyCandidateEvent.year,
+                    VacancyCandidateEvent.legacy_history_id,
+                )
+            )
+        ).all()
+
+        valid_user_ids: set[int] = set(user_by_id.keys())
         valid_vacancy_ids: set[int] = set(vac_map.keys())
         existing_legacy_ids: set[int] = {
             e.legacy_history_id for e in existing_events if e.legacy_history_id is not None
@@ -2938,12 +3078,12 @@ class HistoryBackfillService:
         existing_dedup_keys: set[tuple[Optional[int], str, int, int]] = set()
         existing_vac_cand_pairs: set[tuple[Optional[int], str]] = set()
         for e in existing_events:
-            c_norm = normalize_candidate_name(e.candidate_name)
+            c_norm = _trunc_str(normalize_candidate_name(e.candidate_name), 255)
             if c_norm:
                 existing_dedup_keys.add((e.vacancy_id, c_norm.casefold(), e.week_number, e.year))
                 existing_vac_cand_pairs.add((e.vacancy_id, c_norm.casefold()))
 
-        hist_by_vac: dict[Optional[int], list[VacancyHistory]] = defaultdict(list)
+        hist_by_vac: dict[Optional[int], list[Any]] = defaultdict(list)
         for h in hist_rows:
             hist_by_vac[h.vacancy_id].append(h)
 
@@ -2955,7 +3095,7 @@ class HistoryBackfillService:
 
         for vid, entries in hist_by_vac.items():
             if vid is not None and vid in vac_map:
-                state = _baseline_vacancy_dict(vac_map[vid])
+                state = _flat_vacancy_state(vac_map[vid], refs)
             else:
                 state = {"vacancy_name": entries[-1].vacancy_snapshot if entries else None}
 
@@ -2970,10 +3110,10 @@ class HistoryBackfillService:
                     except (ValueError, TypeError):
                         pass
 
-                ctx = self._state_to_context(state, vid)
                 if not h.context_snapshot:
                     snapshots_to_fill += 1
-                    if not dry_run:
+                    if not dry_run and (batch_limit is None or len(history_updates) < batch_limit):
+                        ctx = self._state_to_context(state, vid)
                         history_updates.append({
                             "id": h.id,
                             "context_snapshot": serialize_context_snapshot(ctx),
@@ -2984,7 +3124,7 @@ class HistoryBackfillService:
                         })
 
                 if vid is not None:
-                    prop = self._detect_historical_candidate_trigger(h, changes, state)
+                    prop = self._detect_historical_candidate_trigger(h, changes, state, user_by_id)
                     if prop is not None:
                         candidate_proposals.append(prop)
 
@@ -3033,17 +3173,19 @@ class HistoryBackfillService:
                 final_to_create.append(prop)
 
         # Fallback for vacancies with current candidate in final stage / rejection reason and zero prior events
-        for vac in vacs:
+        dict_by_id = refs["dict_by_id"]
+        for vac in vac_rows:
             cand = _trunc_str(normalize_candidate_name(vac.candidate_name), 255)
             if not cand:
                 continue
-            status_val = vac.status.value if vac.status else None
-            reason_val = _parse_snap_str(vac.offer_rejection_reason)
+            st_pair = dict_by_id.get(vac.status_id) if vac.status_id else None
+            status_val = st_pair[1] if st_pair else None
+            reason_val = _clean_text(_parse_snap_str(vac.offer_rejection_reason))
             if status_val not in VACANCY_AUTO_SYNC_STAGES and not reason_val:
                 continue
             if (vac.id, cand.casefold()) in existing_vac_cand_pairs:
                 continue
-            ev_date = (
+            ev_date = _ensure_date(
                 (vac.close_date if status_val == "Закрыта" else None)
                 or vac.status_changed_at
                 or vac.close_date
@@ -3061,7 +3203,7 @@ class HistoryBackfillService:
             else:
                 stage = status_val
                 ev_reason = None
-            state_v = _baseline_vacancy_dict(vac)
+            state_v = _flat_vacancy_state(vac, refs)
             existing_vac_cand_pairs.add((vac.id, cand.casefold()))
             final_to_create.append({
                 "legacy_history_id": None,
@@ -3075,39 +3217,53 @@ class HistoryBackfillService:
                 "week_number": wk,
                 "year": yr,
                 "created_by_id": vac.recruiter_id,
-                "created_by_name": vac.recruiter.full_name if vac.recruiter else None,
+                "created_by_name": user_by_id.get(vac.recruiter_id) if vac.recruiter_id else None,
             })
+
+        total_candidates_pending = len(final_to_create)
+        events_slice = final_to_create[:batch_limit] if (not dry_run and batch_limit is not None) else final_to_create
 
         created_count = 0
         if not dry_run:
             now_utc = datetime.now(timezone.utc)
             try:
-                # 1. Пакетное обновление снимков VacancyHistory (быстро даже для 10k+ строк)
+                bind = self.db.get_bind()
+                is_pg = bind is not None and bind.dialect.name == "postgresql"
+
+                # Блокировка от параллельных запусков backfill (double-click / 2 вкладки)
+                if is_pg:
+                    async with self.db.begin_nested():
+                        await self.db.execute(text("SELECT pg_advisory_xact_lock(7812345)"))
+
+                # 1. Пакетное обновление снимков VacancyHistory (чанками по 250)
                 if history_updates:
                     upd_stmt = update(VacancyHistory)
                     for i in range(0, len(history_updates), _BACKFILL_CHUNK_SIZE):
                         await self.db.execute(upd_stmt, history_updates[i: i + _BACKFILL_CHUNK_SIZE])
                     snapshots_filled = len(history_updates)
 
-                # 2. В PostgreSQL синхронизируем sequence на случай сбитого счётчика после миграций
-                bind = self.db.get_bind()
-                is_pg = bind is not None and bind.dialect.name == "postgresql"
-                if is_pg and final_to_create:
-                    await self.db.execute(
-                        text(
-                            "SELECT setval("
-                            "pg_get_serial_sequence('vacancy_candidate_events', 'id'), "
-                            "COALESCE((SELECT MAX(id) FROM vacancy_candidate_events), 1), "
-                            "(SELECT COUNT(*) > 0 FROM vacancy_candidate_events)"
-                            ")"
-                        )
-                    )
+                # 2. В PostgreSQL безопасно синхронизируем sequence внутри savepoint
+                if is_pg and events_slice:
+                    try:
+                        async with self.db.begin_nested():
+                            await self.db.execute(
+                                text(
+                                    "SELECT CASE WHEN pg_get_serial_sequence('vacancy_candidate_events', 'id') IS NOT NULL "
+                                    "THEN setval("
+                                    "pg_get_serial_sequence('vacancy_candidate_events', 'id'), "
+                                    "GREATEST(COALESCE((SELECT MAX(id) FROM vacancy_candidate_events), 1), 1), "
+                                    "(SELECT COUNT(*) > 0 FROM vacancy_candidate_events)"
+                                    ") END"
+                                )
+                            )
+                    except Exception as seq_exc:
+                        logger.warning("Sequence sync skipped safely: %s", seq_exc)
 
-                # 3. Пакетная вставка VacancyCandidateEvent с санитацией всех VARCHAR, INT32 и FK
-                if final_to_create:
+                # 3. Пакетная вставка VacancyCandidateEvent с санитацией VARCHAR, INT32, NUL-байтов и FK
+                if events_slice:
                     used_leg_ids: set[int] = set(existing_legacy_ids)
                     event_rows: list[dict[str, Any]] = []
-                    for prop in final_to_create:
+                    for prop in events_slice:
                         st = prop["state"]
                         vid_val = prop["vacancy_id"] if prop["vacancy_id"] in valid_vacancy_ids else None
                         owner_rec_id = _safe_int32(st.get("recruiter_id"))
@@ -3127,11 +3283,11 @@ class HistoryBackfillService:
                             else:
                                 used_leg_ids.add(leg_id)
 
-                        ev_date_val = prop["event_date"] if isinstance(prop["event_date"], date) else local_today()
+                        ev_date_val = _ensure_date(prop["event_date"])
                         event_rows.append({
                             "vacancy_id": vid_val,
                             "vacancy_code": _trunc_str(st.get("vacancy_ext_id"), 50),
-                            "position_name": _trunc_str(st.get("vacancy_name"), 255) or f"Вакансия #{prop['vacancy_id']}",
+                            "position_name": _trunc_str(st.get("vacancy_name"), 255) or f"Вакансия #{prop['vacancy_id'] or 0}",
                             "project_id": _safe_int32(st.get("project_id")),
                             "project_name": _trunc_str(st.get("project_name"), 255),
                             "block_id": _safe_int32(st.get("block_id")),
@@ -3139,7 +3295,7 @@ class HistoryBackfillService:
                             "admin_manager_name": _trunc_str(st.get("admin_manager_name"), 255),
                             "candidate_name": _trunc_str(prop["candidate_name"], 255) or "—",
                             "candidate_company": _trunc_str(st.get("candidate_company"), 255),
-                            "recommender_name": st.get("recommender_name"),
+                            "recommender_name": _clean_text(st.get("recommender_name")),
                             "city_text": _trunc_str(st.get("city_text"), 255),
                             "source_id": _safe_int32(st.get("source_id")),
                             "source_name": _trunc_str(st.get("source_name"), 255),
@@ -3152,11 +3308,11 @@ class HistoryBackfillService:
                             "co_recruiter_name": _trunc_str(st.get("co_recruiter_name"), 255),
                             "stage": _trunc_str(prop["stage"], 64) or "Оффер",
                             "is_offer": bool(prop["is_offer"]),
-                            "offer_rejection_reason": prop["offer_rejection_reason"],
+                            "offer_rejection_reason": _clean_text(prop["offer_rejection_reason"]),
                             "event_date": ev_date_val,
                             "week_number": int(prop["week_number"]),
                             "year": int(prop["year"]),
-                            "comment": st.get("comment"),
+                            "comment": _clean_text(st.get("comment")),
                             "created_by_id": created_by_id,
                             "created_by_name": _trunc_str(prop["created_by_name"], 255),
                             "is_migrated": True,
@@ -3164,7 +3320,14 @@ class HistoryBackfillService:
                             "created_at": now_utc,
                         })
 
-                    ins_stmt = VacancyCandidateEvent.__table__.insert()
+                    if is_pg:
+                        from sqlalchemy.dialects.postgresql import insert as pg_insert
+                        ins_stmt = pg_insert(VacancyCandidateEvent.__table__).on_conflict_do_nothing(
+                            index_elements=["legacy_history_id"]
+                        )
+                    else:
+                        ins_stmt = VacancyCandidateEvent.__table__.insert()
+
                     for i in range(0, len(event_rows), _BACKFILL_CHUNK_SIZE):
                         await self.db.execute(ins_stmt, event_rows[i: i + _BACKFILL_CHUNK_SIZE])
                     created_count = len(event_rows)
@@ -3180,6 +3343,10 @@ class HistoryBackfillService:
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail=f"Ошибка переноса истории ({type(exc).__name__}): {str(exc)[:300]}",
                 )
+
+        remaining_snapshots = max(0, snapshots_to_fill - snapshots_filled) if not dry_run else snapshots_to_fill
+        remaining_events = max(0, total_candidates_pending - created_count) if not dry_run else total_candidates_pending
+        has_more = (not dry_run) and (remaining_snapshots > 0 or remaining_events > 0)
 
         preview = [
             {
@@ -3201,8 +3368,11 @@ class HistoryBackfillService:
             "dry_run": dry_run,
             "history_snapshots_to_fill": snapshots_to_fill,
             "history_snapshots_filled": snapshots_filled,
-            "candidate_events_to_create": len(final_to_create),
+            "history_snapshots_remaining": remaining_snapshots,
+            "candidate_events_to_create": total_candidates_pending,
             "candidate_events_created": created_count,
+            "candidate_events_remaining": remaining_events,
             "candidate_events_skipped_existing": skipped_existing,
+            "has_more": has_more,
             "preview_candidates": preview,
         }

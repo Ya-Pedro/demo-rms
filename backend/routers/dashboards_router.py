@@ -2145,3 +2145,38 @@ async def export_closed_by_recruiter(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.get("/data-quality")
+async def get_dashboard_data_quality(
+    start_date:           Optional[str] = Query(None),
+    end_date:             Optional[str] = Query(None),
+    it_role_ids:          Optional[str] = Query(None),
+    level_ids:            Optional[str] = Query(None),
+    admin_manager_ids:    Optional[str] = Query(None),
+    project_ids:          Optional[str] = Query(None),
+    recruiter_ids:        Optional[str] = Query(None),
+    block_ids:            Optional[str] = Query(None),
+    status_ids:           Optional[str] = Query(None),
+    source_ids:           Optional[str] = Query(None),
+    replacement_type_ids: Optional[str] = Query(None),
+    employment_type_ids:  Optional[str] = Query(None),
+    vacancy_ids:          Optional[str] = Query(None),
+    block_id:             Optional[int] = Query(None),
+    project_id:           Optional[int] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role != UserRole.SUPERADMIN:
+        raise HTTPException(
+            status_code=403,
+            detail="Доступ к контролю данных разрешен только суперадминистраторам",
+        )
+
+    flt = _parse_dashboard_filters(
+        start_date, end_date, it_role_ids, level_ids, admin_manager_ids,
+        project_ids, recruiter_ids, block_ids, status_ids, vacancy_ids,
+        block_id, project_id, source_ids, replacement_type_ids, employment_type_ids,
+    )
+    from services.data_quality_service import run_data_quality_checks
+    return await run_data_quality_checks(db, flt)

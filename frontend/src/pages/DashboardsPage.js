@@ -22,8 +22,10 @@ import {
   TableOutlined, SettingOutlined, HolderOutlined,
   ArrowLeftOutlined, ArrowRightOutlined, UndoOutlined, CheckOutlined,
 } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ThemeContext } from '../App';
+import { tokenStorage } from '../tokenStorage';
+import DataQualityTab from '../components/DataQualityTab';
 
 const { Title, Text } = Typography;
 const { RangePicker } = DatePicker;
@@ -2171,6 +2173,8 @@ const saveSavedDashboardsFilters = (filters) => {
 export default function DashboardsPage() {
   const isMobile = useIsMobile();
   const { isDarkMode } = React.useContext(ThemeContext);
+  const queryClient = useQueryClient();
+  const isSuperAdmin = useMemo(() => tokenStorage.getUser()?.role === 'superadmin', []);
   const savedDashboardsFilters = React.useMemo(() => loadSavedDashboardsFilters(), []);
 
   const [period,         setPeriod]        = useState(() => {
@@ -2320,6 +2324,32 @@ export default function DashboardsPage() {
     return p;
   };
 
+  const dataQualityFilterString = useMemo(() => {
+    const p = new URLSearchParams();
+    if (period?.[0]) p.append('start_date', period[0].format('YYYY-MM-DD'));
+    if (period?.[1]) p.append('end_date',   period[1].format('YYYY-MM-DD'));
+    if (itRoleIds?.length)          p.append('it_role_ids',          itRoleIds.join(','));
+    if (levelIds?.length)           p.append('level_ids',            levelIds.join(','));
+    if (adminMgrIds?.length)        p.append('admin_manager_ids',    adminMgrIds.join(','));
+    if (projectIds?.length)         p.append('project_ids',          projectIds.join(','));
+    if (recruiterIds?.length)       p.append('recruiter_ids',        recruiterIds.join(','));
+    if (blockIds?.length)           p.append('block_ids',            blockIds.join(','));
+    if (statusIds?.length)          p.append('status_ids',           statusIds.join(','));
+    if (sourceIds?.length)          p.append('source_ids',           sourceIds.join(','));
+    if (replacementTypeIds?.length) p.append('replacement_type_ids', replacementTypeIds.join(','));
+    if (employmentTypeIds?.length)  p.append('employment_type_ids',  employmentTypeIds.join(','));
+    if (vacancyIds?.length)         p.append('vacancy_ids',          vacancyIds.join(','));
+    return p.toString();
+  }, [
+    period, itRoleIds, levelIds, adminMgrIds, projectIds, recruiterIds,
+    blockIds, statusIds, sourceIds, replacementTypeIds, employmentTypeIds, vacancyIds,
+  ]);
+
+  const handleDataQualityChanged = () => {
+    queryClient.invalidateQueries({ queryKey: ['dashboard-data-quality'] });
+    queryClient.invalidateQueries({ queryKey: ['dashboards'] });
+  };
+
   const fetchDashboardData = async () => {
     const params = buildParams();
     params.append('_t', Date.now());
@@ -2333,6 +2363,7 @@ export default function DashboardsPage() {
       const params = buildParams();
       const res = await api.get(`/dashboards/export/recruiter-load?${params.toString()}`, {
         responseType: 'blob',
+        timeout: 300000,
       });
       const url = window.URL.createObjectURL(new Blob([res.data]));
       const link = document.createElement('a');
@@ -2359,6 +2390,7 @@ export default function DashboardsPage() {
       if (quarterArg) params.append('quarter', String(quarterArg));
       const res = await api.get(`/dashboards/export/closed-by-recruiter?${params.toString()}`, {
         responseType: 'blob',
+        timeout: 300000,
       });
       const url = window.URL.createObjectURL(new Blob([res.data]));
       const link = document.createElement('a');
@@ -2384,6 +2416,7 @@ export default function DashboardsPage() {
       const params = buildParams();
       const res = await api.get(`/dashboards/export/ivakhin-statuses?${params.toString()}`, {
         responseType: 'blob',
+        timeout: 300000,
       });
       const url = window.URL.createObjectURL(new Blob([res.data]));
       const link = document.createElement('a');
@@ -2802,20 +2835,27 @@ export default function DashboardsPage() {
           <Button 
             type="primary" 
             icon={<ReloadOutlined />} 
-            onClick={() => refetch()} 
+            onClick={() => {
+              refetch();
+              if (isSuperAdmin && activeTab === 'data_quality') {
+                queryClient.invalidateQueries({ queryKey: ['dashboard-data-quality'] });
+              }
+            }} 
             loading={isFetching}
             style={{ borderRadius: 6 }}
           >
             Обновить
           </Button>
-          <Tooltip title={isConfigMode ? 'Завершить настройку' : 'Настройка дашбордов'}>
-            <Button 
-              icon={<SettingOutlined />}
-              type={isConfigMode ? 'primary' : 'default'}
-              onClick={() => setIsConfigMode(!isConfigMode)}
-              style={{ borderRadius: 6 }}
-            />
-          </Tooltip>
+          {activeTab !== 'data_quality' && (
+            <Tooltip title={isConfigMode ? 'Завершить настройку' : 'Настройка дашбордов'}>
+              <Button 
+                icon={<SettingOutlined />}
+                type={isConfigMode ? 'primary' : 'default'}
+                onClick={() => setIsConfigMode(!isConfigMode)}
+                style={{ borderRadius: 6 }}
+              />
+            </Tooltip>
+          )}
         </Space>
       </div>
 
@@ -2867,16 +2907,28 @@ export default function DashboardsPage() {
 
       <Tabs
         activeKey={activeTab}
-        onChange={setActiveTab}
+        onChange={(key) => {
+          setActiveTab(key);
+          if (key === 'data_quality') setIsConfigMode(false);
+        }}
         style={{ marginBottom: 16 }}
         items={[
           { key: 'all', label: 'Все' },
           { key: 'statuses', label: 'Статусы и загрузка' },
           { key: 'funnel', label: 'Воронка и конверсия' },
           { key: 'analytics', label: 'Сроки и структура' },
+          ...(isSuperAdmin ? [{ key: 'data_quality', label: 'Контроль данных' }] : []),
         ]}
       />
 
+      {activeTab === 'data_quality' && isSuperAdmin ? (
+        <DataQualityTab
+          filterQueryString={dataQualityFilterString}
+          isMobile={isMobile}
+          onDataChanged={handleDataQualityChanged}
+        />
+      ) : (
+      <>
       {isConfigMode && (
         <Alert
           type="info"
@@ -3026,6 +3078,8 @@ export default function DashboardsPage() {
             );
           })}
         </Row>
+      )}
+      </>
       )}
 
       {/* Formula Modal */}

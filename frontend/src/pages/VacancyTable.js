@@ -596,6 +596,7 @@ const VacancyTable = ({
       fd.append('file', file);
       const { data } = await api.post('/vacancies/import/preview', fd, {
         headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 300000,
       });
       setImportPreview(data);
       if (data.missing_dictionaries && data.missing_dictionaries.length > 0) {
@@ -670,6 +671,7 @@ const VacancyTable = ({
 
       const { data: res } = await api.post('/vacancies/import', fd, {
         headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 600000,
       });
       setImportResult(res);
       if (!res.errors?.length) {

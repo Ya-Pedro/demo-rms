@@ -213,6 +213,183 @@ async def test_backfill_resilience_long_strings_int32_fk_batches_and_idempotency
             assert again_data["history_snapshots_filled"] == 0
             assert again_data["candidate_events_to_create"] == 0
             assert again_data["candidate_events_created"] == 0
+            assert again_data["has_more"] is False
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_backfill_chunked_resumable_nul_bytes_dates_and_nginx_timeouts():
+    """
+    Проверяет:
+    1) Очистку NUL-байтов (\\x00) в строках и JSON context_snapshot (PostgreSQL UTF-8 safety);
+    2) Парсинг ЗП с пробелами/NBSP/₽ ('250\\u00a0000 ₽') и аномальные даты (0001-01-01 / 9999-12-31);
+    3) Усечение с пробелом на 255-й позиции без дублей при повторном прогоне;
+    4) Пошаговый (chunked) перенос через batch_limit=200 (имитация жёсткого 60s K8s Ingress):
+       каждый шаг возвращает has_more/remaining, суммарно переносит 100% и идемпотентен;
+    5) Таймауты nginx.conf (300s на /api/, 600s на /api/events/backfill и /api/backup/).
+    """
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    Session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def override_db():
+        async with Session() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = override_db
+    FastAPICache.init(InMemoryBackend(), prefix="test-backfill-chunked", key_builder=rms_key_builder)
+
+    try:
+        today = date.today()
+        async with Session() as db:
+            sa = User(
+                email="sa2@backfill.test",
+                hashed_password=get_password_hash("Pass123!"),
+                full_name="Суперадмин Чанк",
+                role=UserRole.SUPERADMIN,
+                is_active=True,
+            )
+            db.add(sa)
+            st_closed = Dictionary(type=DictionaryType.VACANCY_STATUS, value="Закрыта")
+            st_open = Dictionary(type=DictionaryType.VACANCY_STATUS, value="Открыта")
+            db.add_all([st_closed, st_open])
+            await db.commit()
+            for obj in (sa, st_closed, st_open):
+                await db.refresh(obj)
+
+            # Вакансия с NUL-байтами, пробелом ровно на 255-м символе и аномальной датой 0001-01-01
+            tricky_name = "Петров\x00 " + ("Б" * 246) + "   хвост"
+            v_nul = Vacancy(
+                vacancy_id="NUL-1",
+                position_name="Инженер\x00 БД",
+                status_id=st_closed.id,
+                open_date=date(1, 1, 1),
+                close_date=date(9999, 12, 31),
+                candidate_name=tricky_name,
+                candidate_company="ООО\x00 Тест",
+                comment="Коммент\x00 с нулём",
+                recruiter_id=sa.id,
+                salary_gross=250000,
+            )
+            db.add(v_nul)
+            await db.flush()
+            db.add(
+                VacancyHistory(
+                    vacancy_id=v_nul.id,
+                    user_id=sa.id,
+                    action_type="UPDATE",
+                    changes=json.dumps(
+                        {
+                            "Статус вакансии": {"old": "Открыта", "new": "Закрыта"},
+                            "Зарплата (Gross)": {"old": "250\u00a0000 ₽", "new": "300 000 ₽"},
+                            "Комментарий": {"old": "Старый\x00", "new": "Новый\x00"},
+                        },
+                        ensure_ascii=False,
+                    ),
+                    vacancy_snapshot=v_nul.position_name,
+                    created_at=datetime.now(timezone.utc) - timedelta(days=1),
+                )
+            )
+
+            # 450 вакансий (450 снимков + 450 кандидатов) -> при batch_limit=200 потребуется ровно 3 шага
+            vacs = []
+            for idx in range(1, 451):
+                vacs.append(
+                    Vacancy(
+                        vacancy_id=f"CH-{idx}",
+                        position_name=f"Chunk Role {idx}",
+                        status_id=st_closed.id,
+                        open_date=today - timedelta(days=15),
+                        close_date=today - timedelta(days=1),
+                        candidate_name=f"Кандидат Чанк {idx}",
+                        recruiter_id=sa.id,
+                        salary_gross=200000,
+                    )
+                )
+            db.add_all(vacs)
+            await db.flush()
+            now_utc = datetime.now(timezone.utc)
+            db.add_all([
+                VacancyHistory(
+                    vacancy_id=v.id,
+                    user_id=sa.id,
+                    action_type="UPDATE",
+                    changes=json.dumps({"Статус вакансии": {"old": "Открыта", "new": "Закрыта"}}, ensure_ascii=False),
+                    vacancy_snapshot=v.position_name,
+                    created_at=now_utc - timedelta(days=1),
+                )
+                for v in vacs
+            ])
+            await db.commit()
+
+        hdr = {"Authorization": f"Bearer {create_access_token({'sub': sa.email, 'role': sa.role.value})}"}
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            dry = (await client.post("/api/events/backfill?dry_run=true", headers=hdr)).json()
+            assert dry["history_snapshots_to_fill"] == 451
+            assert dry["candidate_events_to_create"] == 451
+
+            steps = 0
+            tot_filled = 0
+            tot_created = 0
+            while True:
+                steps += 1
+                assert steps <= 10, "Chunked backfill loop did not terminate!"
+                res = await client.post("/api/events/backfill?dry_run=false&batch_limit=200", headers=hdr)
+                assert res.status_code == 200, res.text
+                d = res.json()
+                tot_filled += d["history_snapshots_filled"]
+                tot_created += d["candidate_events_created"]
+                if not d["has_more"]:
+                    assert d["history_snapshots_remaining"] == 0
+                    assert d["candidate_events_remaining"] == 0
+                    break
+
+            assert steps == 3
+            assert tot_filled == 451
+            assert tot_created == 451
+
+            # Проверяем очистку NUL-байтов и нормализацию даты
+            async with Session() as db:
+                ev_nul = (
+                    await db.execute(
+                        select(VacancyCandidateEvent).where(VacancyCandidateEvent.vacancy_id == v_nul.id)
+                    )
+                ).scalar_one()
+                assert "\x00" not in ev_nul.candidate_name
+                assert "\x00" not in (ev_nul.candidate_company or "")
+                assert "\x00" not in ev_nul.position_name
+                assert "\x00" not in (ev_nul.comment or "")
+                assert not ev_nul.candidate_name.endswith(" ")
+                assert 1970 <= ev_nul.event_date.year <= 2100
+
+                h_nul = (
+                    await db.execute(
+                        select(VacancyHistory).where(VacancyHistory.vacancy_id == v_nul.id)
+                    )
+                ).scalar_one()
+                assert h_nul.context_snapshot is not None
+                assert "\x00" not in h_nul.context_snapshot
+
+                total_evs = (await db.execute(select(func.count(VacancyCandidateEvent.id)))).scalar()
+                assert total_evs == 451
+
+            # Повторный запуск после chunked-переноса -> строго 0 / 0
+            r_post = (await client.post("/api/events/backfill?dry_run=true", headers=hdr)).json()
+            assert r_post["history_snapshots_to_fill"] == 0
+            assert r_post["candidate_events_to_create"] == 0
+
+        # Проверка nginx.conf на щедрые таймауты для больших баз
+        nginx_paths = ["/frontend/nginx.conf", "../frontend/nginx.conf"]
+        for np in nginx_paths:
+            if os.path.exists(np):
+                conf = open(np, encoding="utf-8").read()
+                assert conf.count("proxy_read_timeout 600s;") >= 8
+                assert conf.count("proxy_read_timeout 300s;") >= 4
+                break
     finally:
         app.dependency_overrides.clear()
         await engine.dispose()
@@ -220,4 +397,5 @@ async def test_backfill_resilience_long_strings_int32_fk_batches_and_idempotency
 
 if __name__ == "__main__":
     asyncio.run(test_backfill_resilience_long_strings_int32_fk_batches_and_idempotency())
+    asyncio.run(test_backfill_chunked_resumable_nul_bytes_dates_and_nginx_timeouts())
     print("BACKFILL RESILIENCE TEST PASSED 100%!")
