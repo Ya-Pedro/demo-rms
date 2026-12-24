@@ -995,22 +995,26 @@ function NativeReportEditModal({
         onCancel={onClose}
         width={isMobile ? '95vw' : 560}
         footer={
-          <Space size={8}>
-            {vacancy && (
-              <Button icon={<EditOutlined />} onClick={() => onOpenVacancy?.(vacancy.id)}>
-                Вакансия
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, width: '100%' }}>
+            <div>
+              {vacancy && (
+                <Button icon={<EditOutlined />} onClick={() => onOpenVacancy?.(vacancy.id)}>
+                  Вакансия
+                </Button>
+              )}
+            </div>
+            <Space size={8}>
+              <Button onClick={onClose}>Закрыть</Button>
+              <Button
+                type="primary"
+                loading={saving}
+                disabled={isBlockedStatus || loading}
+                onClick={handleSave}
+              >
+                Сохранить
               </Button>
-            )}
-            <Button onClick={onClose}>Закрыть</Button>
-            <Button
-              type="primary"
-              loading={saving}
-              disabled={isBlockedStatus || loading}
-              onClick={handleSave}
-            >
-              Сохранить
-            </Button>
-          </Space>
+            </Space>
+          </div>
         }
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingRight: 24 }}>
