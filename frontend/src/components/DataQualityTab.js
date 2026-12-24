@@ -22,6 +22,7 @@ import {
   theme,
 } from 'antd';
 import {
+  CloseOutlined,
   ColumnWidthOutlined,
   DownOutlined,
   EditOutlined,
@@ -40,16 +41,16 @@ import useTableDragScroll from '../hooks/useTableDragScroll';
 
 const TABLE_COMPONENTS = { header: { cell: ResizableHeaderCell } };
 
-const DQ_COL_WIDTHS_KEY = 'rms_dq_col_widths_v2';
+const DQ_COL_WIDTHS_KEY = 'rms_dq_col_widths_v3';
 const DQ_PAGE_SIZE_KEY = 'rms_dq_page_size';
 const ACTIONS_COL_WIDTH = 88;
 const DEFAULT_DQ_COL_WIDTHS = {
-  vacancy_id: 96,
-  position_name: 260,
-  block: 165,
-  status: 140,
-  recruiter: 185,
-  detail: 360,
+  vacancy_id: 100,
+  position_name: 320,
+  block: 200,
+  status: 150,
+  recruiter: 220,
+  detail: 320,
 };
 
 export const fetchDataQuality = async (filterQueryString) => {
@@ -1290,7 +1291,9 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
   const [checksCollapsed, setChecksCollapsed] = useState(false);
   const [selectedCheckKey, setSelectedCheckKey] = useState(null);
   const [search, setSearch] = useState('');
+  const [sortState, setSortState] = useState({ field: null, order: null });
   const [page, setPage] = useState(1);
+  const [tableContainerWidth, setTableContainerWidth] = useState(0);
   const [pageSize, setPageSize] = useState(() => {
     try {
       const saved = Number(localStorage.getItem(DQ_PAGE_SIZE_KEY));
@@ -1315,7 +1318,28 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
   });
 
   const tableWrapRef = useRef(null);
+  const [tableWrapEl, setTableWrapEl] = useState(null);
+  const bindTableWrapRef = useCallback((node) => {
+    tableWrapRef.current = node;
+    setTableWrapEl(node);
+  }, []);
   const handleTableDragScroll = useTableDragScroll(tableWrapRef);
+
+  useEffect(() => {
+    if (!tableWrapEl) return undefined;
+    const measure = () => {
+      const w = Math.floor(tableWrapEl.clientWidth || 0);
+      if (w > 0) setTableContainerWidth(w);
+    };
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    if (ro) ro.observe(tableWrapEl);
+    window.addEventListener('resize', measure, { passive: true });
+    return () => {
+      if (ro) ro.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [tableWrapEl]);
 
   const handleResizeColumn = useCallback((colKey, newWidth) => {
     const clamped = clampColWidth(newWidth, DEFAULT_DQ_COL_WIDTHS[colKey] || 140);
@@ -1501,7 +1525,36 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
     }
   }, [filteredItems.length, page, pageSize]);
 
+  const groupedChecks = useMemo(() => {
+    if (categoryFilter) return [];
+    const groups = [];
+    CATEGORY_META.forEach((cat) => {
+      const list = leftPaneChecks.filter((c) => c.category === cat.key);
+      if (list.length > 0) groups.push({ ...cat, checks: list });
+    });
+    return groups;
+  }, [leftPaneChecks, categoryFilter]);
+
   const isReportPrimary = activeCheck ? REPORT_PRIMARY_CHECKS.has(activeCheck.key) : false;
+
+  const fixedColsSum = useMemo(
+    () =>
+      ACTIONS_COL_WIDTH +
+      clampColWidth(colWidths.vacancy_id, DEFAULT_DQ_COL_WIDTHS.vacancy_id) +
+      clampColWidth(colWidths.position_name, DEFAULT_DQ_COL_WIDTHS.position_name) +
+      clampColWidth(colWidths.block, DEFAULT_DQ_COL_WIDTHS.block) +
+      clampColWidth(colWidths.status, DEFAULT_DQ_COL_WIDTHS.status) +
+      clampColWidth(colWidths.recruiter, DEFAULT_DQ_COL_WIDTHS.recruiter),
+    [colWidths]
+  );
+
+  const effectiveDetailWidth = useMemo(() => {
+    const minDetail = clampColWidth(colWidths.detail, DEFAULT_DQ_COL_WIDTHS.detail);
+    if (tableContainerWidth > fixedColsSum + minDetail + 2) {
+      return Math.floor(tableContainerWidth - fixedColsSum - 2);
+    }
+    return minDetail;
+  }, [colWidths.detail, fixedColsSum, tableContainerWidth]);
 
   const tableColumns = useMemo(() => {
     const dataCols = [
@@ -1543,6 +1596,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
         key: 'vacancy_id',
         fixed: isMobile ? undefined : 'left',
         width: clampColWidth(colWidths.vacancy_id, DEFAULT_DQ_COL_WIDTHS.vacancy_id),
+        sortOrder: sortState.field === 'vacancy_id' ? sortState.order : null,
         sorter: (a, b) => {
           const na = Number(a.vacancy_id);
           const nb = Number(b.vacancy_id);
@@ -1566,6 +1620,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
         key: 'position_name',
         width: clampColWidth(colWidths.position_name, DEFAULT_DQ_COL_WIDTHS.position_name),
         ellipsis: { showTitle: true },
+        sortOrder: sortState.field === 'position_name' ? sortState.order : null,
         sorter: (a, b) => String(a.position_name || '').localeCompare(String(b.position_name || ''), 'ru'),
         render: (val) => (
           <span style={{ fontWeight: 500, color: 'var(--text-color)' }}>{val}</span>
@@ -1577,6 +1632,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
         key: 'block',
         width: clampColWidth(colWidths.block, DEFAULT_DQ_COL_WIDTHS.block),
         ellipsis: { showTitle: true },
+        sortOrder: sortState.field === 'block' ? sortState.order : null,
         sorter: (a, b) => String(a.block || '').localeCompare(String(b.block || ''), 'ru'),
         render: (val) => (
           <span style={{ color: val === '—' ? token.colorTextTertiary : 'var(--text-color)' }}>
@@ -1590,6 +1646,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
         key: 'status',
         width: clampColWidth(colWidths.status, DEFAULT_DQ_COL_WIDTHS.status),
         ellipsis: true,
+        sortOrder: sortState.field === 'status' ? sortState.order : null,
         sorter: (a, b) => String(a.status || '').localeCompare(String(b.status || ''), 'ru'),
         render: (val) => (
           <Tag color={getStatusTagColor(val)} style={{ margin: 0, border: 'none', fontSize: 12 }}>
@@ -1603,6 +1660,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
         key: 'recruiter',
         width: clampColWidth(colWidths.recruiter, DEFAULT_DQ_COL_WIDTHS.recruiter),
         ellipsis: { showTitle: true },
+        sortOrder: sortState.field === 'recruiter' ? sortState.order : null,
         sorter: (a, b) => String(a.recruiter || '').localeCompare(String(b.recruiter || ''), 'ru'),
         render: (val) => (
           <span style={{ color: val === '—' ? token.colorTextTertiary : 'var(--text-color)' }}>
@@ -1614,13 +1672,13 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
         title: 'Расхождение',
         dataIndex: 'detail',
         key: 'detail',
-        width: clampColWidth(colWidths.detail, DEFAULT_DQ_COL_WIDTHS.detail),
+        width: effectiveDetailWidth,
         ellipsis: { showTitle: true },
         render: (val) => <span style={{ fontSize: 12.5, color: token.colorTextSecondary }}>{val}</span>,
       },
     ];
 
-    const prepared = dataCols.map((col) => {
+    return dataCols.map((col) => {
       if (col.resizable === false) return col;
       return {
         ...col,
@@ -1630,27 +1688,31 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
         }),
       };
     });
-
-    // Flexible zero-width filler column absorbs extra monitor width so fixed colWidths NEVER stretch or snap
-    prepared.push({
-      title: '',
-      key: '__spacer__',
-      className: 'dq-spacer-col',
-      render: () => null,
-    });
-
-    return prepared;
-  }, [colWidths, handleResizeColumn, isMobile, isReportPrimary, openVacancyEditor, openReportEditor, token]);
+  }, [
+    colWidths,
+    effectiveDetailWidth,
+    handleResizeColumn,
+    isMobile,
+    isReportPrimary,
+    openVacancyEditor,
+    openReportEditor,
+    sortState,
+    token,
+  ]);
 
   const totalTableWidth = useMemo(
-    () =>
-      ACTIONS_COL_WIDTH +
-      Object.keys(DEFAULT_DQ_COL_WIDTHS).reduce(
-        (acc, k) => acc + clampColWidth(colWidths[k], DEFAULT_DQ_COL_WIDTHS[k]),
-        0
-      ),
-    [colWidths]
+    () => fixedColsSum + effectiveDetailWidth,
+    [fixedColsSum, effectiveDetailWidth]
   );
+
+  const handleTableChange = useCallback((_pagination, _filters, sorter) => {
+    const s = Array.isArray(sorter) ? sorter[0] : sorter;
+    if (s && s.order) {
+      setSortState({ field: s.columnKey || s.field, order: s.order });
+    } else {
+      setSortState({ field: null, order: null });
+    }
+  }, []);
 
   const borderColor = 'var(--border-color)';
   const cardBg = 'var(--card-bg)';
@@ -1663,9 +1725,51 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
     );
   }
 
+  const renderCheckRow = (chk) => {
+    const isSelected = chk.key === selectedCheckKey;
+    const dotColor = chk.count === 0 ? '#16a34a' : CATEGORY_DOT[chk.category] || '#64748b';
+    return (
+      <button
+        key={chk.key}
+        type="button"
+        className={`dq-check-item ${isSelected ? 'dq-check-item--active' : ''}`}
+        onClick={() => {
+          setSelectedCheckKey(chk.key);
+          setSearch('');
+        }}
+      >
+        <span style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+          <span style={{ width: 6, height: 6, borderRadius: '50%', background: dotColor, flexShrink: 0 }} />
+          <span
+            style={{
+              fontSize: 13,
+              fontWeight: isSelected ? 600 : 400,
+              color: isSelected ? '#1677ff' : 'var(--text-color)',
+              lineHeight: 1.35,
+            }}
+          >
+            {chk.title}
+          </span>
+        </span>
+        <span
+          style={{
+            fontSize: 12.5,
+            fontWeight: 600,
+            fontVariantNumeric: 'tabular-nums',
+            color: chk.count === 0 ? '#16a34a' : isSelected ? '#1677ff' : token.colorTextSecondary,
+            flexShrink: 0,
+            paddingLeft: 8,
+          }}
+        >
+          {chk.count.toLocaleString('ru-RU')}
+        </span>
+      </button>
+    );
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {/* Top Panel: Full-width compact «Проверки» selector */}
+      {/* Top Panel: Clean underline category tabs + borderless readable checks list */}
       <div
         style={{
           background: cardBg,
@@ -1674,44 +1778,29 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
           overflow: 'hidden',
         }}
       >
-        {/* Header bar with category filter pills + stats + collapse toggle */}
+        {/* Underline tab strip */}
         <div
           style={{
-            padding: '10px 14px',
+            padding: '0 16px',
             borderBottom: checksCollapsed ? 'none' : `1px solid ${borderColor}`,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
             flexWrap: 'wrap',
-            gap: 10,
+            gap: '0 20px',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 20, flexWrap: 'wrap' }}>
             <button
               type="button"
+              className={`dq-cat-tab ${categoryFilter === null ? 'dq-cat-tab--active' : ''}`}
+              style={{ '--dq-tab-accent': '#1677ff' }}
               onClick={() => setCategoryFilter(null)}
-              style={{
-                border: `1px solid ${categoryFilter === null ? '#1677ff' : borderColor}`,
-                background:
-                  categoryFilter === null
-                    ? isDarkMode
-                      ? 'rgba(22,119,255,0.16)'
-                      : 'rgba(22,119,255,0.08)'
-                    : 'transparent',
-                color: categoryFilter === null ? '#1677ff' : 'var(--text-color)',
-                borderRadius: 6,
-                padding: '4px 10px',
-                fontSize: 12.5,
-                fontWeight: categoryFilter === null ? 600 : 400,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                fontVariantNumeric: 'tabular-nums',
-              }}
             >
               <span>Все проверки</span>
-              <span style={{ opacity: 0.75 }}>{summary.total_issues.toLocaleString('ru-RU')}</span>
+              <span style={{ fontSize: 12, color: token.colorTextSecondary }}>
+                {summary.total_issues.toLocaleString('ru-RU')}
+              </span>
             </button>
 
             {CATEGORY_META.map((cat) => {
@@ -1722,29 +1811,13 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
                 <button
                   key={cat.key}
                   type="button"
+                  className={`dq-cat-tab ${active ? 'dq-cat-tab--active' : ''}`}
+                  style={{ '--dq-tab-accent': accent }}
                   onClick={() => setCategoryFilter((prev) => (prev === cat.key ? null : cat.key))}
-                  style={{
-                    border: `1px solid ${active ? accent : borderColor}`,
-                    background: active
-                      ? isDarkMode
-                        ? 'rgba(255,255,255,0.06)'
-                        : 'rgba(15,23,42,0.04)'
-                      : 'transparent',
-                    color: active ? accent : 'var(--text-color)',
-                    borderRadius: 6,
-                    padding: '4px 10px',
-                    fontSize: 12.5,
-                    fontWeight: active ? 600 : 400,
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    fontVariantNumeric: 'tabular-nums',
-                  }}
                 >
                   <span style={{ width: 6, height: 6, borderRadius: '50%', background: cat.dot, flexShrink: 0 }} />
                   <span>{cat.label}</span>
-                  <span style={{ color: cnt === 0 ? '#16a34a' : accent, fontWeight: 600 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: cnt === 0 ? '#16a34a' : accent }}>
                     {cnt.toLocaleString('ru-RU')}
                   </span>
                 </button>
@@ -1752,7 +1825,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
             })}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '6px 0', flexWrap: 'wrap' }}>
             <span style={{ fontSize: 12, color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
               Затронуто:{' '}
               <b style={{ color: 'var(--text-color)' }}>{summary.affected_vacancies.toLocaleString('ru-RU')}</b> из{' '}
@@ -1777,89 +1850,59 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
           </div>
         </div>
 
-        {/* Multi-column grid of checks (full untruncated names, 3-4 compact rows on desktop) */}
+        {/* Clean borderless multi-column list (full untruncated check names) */}
         {!checksCollapsed && (
-          <div style={{ padding: '10px 14px' }}>
+          <div style={{ padding: '10px 12px' }}>
             {leftPaneChecks.length === 0 ? (
               <div style={{ padding: '12px 0', textAlign: 'center', fontSize: 13, color: token.colorTextSecondary }}>
                 Расхождений не найдено
+              </div>
+            ) : categoryFilter ? (
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fill, minmax(380px, 1fr))',
+                  gap: '2px 24px',
+                }}
+              >
+                {leftPaneChecks.map(renderCheckRow)}
               </div>
             ) : (
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fill, minmax(290px, 1fr))',
-                  gap: '6px 8px',
+                  gridTemplateColumns: isMobile
+                    ? '1fr'
+                    : `repeat(${Math.min(3, groupedChecks.length)}, minmax(0, 1fr))`,
+                  gap: isMobile ? 12 : 0,
                 }}
               >
-                {leftPaneChecks.map((chk) => {
-                  const isSelected = chk.key === selectedCheckKey;
-                  const dotColor = chk.count === 0 ? '#16a34a' : CATEGORY_DOT[chk.category] || '#64748b';
-                  return (
-                    <button
-                      key={chk.key}
-                      type="button"
-                      onClick={() => {
-                        setSelectedCheckKey(chk.key);
-                        setSearch('');
-                      }}
+                {groupedChecks.map((grp, gIdx) => (
+                  <div
+                    key={grp.key}
+                    style={{
+                      padding: isMobile ? '0' : `2px ${gIdx < groupedChecks.length - 1 ? 14 : 4}px 2px ${gIdx === 0 ? 4 : 14}px`,
+                      borderLeft: !isMobile && gIdx > 0 ? `1px solid ${borderColor}` : 'none',
+                      borderTop: isMobile && gIdx > 0 ? `1px solid ${borderColor}` : 'none',
+                      paddingTop: isMobile && gIdx > 0 ? 10 : 2,
+                      minWidth: 0,
+                    }}
+                  >
+                    <div
                       style={{
-                        width: '100%',
-                        textAlign: 'left',
-                        border: `1px solid ${isSelected ? '#1677ff' : borderColor}`,
-                        borderRadius: 7,
-                        padding: '6px 10px',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        background: isSelected
-                          ? isDarkMode
-                            ? 'rgba(22, 119, 255, 0.16)'
-                            : 'rgba(22, 119, 255, 0.07)'
-                          : isDarkMode
-                            ? 'rgba(255,255,255,0.015)'
-                            : '#fafbfc',
-                        transition: 'border-color 0.12s ease, background 0.12s ease',
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        color: token.colorTextTertiary,
+                        padding: '0 10px 6px',
                       }}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                        <span style={{ width: 6, height: 6, borderRadius: '50%', background: dotColor, flexShrink: 0 }} />
-                        <span
-                          style={{
-                            fontSize: 12.5,
-                            fontWeight: isSelected ? 600 : 400,
-                            color: isSelected ? '#1677ff' : 'var(--text-color)',
-                            lineHeight: 1.3,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                          title={`${chk.title} (${chk.impact})`}
-                        >
-                          {chk.title}
-                        </span>
-                      </div>
-                      <span
-                        style={{
-                          fontSize: 12,
-                          fontWeight: 600,
-                          fontVariantNumeric: 'tabular-nums',
-                          color:
-                            chk.count === 0
-                              ? '#16a34a'
-                              : isSelected
-                                ? '#1677ff'
-                                : token.colorTextSecondary,
-                          flexShrink: 0,
-                        }}
-                      >
-                        {chk.count}
-                      </span>
-                    </button>
-                  );
-                })}
+                      {grp.label}
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      {grp.checks.map(renderCheckRow)}
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>
@@ -1905,15 +1948,21 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
                 <span style={{ fontSize: 14.5, fontWeight: 600, color: 'var(--text-color)' }}>
                   {activeCheck.title}
                 </span>
-                <Tag style={{ margin: 0, fontSize: 11.5, color: token.colorTextSecondary }}>
-                  {activeCheck.impact}
-                </Tag>
-                <span style={{ fontSize: 12, color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
+                <span style={{ fontSize: 12.5, color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
                   ({filteredItems.length})
                 </span>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                {sortState.order && (
+                  <Button
+                    size="small"
+                    icon={<CloseOutlined />}
+                    onClick={() => setSortState({ field: null, order: null })}
+                  >
+                    Сбросить сортировку
+                  </Button>
+                )}
                 <Input
                   size="small"
                   allowClear
@@ -1937,7 +1986,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
             </div>
 
             <div
-              ref={tableWrapRef}
+              ref={bindTableWrapRef}
               onMouseDown={handleTableDragScroll}
               className="rms-drag-scroll-table dq-table-wrap"
             >
@@ -1949,6 +1998,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
                 components={TABLE_COMPONENTS}
                 columns={tableColumns}
                 dataSource={filteredItems}
+                onChange={handleTableChange}
                 scroll={{ x: totalTableWidth }}
                 locale={{ emptyText: 'По этой проверке расхождений нет' }}
                 pagination={{

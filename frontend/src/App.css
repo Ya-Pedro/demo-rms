@@ -838,7 +838,7 @@ body {
   will-change: left, width;
 }
 
-/* Data Quality full-width bordered table & zero-snap spacer column */
+/* Data Quality full-width bordered table & clean checks panel */
 .dq-table-wrap .ant-table-thead > tr > th {
   background: var(--table-header-bg) !important;
   font-size: 12.5px;
@@ -850,18 +850,74 @@ body {
   font-size: 13px;
 }
 
-.dq-table-wrap .ant-table-thead > tr > th.dq-spacer-col,
-.dq-table-wrap .ant-table-tbody > tr > td.dq-spacer-col {
-  padding: 0 !important;
-  border-inline-end: none !important;
-}
-
-.dq-table-wrap .ant-table-thead > tr > th.dq-spacer-col::before {
-  display: none !important;
-}
-
 .dq-table-wrap .ant-table-tbody > tr:hover > td.ant-table-cell-fix-left {
   background: var(--table-row-hover, var(--table-header-bg)) !important;
+}
+
+.dq-cat-tab {
+  position: relative;
+  border: none;
+  background: transparent;
+  padding: 10px 4px;
+  font-size: 13px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  transition: color 0.14s ease;
+}
+
+.dq-cat-tab:hover {
+  color: var(--text-color);
+}
+
+.dq-cat-tab--active {
+  color: var(--text-color);
+  font-weight: 600;
+}
+
+.dq-cat-tab--active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--dq-tab-accent, #1677ff);
+  border-radius: 2px 2px 0 0;
+}
+
+.dq-check-item {
+  width: 100%;
+  text-align: left;
+  border: none;
+  border-radius: 6px;
+  padding: 7px 10px;
+  background: transparent;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  transition: background 0.12s ease;
+}
+
+.dq-check-item:hover {
+  background: rgba(15, 23, 42, 0.04);
+}
+
+[data-theme='dark'] .dq-check-item:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.dq-check-item--active {
+  background: rgba(22, 119, 255, 0.09) !important;
+}
+
+[data-theme='dark'] .dq-check-item--active {
+  background: rgba(22, 119, 255, 0.18) !important;
 }
 
 .vacancy-edit-drawer .vd-other-candidates {

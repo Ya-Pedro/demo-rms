@@ -452,20 +452,21 @@ export const ResizableHeaderCell = (props) => {
       document.body.style.userSelect = prevUserSelect;
 
       const finalWidth = Math.round(Math.min(800, Math.max(80, baseWidth + (latestClientX - startX))));
+      // Always revert imperative DOM style overrides before React commits new widths
+      // (prevents stale tbl.style.width if total table width stays equal to container width)
+      colTargets.forEach(({ tbl, col, prevTblWidth, prevColWidth }) => {
+        col.style.width = prevColWidth;
+        tbl.style.width = prevTblWidth;
+      });
+      shiftedFixed.forEach((item) => {
+        if (item.useInset) {
+          item.el.style.insetInlineStart = `${item.baseStart}px`;
+        } else {
+          item.el.style.left = `${item.baseStart}px`;
+        }
+      });
       if (moved && finalWidth !== width) {
         onResize(finalWidth);
-      } else {
-        colTargets.forEach(({ tbl, col, prevTblWidth, prevColWidth }) => {
-          col.style.width = prevColWidth;
-          tbl.style.width = prevTblWidth;
-        });
-        shiftedFixed.forEach((item) => {
-          if (item.useInset) {
-            item.el.style.insetInlineStart = `${item.baseStart}px`;
-          } else {
-            item.el.style.left = `${item.baseStart}px`;
-          }
-        });
       }
       setTimeout(() => {
         suppressClickRef.current = false;
