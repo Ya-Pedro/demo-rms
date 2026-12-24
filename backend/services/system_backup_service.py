@@ -178,7 +178,7 @@ class SystemBackupService:
             })
 
         return {
-            "app_version": os.environ.get("APP_VERSION", "v0.6.0"),
+            "app_version": os.environ.get("APP_VERSION", "v0.6.1"),
             "format_version": BACKUP_FORMAT_VERSION,
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "total_records": total_records,
@@ -189,7 +189,7 @@ class SystemBackupService:
     async def export_zip(self, current_user: User) -> tuple[bytes, str]:
         buf = io.BytesIO()
         exported_at = datetime.now(timezone.utc)
-        app_version = os.environ.get("APP_VERSION", "v0.6.0")
+        app_version = os.environ.get("APP_VERSION", "v0.6.1")
 
         table_counts: dict[str, int] = {}
         checksums: dict[str, str] = {}

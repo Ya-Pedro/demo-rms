@@ -575,10 +575,14 @@ const EventsPage = () => {
     setBackfillLoading(true);
     setBackfillPreview(null);
     try {
-      const res = await api.post('/events/backfill?dry_run=true');
+      const res = await api.post('/events/backfill?dry_run=true', null, { timeout: 300000 });
       setBackfillPreview(res.data);
     } catch (err) {
-      message.error(err?.response?.data?.detail || 'Ошибка предпросмотра');
+      const detail = err?.response?.data?.detail;
+      const msg =
+        (typeof detail === 'string' && detail) ||
+        (err?.code === 'ECONNABORTED' ? 'Превышено время ожидания предпросмотра' : 'Ошибка предпросмотра');
+      message.error(msg);
       setBackfillOpen(false);
     } finally {
       setBackfillLoading(false);
@@ -588,7 +592,7 @@ const EventsPage = () => {
   const applyBackfill = async () => {
     setBackfillLoading(true);
     try {
-      const res = await api.post('/events/backfill?dry_run=false');
+      const res = await api.post('/events/backfill?dry_run=false', null, { timeout: 300000 });
       const d = res.data || {};
       message.success(
         `Готово: снимков ${d.history_snapshots_filled || 0}, кандидатов ${d.candidate_events_created || 0}`
@@ -597,7 +601,13 @@ const EventsPage = () => {
       fetchCandidates();
       if (activeTab === 'history') fetchHistory();
     } catch (err) {
-      message.error(err?.response?.data?.detail || 'Ошибка переноса истории');
+      const detail = err?.response?.data?.detail;
+      const msg =
+        (typeof detail === 'string' && detail) ||
+        (err?.code === 'ECONNABORTED'
+          ? 'Превышено время ожидания ответа сервера. Обновите страницу — перенос мог уже завершиться.'
+          : 'Ошибка переноса истории');
+      message.error(msg);
     } finally {
       setBackfillLoading(false);
     }
@@ -1740,6 +1750,15 @@ const EventsPage = () => {
                   ))}
                 </div>
               )}
+
+            {(backfillPreview.candidate_events_to_create || 0) >
+              (backfillPreview.preview_candidates?.length || 0) && (
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                Показаны первые {backfillPreview.preview_candidates.length} из{' '}
+                {backfillPreview.candidate_events_to_create} кандидатов — при переносе будут
+                восстановлены все.
+              </Text>
+            )}
 
             {(backfillPreview.history_snapshots_to_fill || 0) === 0 &&
               (backfillPreview.candidate_events_to_create || 0) === 0 && (
