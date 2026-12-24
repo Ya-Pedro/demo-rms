@@ -1,16 +1,15 @@
-import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import dayjs from 'dayjs';
+import isoWeek from 'dayjs/plugin/isoWeek';
 import {
   Button,
   Checkbox,
-  Col,
   DatePicker,
   Drawer,
   Form,
   Input,
   InputNumber,
-  Row,
-  Segmented,
+  Modal,
   Select,
   Skeleton,
   Space,
@@ -22,18 +21,47 @@ import {
   theme,
 } from 'antd';
 import {
-  DownOutlined,
   EditOutlined,
+  FileTextOutlined,
   PlusOutlined,
-  RightOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { api, ThemeContext } from '../App';
 import { tokenStorage } from '../tokenStorage';
 import CandidateEventModal, { getStageTagColor } from './CandidateEventModal';
+import { getVacancyStatusToneClass } from './VacancyViewDrawer';
+
+dayjs.extend(isoWeek);
 
 const { Text } = Typography;
+
+const CATEGORY_META = [
+  {
+    key: 'critical',
+    label: 'Критично',
+    hint: 'Ломают графики и периоды',
+    dot: '#dc2626',
+    accentLight: '#dc2626',
+    accentDark: '#f87171',
+  },
+  {
+    key: 'metrics',
+    label: 'Воронка и метрики',
+    hint: 'Искажают конверсии и ЗП',
+    dot: '#d97706',
+    accentLight: '#d97706',
+    accentDark: '#fbbf24',
+  },
+  {
+    key: 'missing',
+    label: 'Незаполненные поля',
+    hint: 'Попадают в «Не указан»',
+    dot: '#64748b',
+    accentLight: '#475569',
+    accentDark: '#94a3b8',
+  },
+];
 
 const CATEGORY_DOT = {
   critical: '#dc2626',
@@ -41,37 +69,55 @@ const CATEGORY_DOT = {
   missing: '#64748b',
 };
 
+const REPORT_PRIMARY_CHECKS = new Set([
+  'closed_without_offer_made',
+  'funnel_order_violation',
+  'candidate_sync_mismatch',
+  'finalist_rejection_invalid',
+  'offer_rejection_invalid',
+]);
+
 const DICT_TYPES = [
   'vacancy_status',
   'block',
+  'project',
+  'admin_manager',
   'source',
   'internal_transfer',
   'it_role',
   'specialist_level',
   'replacement_type',
   'employment_type',
+  'feasibility',
   'offer_rejection_reason',
   'finalist_rejection_reason',
 ];
 
-const VACANCY_FIELD_ORDER = [
+const TRACKED_VACANCY_FIELDS = [
+  'position_name',
   'status_id',
-  'open_date',
-  'close_date',
-  'status_changed_at',
+  'quantity',
+  'level_id',
+  'it_role_id',
+  'project_id',
+  'block_id',
+  'employment_type_id',
+  'replacement_type_id',
+  'ex_employee_name',
+  'feasibility_id',
+  'unit_id',
+  'iqhr_link',
+  'admin_manager_id',
+  'team_lead_text',
   'recruiter_id',
   'co_recruiter_id',
-  'quantity',
-  'block_id',
-  'source_id',
-  'internal_transfer_id',
-  'it_role_id',
-  'level_id',
-  'replacement_type_id',
-  'employment_type_id',
-  'ex_employee_name',
+  'open_date',
+  'status_changed_at',
+  'close_date',
   'candidate_name',
   'candidate_company',
+  'source_id',
+  'internal_transfer_id',
   'salary_gross',
   'offer_rejection_reason',
   'finalist_rejection_reason',
@@ -79,7 +125,7 @@ const VACANCY_FIELD_ORDER = [
 
 const DATE_FIELDS = new Set(['open_date', 'close_date', 'status_changed_at']);
 
-const normalizeFormVal = (key, val) => {
+const normalizeFieldVal = (key, val) => {
   if (val === undefined || val === null || val === '') return null;
   if (DATE_FIELDS.has(key)) {
     if (dayjs.isDayjs(val)) return val.format('YYYY-MM-DD');
@@ -92,140 +138,139 @@ const normalizeFormVal = (key, val) => {
   return val;
 };
 
-const toFormInitialValues = (v) => ({
-  status_id: v.status_id ?? null,
-  open_date: v.open_date ? dayjs(v.open_date) : null,
-  close_date: v.close_date ? dayjs(v.close_date) : null,
-  status_changed_at: v.status_changed_at ? dayjs(v.status_changed_at) : null,
-  recruiter_id: v.recruiter_id ?? null,
-  co_recruiter_id: v.co_recruiter_id ?? null,
-  quantity: v.quantity ?? null,
-  block_id: v.block_id ?? null,
-  source_id: v.source_id ?? null,
-  internal_transfer_id: v.internal_transfer_id ?? null,
-  it_role_id: v.it_role_id ?? null,
-  level_id: v.level_id ?? null,
-  replacement_type_id: v.replacement_type_id ?? null,
-  employment_type_id: v.employment_type_id ?? null,
-  ex_employee_name: v.ex_employee_name || '',
-  candidate_name: v.candidate_name || '',
-  candidate_company: v.candidate_company || '',
-  salary_gross: v.salary_gross ?? null,
-  offer_rejection_reason: v.offer_rejection_reason || null,
-  finalist_rejection_reason: v.finalist_rejection_reason || null,
-});
+const getStatusTagColor = (statusLabel) => {
+  if (!statusLabel || statusLabel === 'Не указан') return 'default';
+  if (statusLabel === 'Hold') return 'orange';
+  if (statusLabel === 'Отмена') return 'error';
+  if (statusLabel === 'Закрыта') return 'success';
+  if (statusLabel === 'Открыта') return 'default';
+  return getStageTagColor(statusLabel);
+};
 
-function QuickFixDrawer({
+const formatWeekLabel = (year, week) => {
+  try {
+    const ws = dayjs().year(year).isoWeek(week).startOf('isoWeek');
+    const we = ws.add(6, 'day');
+    return `Неделя ${week}, ${year} (${ws.format('DD.MM')} – ${we.format('DD.MM.YY')})`;
+  } catch {
+    return `Неделя ${week}, ${year}`;
+  }
+};
+
+const buildWeekOptionsForVacancy = (reports = []) => {
+  const map = new Map();
+  const curWk = dayjs().isoWeek();
+  const curYr = dayjs().year();
+
+  for (let w = curWk; w >= 1; w -= 1) {
+    const k = `${curYr}-${w}`;
+    map.set(k, { value: k, year: curYr, week: w, hasReport: false });
+  }
+  reports.forEach((r) => {
+    const k = `${r.year}-${r.week_number}`;
+    map.set(k, { value: k, year: r.year, week: r.week_number, hasReport: true });
+  });
+
+  return Array.from(map.values())
+    .sort((a, b) => (b.year - a.year) || (b.week - a.week))
+    .map((item) => ({
+      value: item.value,
+      label: `${formatWeekLabel(item.year, item.week)}${item.hasReport ? ' · есть отчёт' : ''}`,
+    }));
+};
+
+/* ============================================================================
+ * Native «Редактирование вакансии» Drawer (reuses .vacancy-edit-drawer CSS)
+ * ========================================================================== */
+function NativeVacancyEditDrawer({
   open,
   vacancyDbId,
-  initialFocusFields,
   vacancyIssues,
+  dicts,
+  users,
+  refsLoading,
   onClose,
+  onOpenReport,
   onDataChanged,
   isMobile,
 }) {
-  const { isDarkMode } = useContext(ThemeContext);
   const { token } = theme.useToken();
   const [form] = Form.useForm();
   const currentUser = useMemo(() => tokenStorage.getUser(), []);
 
   const [loading, setLoading] = useState(false);
-  const [savingVacancy, setSavingVacancy] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [vacancy, setVacancy] = useState(null);
-  const [reports, setReports] = useState([]);
-  const [reportDrafts, setReportDrafts] = useState({});
-  const [savingReportId, setSavingReportId] = useState(null);
-  const [creatingReport, setCreatingReport] = useState(false);
   const [events, setEvents] = useState([]);
+  const [candModal, setCandModal] = useState({ open: false, initialEvent: null });
 
-  const [dicts, setDicts] = useState({});
-  const [users, setUsers] = useState([]);
-  const refsLoadedRef = useRef(false);
   const initialSnapshotRef = useRef({});
+  const watchedStatusId = Form.useWatch('status_id', form);
+  const watchedReplacementId = Form.useWatch('replacement_type_id', form);
+  const watchedSourceId = Form.useWatch('source_id', form);
 
-  const [showAllFields, setShowAllFields] = useState(false);
-  const [showReportsSection, setShowReportsSection] = useState(false);
-  const [showCandidatesSection, setShowCandidatesSection] = useState(false);
-
-  const [candModalOpen, setCandModalOpen] = useState(false);
-  const [editingEvent, setEditingEvent] = useState(null);
-
-  const allFocusFields = useMemo(() => {
-    const s = new Set(initialFocusFields || []);
+  const flaggedFields = useMemo(() => {
+    const s = new Set();
     (vacancyIssues || []).forEach((iss) => {
       (iss.focus_fields || []).forEach((f) => s.add(f));
     });
     return s;
-  }, [initialFocusFields, vacancyIssues]);
+  }, [vacancyIssues]);
 
-  const focusedVacancyFields = useMemo(
-    () => VACANCY_FIELD_ORDER.filter((f) => allFocusFields.has(f)),
-    [allFocusFields]
-  );
+  const loadVacancy = useCallback(
+    async (vacId) => {
+      if (!vacId) return;
+      setLoading(true);
+      try {
+        const [vacRes, evRes] = await Promise.all([
+          api.get(`/vacancies/${vacId}`),
+          api.get(`/events/candidates?vacancy_id=${vacId}&limit=100`).catch(() => ({ data: { items: [] } })),
+        ]);
+        const v = vacRes.data;
+        setVacancy(v);
+        setEvents(evRes?.data?.items || []);
 
-  const otherVacancyFields = useMemo(
-    () => VACANCY_FIELD_ORDER.filter((f) => !allFocusFields.has(f)),
-    [allFocusFields]
-  );
-
-  const loadReferenceData = async () => {
-    if (refsLoadedRef.current) return;
-    const [dictResList, usersRes] = await Promise.all([
-      Promise.all(
-        DICT_TYPES.map((t) =>
-          api.get(`/dictionaries/by-type/${t}`).catch(() => ({ data: [] }))
-        )
-      ),
-      api.get('/users?limit=1000').catch(() => ({ data: { items: [] } })),
-    ]);
-    const nextDicts = {};
-    DICT_TYPES.forEach((t, idx) => {
-      nextDicts[t] = dictResList[idx]?.data || [];
-    });
-    setDicts(nextDicts);
-    setUsers(usersRes?.data?.items || []);
-    refsLoadedRef.current = true;
-  };
-
-  const loadVacancyBundle = async (vacId) => {
-    if (!vacId) return;
-    setLoading(true);
-    try {
-      await loadReferenceData();
-      const [vacRes, repRes, evRes] = await Promise.all([
-        api.get(`/vacancies/${vacId}`),
-        api.get(`/reports/vacancy/${vacId}?limit=52`).catch(() => ({ data: { items: [] } })),
-        api.get(`/events/candidates?vacancy_id=${vacId}&limit=100`).catch(() => ({ data: { items: [] } })),
-      ]);
-      const v = vacRes.data;
-      setVacancy(v);
-      const initVals = toFormInitialValues(v);
-      initialSnapshotRef.current = Object.fromEntries(
-        VACANCY_FIELD_ORDER.map((k) => [k, normalizeFormVal(k, initVals[k])])
-      );
-      form.setFieldsValue(initVals);
-
-      const repItems = repRes?.data?.items || [];
-      setReports(repItems);
-      const drafts = {};
-      repItems.forEach((r) => {
-        drafts[r.id] = {
-          resumes_sent: r.resumes_sent ?? 0,
-          candidates_agreed: r.candidates_agreed ?? 0,
-          interviews_conducted: r.interviews_conducted ?? 0,
-          offer_made: r.offer_made ?? 0,
-          offer_accepted: r.offer_accepted ?? 0,
-          offer_rejection_reason: r.offer_rejection_reason || null,
+        const initVals = {
+          position_name: v.position_name || '',
+          status_id: v.status_id ?? null,
+          quantity: v.quantity ?? 1,
+          level_id: v.level_id ?? null,
+          it_role_id: v.it_role_id ?? null,
+          project_id: v.project_id ?? null,
+          block_id: v.block_id ?? null,
+          employment_type_id: v.employment_type_id ?? null,
+          replacement_type_id: v.replacement_type_id ?? null,
+          ex_employee_name: v.ex_employee_name || '',
+          feasibility_id: v.feasibility_id ?? null,
+          unit_id: v.unit_id || '',
+          iqhr_link: v.iqhr_link || '',
+          admin_manager_id: v.admin_manager_id ?? null,
+          team_lead_text: v.team_lead_text || '',
+          recruiter_id: v.recruiter_id ?? null,
+          co_recruiter_id: v.co_recruiter_id ?? null,
+          open_date: v.open_date ? dayjs(v.open_date) : null,
+          status_changed_at: v.status_changed_at ? dayjs(v.status_changed_at) : null,
+          close_date: v.close_date ? dayjs(v.close_date) : null,
+          candidate_name: v.candidate_name || '',
+          candidate_company: v.candidate_company || '',
+          source_id: v.source_id ?? null,
+          internal_transfer_id: v.internal_transfer_id ?? null,
+          salary_gross: v.salary_gross ?? null,
+          offer_rejection_reason: v.offer_rejection_reason || null,
+          finalist_rejection_reason: v.finalist_rejection_reason || null,
         };
-      });
-      setReportDrafts(drafts);
-      setEvents(evRes?.data?.items || []);
-    } catch (err) {
-      message.error(err?.response?.data?.detail || 'Не удалось загрузить данные вакансии');
-    } finally {
-      setLoading(false);
-    }
-  };
+        initialSnapshotRef.current = Object.fromEntries(
+          TRACKED_VACANCY_FIELDS.map((k) => [k, normalizeFieldVal(k, initVals[k])])
+        );
+        form.setFieldsValue(initVals);
+      } catch (err) {
+        message.error(err?.response?.data?.detail || 'Не удалось загрузить вакансию');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [form]
+  );
 
   useEffect(() => {
     if (!open || !vacancyDbId) return;
@@ -233,112 +278,44 @@ function QuickFixDrawer({
       setVacancy(null);
       form.resetFields();
     }
-    setShowAllFields(focusedVacancyFields.length === 0);
-    setShowReportsSection(allFocusFields.has('__reports__'));
-    setShowCandidatesSection(allFocusFields.has('__candidates__'));
-    loadVacancyBundle(vacancyDbId);
+    loadVacancy(vacancyDbId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, vacancyDbId]);
 
-  const handleSaveVacancy = async () => {
+  const handleSave = async () => {
     if (!vacancy) return;
     try {
-      const vals = form.getFieldsValue(VACANCY_FIELD_ORDER);
+      await form.validateFields(['position_name']);
+      const vals = form.getFieldsValue(TRACKED_VACANCY_FIELDS);
       const payload = {};
-      VACANCY_FIELD_ORDER.forEach((key) => {
-        const nextNorm = normalizeFormVal(key, vals[key]);
-        const prevNorm = initialSnapshotRef.current[key] ?? null;
+      TRACKED_VACANCY_FIELDS.forEach((k) => {
+        const nextNorm = normalizeFieldVal(k, vals[k]);
+        const prevNorm = initialSnapshotRef.current[k] ?? null;
         if (nextNorm !== prevNorm) {
-          payload[key] = nextNorm;
+          payload[k] = nextNorm;
         }
       });
       if (Object.keys(payload).length === 0) {
         message.info('Изменений нет');
         return;
       }
-      setSavingVacancy(true);
+      setSaving(true);
       await api.patch(`/vacancies/${vacancy.id}`, payload);
-      message.success('Вакансия обновлена');
-      await loadVacancyBundle(vacancy.id);
+      message.success('Вакансия сохранена');
+      await loadVacancy(vacancy.id);
       onDataChanged?.();
     } catch (err) {
+      if (err?.errorFields) return;
       const detail = err?.response?.data?.detail;
       message.error(typeof detail === 'string' ? detail : 'Ошибка сохранения вакансии');
     } finally {
-      setSavingVacancy(false);
+      setSaving(false);
     }
   };
 
-  const handleSaveReportRow = async (repId) => {
-    const draft = reportDrafts[repId];
-    if (!draft) return;
-    setSavingReportId(repId);
-    try {
-      await api.patch(`/reports/${repId}`, {
-        resumes_sent: Number(draft.resumes_sent) || 0,
-        candidates_agreed: Number(draft.candidates_agreed) || 0,
-        interviews_conducted: Number(draft.interviews_conducted) || 0,
-        offer_made: Number(draft.offer_made) || 0,
-        offer_accepted: Number(draft.offer_accepted) || 0,
-        offer_rejection_reason: draft.offer_rejection_reason || null,
-      });
-      message.success('Отчёт обновлён');
-      await loadVacancyBundle(vacancy.id);
-      onDataChanged?.();
-    } catch (err) {
-      const detail = err?.response?.data?.detail;
-      message.error(typeof detail === 'string' ? detail : 'Ошибка сохранения отчёта');
-    } finally {
-      setSavingReportId(null);
-    }
-  };
-
-  const handleCreateCurrentWeekReport = async () => {
-    if (!vacancy) return;
-    setCreatingReport(true);
-    try {
-      const cwRes = await api.get('/reports/current-week');
-      const wk = cwRes.data?.week_number;
-      const yr = cwRes.data?.year;
-      await api.post('/reports', {
-        vacancy_id: vacancy.id,
-        week_number: wk,
-        year: yr,
-        resumes_sent: 0,
-        candidates_agreed: 0,
-        interviews_planned: 0,
-        interviews_conducted: 0,
-        offer_made: 0,
-        offer_accepted: 0,
-      });
-      message.success(`Создан отчёт за неделю ${wk}/${yr}`);
-      await loadVacancyBundle(vacancy.id);
-      onDataChanged?.();
-    } catch (err) {
-      const detail = err?.response?.data?.detail;
-      message.error(typeof detail === 'string' ? detail : 'Не удалось создать отчёт');
-    } finally {
-      setCreatingReport(false);
-    }
-  };
-
-  const updateReportDraft = (repId, field, value) => {
-    setReportDrafts((prev) => ({
-      ...prev,
-      [repId]: {
-        ...(prev[repId] || {}),
-        [field]: value,
-      },
-    }));
-  };
-
-  const dictOptions = (type) =>
-    (dicts[type] || []).map((d) => ({ value: d.id, label: d.value }));
-
-  const dictValueOptions = (type) =>
-    (dicts[type] || []).map((d) => ({ value: d.value, label: d.value }));
-
-  const userOptions = useMemo(
+  const dictOpts = (type) => (dicts[type] || []).map((d) => ({ value: d.id, label: d.value }));
+  const dictValOpts = (type) => (dicts[type] || []).map((d) => ({ value: d.value, label: d.value }));
+  const userOpts = useMemo(
     () =>
       (users || []).map((u) => ({
         value: u.id,
@@ -347,488 +324,461 @@ function QuickFixDrawer({
     [users]
   );
 
-  const renderField = (fieldKey, isFocused) => {
-    const labelStyle = isFocused
-      ? { color: '#1677ff', fontWeight: 600, fontSize: 12 }
-      : { fontSize: 12 };
-    const wrapStyle = isFocused
-      ? {
-          borderLeft: '2px solid #1677ff',
-          paddingLeft: 10,
-          marginBottom: 12,
-        }
-      : { marginBottom: 12 };
+  const selectedStatusLabel = useMemo(() => {
+    const found = (dicts.vacancy_status || []).find((d) => d.id === watchedStatusId);
+    return found?.value || vacancy?.status?.value || '';
+  }, [dicts.vacancy_status, watchedStatusId, vacancy]);
 
-    const commonSelectProps = {
-      allowClear: true,
-      showSearch: true,
-      optionFilterProp: 'label',
-      size: 'small',
-      style: { width: '100%' },
-    };
+  const selectedStatusToneClass = getVacancyStatusToneClass(selectedStatusLabel);
 
-    const meta = {
-      status_id: {
-        label: 'Статус вакансии',
-        node: <Select {...commonSelectProps} options={dictOptions('vacancy_status')} />,
-      },
-      open_date: {
-        label: 'Дата открытия',
-        node: <DatePicker size="small" format="DD.MM.YYYY" style={{ width: '100%' }} />,
-      },
-      close_date: {
-        label: 'Дата закрытия',
-        node: <DatePicker size="small" format="DD.MM.YYYY" style={{ width: '100%' }} />,
-      },
-      status_changed_at: {
-        label: 'Дата изменения статуса',
-        node: <DatePicker size="small" format="DD.MM.YYYY" style={{ width: '100%' }} />,
-      },
-      recruiter_id: {
-        label: 'Основной рекрутер',
-        node: <Select {...commonSelectProps} options={userOptions} />,
-      },
-      co_recruiter_id: {
-        label: 'Доп. рекрутер',
-        node: <Select {...commonSelectProps} options={userOptions} />,
-      },
-      quantity: {
-        label: 'Количество вакансий',
-        node: <InputNumber size="small" min={1} style={{ width: '100%' }} />,
-      },
-      block_id: {
-        label: 'ИТ-блок',
-        node: <Select {...commonSelectProps} options={dictOptions('block')} />,
-      },
-      source_id: {
-        label: 'Источник найма',
-        node: <Select {...commonSelectProps} options={dictOptions('source')} />,
-      },
-      internal_transfer_id: {
-        label: 'Внутренний перевод',
-        node: <Select {...commonSelectProps} options={dictOptions('internal_transfer')} />,
-      },
-      it_role_id: {
-        label: 'ИТ-роль',
-        node: <Select {...commonSelectProps} options={dictOptions('it_role')} />,
-      },
-      level_id: {
-        label: 'Уровень',
-        node: <Select {...commonSelectProps} options={dictOptions('specialist_level')} />,
-      },
-      replacement_type_id: {
-        label: 'Новая / Замена',
-        node: <Select {...commonSelectProps} options={dictOptions('replacement_type')} />,
-      },
-      employment_type_id: {
-        label: 'Вид занятости',
-        node: <Select {...commonSelectProps} options={dictOptions('employment_type')} />,
-      },
-      ex_employee_name: {
-        label: 'ФИО бывшего сотрудника',
-        node: <Input size="small" allowClear />,
-      },
-      candidate_name: {
-        label: 'ФИО кандидата',
-        node: <Input size="small" allowClear />,
-      },
-      candidate_company: {
-        label: 'Компания кандидата',
-        node: <Input size="small" allowClear />,
-      },
-      salary_gross: {
-        label: 'Зарплата (Gross), ₽',
-        node: <InputNumber size="small" min={0} step={10000} style={{ width: '100%' }} />,
-      },
-      offer_rejection_reason: {
-        label: 'Причина отказа от оффера',
-        node: <Select {...commonSelectProps} options={dictValueOptions('offer_rejection_reason')} />,
-      },
-      finalist_rejection_reason: {
-        label: 'Причина отказа финалисту',
-        node: <Select {...commonSelectProps} options={dictValueOptions('finalist_rejection_reason')} />,
-      },
-    }[fieldKey];
+  const showExEmployee = useMemo(() => {
+    if (flaggedFields.has('ex_employee_name')) return true;
+    if (vacancy?.ex_employee_name) return true;
+    const rep = (dicts.replacement_type || []).find((d) => d.id === watchedReplacementId);
+    return Boolean(rep?.value && rep.value.toLowerCase().includes('замен'));
+  }, [dicts.replacement_type, watchedReplacementId, vacancy, flaggedFields]);
 
-    if (!meta) return null;
-    return (
-      <Col xs={24} sm={12} key={fieldKey}>
-        <Form.Item
-          name={fieldKey}
-          label={<span style={labelStyle}>{meta.label}</span>}
-          style={wrapStyle}
-        >
-          {meta.node}
-        </Form.Item>
-      </Col>
-    );
-  };
+  const showInternalTransfer = useMemo(() => {
+    if (flaggedFields.has('internal_transfer_id')) return true;
+    if (vacancy?.internal_transfer_id) return true;
+    const src = (dicts.source || []).find((d) => d.id === watchedSourceId);
+    return Boolean(src?.value && src.value.toLowerCase().includes('внутренний перевод'));
+  }, [dicts.source, watchedSourceId, vacancy, flaggedFields]);
 
-  const borderStyle = `1px solid ${token.colorBorderSecondary}`;
-  const subtleBg = isDarkMode ? 'rgba(255,255,255,0.03)' : '#fafafa';
+  const footerDates = useMemo(() => {
+    if (!vacancy) return [];
+    const list = [];
+    if (vacancy.open_date) list.push({ label: 'Открыта', value: dayjs(vacancy.open_date).format('DD.MM.YYYY') });
+    if (vacancy.status_changed_at) {
+      list.push({ label: 'Статус изменён', value: dayjs(vacancy.status_changed_at).format('DD.MM.YYYY') });
+    }
+    if (vacancy.close_date) {
+      list.push({ label: 'Закрыта', value: dayjs(vacancy.close_date).format('DD.MM.YYYY'), isClosed: true });
+    }
+    return list;
+  }, [vacancy]);
+
+  const rowCls = (field, base = 'vd-prop-row') =>
+    `${base}${flaggedFields.has(field) ? ' vd-row--flagged' : ''}`;
 
   return (
     <>
       <Drawer
+        rootClassName="vacancy-edit-drawer"
         open={open}
         onClose={onClose}
-        width={isMobile ? '100%' : 580}
-        destroyOnClose={false}
+        width={isMobile ? '100%' : 860}
         title={
-          vacancy ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-              <span style={{ fontVariantNumeric: 'tabular-nums', color: '#8b949e', fontWeight: 500 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span style={{ fontWeight: 600 }}>Редактирование вакансии</span>
+            {vacancy && (
+              <span
+                style={{
+                  fontSize: 13,
+                  fontWeight: 400,
+                  color: token.colorTextTertiary,
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
                 #{vacancy.vacancy_id || vacancy.id}
               </span>
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {vacancy.position_name}
-              </span>
-            </div>
-          ) : (
-            'Исправление данных'
-          )
-        }
-        footer={
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <Button onClick={onClose}>Закрыть</Button>
-            <Button type="primary" loading={savingVacancy} onClick={handleSaveVacancy}>
-              Сохранить поля вакансии
-            </Button>
+            )}
           </div>
         }
+        extra={
+          <Space size={8}>
+            {vacancy && (
+              <Button icon={<FileTextOutlined />} onClick={() => onOpenReport?.(vacancy.id)}>
+                Отчёт
+              </Button>
+            )}
+            <Button onClick={onClose}>Отмена</Button>
+            <Button type="primary" loading={saving} onClick={handleSave}>
+              Сохранить
+            </Button>
+          </Space>
+        }
+        footer={
+          footerDates.length > 0 ? (
+            <div className="vd-footer-bar">
+              {footerDates.map((item) => (
+                <span key={item.label} className="vd-footer-item">
+                  <span className="vd-footer-label">{item.label}</span>
+                  <span className={`vd-footer-val ${item.isClosed ? 'vd-footer-val--closed' : ''}`}>
+                    {item.value}
+                  </span>
+                </span>
+              ))}
+            </div>
+          ) : null
+        }
       >
-        {loading && !vacancy ? (
-          <Skeleton active paragraph={{ rows: 8 }} />
+        {(loading || refsLoading) && !vacancy ? (
+          <Skeleton active paragraph={{ rows: 10 }} />
         ) : (
           <Spin spinning={loading}>
             {(vacancyIssues || []).length > 0 && (
               <div
                 style={{
-                  border: borderStyle,
-                  background: subtleBg,
-                  borderRadius: 8,
-                  padding: '10px 12px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  padding: '8px 12px',
                   marginBottom: 16,
+                  borderRadius: 8,
+                  background: token.colorFillAlter,
+                  border: `1px solid ${token.colorBorderSecondary}`,
+                  fontSize: 12.5,
                 }}
               >
-                <div style={{ fontSize: 11, fontWeight: 600, color: '#8b949e', marginBottom: 6 }}>
-                  Выявленные расхождения ({vacancyIssues.length})
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                  {vacancyIssues.map((iss, idx) => (
-                    <div
-                      key={`${iss.checkKey}-${idx}`}
-                      style={{ display: 'flex', alignItems: 'baseline', gap: 8, fontSize: 12 }}
-                    >
-                      <span
-                        style={{
-                          width: 6,
-                          height: 6,
-                          borderRadius: '50%',
-                          background: CATEGORY_DOT[iss.category] || '#64748b',
-                          flexShrink: 0,
-                          marginTop: 5,
-                        }}
-                      />
-                      <span>
-                        <b style={{ fontWeight: 600 }}>{iss.checkTitle}:</b>{' '}
-                        <span style={{ color: '#8b949e' }}>{iss.detail}</span>
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                {vacancyIssues.map((iss, idx) => (
+                  <div key={`${iss.checkKey}-${idx}`} style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                    <span
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: '50%',
+                        background: CATEGORY_DOT[iss.category] || '#64748b',
+                        flexShrink: 0,
+                        transform: 'translateY(-1px)',
+                      }}
+                    />
+                    <span>
+                      <span style={{ fontWeight: 500, color: token.colorText }}>{iss.checkTitle}</span>
+                      <span style={{ color: token.colorTextSecondary }}> — {iss.detail}</span>
+                    </span>
+                  </div>
+                ))}
               </div>
             )}
 
-            <Form form={form} layout="vertical" size="small">
-              {focusedVacancyFields.length > 0 && (
-                <Row gutter={12}>
-                  {focusedVacancyFields.map((fk) => renderField(fk, true))}
-                </Row>
-              )}
-
-              {otherVacancyFields.length > 0 && (
-                <div style={{ marginTop: 4, marginBottom: 16 }}>
-                  <Button
-                    type="link"
-                    size="small"
-                    style={{ padding: 0, fontSize: 12 }}
-                    onClick={() => setShowAllFields((v) => !v)}
-                  >
-                    {showAllFields
-                      ? 'Скрыть остальные поля'
-                      : `Показать остальные поля (${otherVacancyFields.length})`}
-                  </Button>
-                  {showAllFields && (
-                    <Row gutter={12} style={{ marginTop: 10 }}>
-                      {otherVacancyFields.map((fk) => renderField(fk, false))}
-                    </Row>
-                  )}
-                </div>
-              )}
-            </Form>
-
-            {/* Weekly Reports Section */}
-            <div style={{ borderTop: borderStyle, paddingTop: 12, marginTop: 8 }}>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  cursor: 'pointer',
-                  userSelect: 'none',
-                  marginBottom: showReportsSection ? 10 : 0,
-                }}
-                onClick={() => setShowReportsSection((v) => !v)}
-              >
-                <Space size={6}>
-                  {showReportsSection ? (
-                    <DownOutlined style={{ fontSize: 10, color: '#8b949e' }} />
-                  ) : (
-                    <RightOutlined style={{ fontSize: 10, color: '#8b949e' }} />
-                  )}
-                  <Text strong style={{ fontSize: 13 }}>
-                    Еженедельные отчёты ({reports.length})
-                  </Text>
-                </Space>
-                <Button
-                  size="small"
-                  type="link"
-                  icon={<PlusOutlined />}
-                  loading={creatingReport}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setShowReportsSection(true);
-                    handleCreateCurrentWeekReport();
-                  }}
+            <Form form={form} layout="vertical">
+              <div className="vd-header-block">
+                <Form.Item
+                  name="position_name"
+                  className="vd-title-item"
+                  rules={[{ required: true, message: 'Укажите название вакансии' }]}
                 >
-                  Текущая неделя
-                </Button>
+                  <Input className="vd-title-input" placeholder="Название вакансии" />
+                </Form.Item>
+
+                <div className="vd-meta-bar">
+                  <Form.Item name="status_id" className={flaggedFields.has('status_id') ? 'vd-row--flagged' : ''}>
+                    <Select
+                      className={`vd-status-select ${selectedStatusToneClass}`}
+                      popupMatchSelectWidth={false}
+                      style={{ minWidth: 168 }}
+                      placeholder="Статус"
+                      options={dictOpts('vacancy_status')}
+                      allowClear
+                      optionRender={(option) => (
+                        <span className={`vd-status-option ${getVacancyStatusToneClass(option.label)}`}>
+                          <span className="vd-status-dot" />
+                          <span>{option.label}</span>
+                        </span>
+                      )}
+                      labelRender={({ label }) => (
+                        <span className={`vd-status-option ${getVacancyStatusToneClass(label)}`}>
+                          <span className="vd-status-dot" />
+                          <span>{label}</span>
+                        </span>
+                      )}
+                    />
+                  </Form.Item>
+
+                  <Form.Item name="quantity" className={flaggedFields.has('quantity') ? 'vd-row--flagged' : ''}>
+                    <InputNumber min={1} style={{ width: 92 }} suffix="шт." />
+                  </Form.Item>
+                </div>
               </div>
 
-              {showReportsSection && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {reports.length === 0 ? (
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      Отчётов по вакансии нет
-                    </Text>
-                  ) : (
-                    reports.map((rep) => {
-                      const d = reportDrafts[rep.id] || {};
-                      return (
-                        <div
-                          key={rep.id}
-                          style={{
-                            border: borderStyle,
-                            borderRadius: 8,
-                            padding: '8px 10px',
-                            background: subtleBg,
-                          }}
-                        >
+              <div className="vd-columns">
+                <div className="vd-col-left">
+                  <div className="vd-section-title">Заявка</div>
+                  <div className="vd-prop-list">
+                    <div className={rowCls('level_id')}>
+                      <span className="vd-prop-label">Уровень</span>
+                      <Form.Item name="level_id">
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('specialist_level')} allowClear />
+                      </Form.Item>
+                    </div>
+
+                    <div className={rowCls('it_role_id')}>
+                      <span className="vd-prop-label">ИТ-роль</span>
+                      <Form.Item name="it_role_id">
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('it_role')} allowClear showSearch optionFilterProp="label" />
+                      </Form.Item>
+                    </div>
+
+                    <div className={rowCls('project_id')}>
+                      <span className="vd-prop-label">Проект</span>
+                      <Form.Item name="project_id">
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('project')} allowClear showSearch optionFilterProp="label" />
+                      </Form.Item>
+                    </div>
+
+                    <div className={rowCls('block_id')}>
+                      <span className="vd-prop-label">Блок</span>
+                      <Form.Item name="block_id">
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('block')} allowClear showSearch optionFilterProp="label" />
+                      </Form.Item>
+                    </div>
+
+                    <div className={rowCls('employment_type_id')}>
+                      <span className="vd-prop-label">Вид занятости</span>
+                      <Form.Item name="employment_type_id">
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('employment_type')} allowClear />
+                      </Form.Item>
+                    </div>
+
+                    <div className={rowCls('replacement_type_id')}>
+                      <span className="vd-prop-label">Новая / замена</span>
+                      <Form.Item name="replacement_type_id">
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('replacement_type')} allowClear />
+                      </Form.Item>
+                    </div>
+
+                    {showExEmployee && (
+                      <div className={rowCls('ex_employee_name')}>
+                        <span className="vd-prop-label">Бывший сотр.</span>
+                        <Form.Item name="ex_employee_name">
+                          <Input placeholder="ФИО бывшего сотрудника" allowClear />
+                        </Form.Item>
+                      </div>
+                    )}
+
+                    <div className={rowCls('feasibility_id')}>
+                      <span className="vd-prop-label">ТЭО проекта</span>
+                      <Form.Item name="feasibility_id">
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('feasibility')} allowClear showSearch optionFilterProp="label" />
+                      </Form.Item>
+                    </div>
+
+                    <div className={rowCls('unit_id')}>
+                      <span className="vd-prop-label">ID ШЕ</span>
+                      <Form.Item name="unit_id">
+                        <Input placeholder="Не указан" />
+                      </Form.Item>
+                    </div>
+
+                    <div className={rowCls('iqhr_link')}>
+                      <span className="vd-prop-label">Ссылка IQHR</span>
+                      <Form.Item name="iqhr_link">
+                        <Input placeholder="Ссылка или «нет»" />
+                      </Form.Item>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="vd-col-right">
+                  <div className="vd-section-title">Команда</div>
+                  <div className="vd-prop-list">
+                    <div className={rowCls('admin_manager_id')}>
+                      <span className="vd-prop-label">Адм. руководитель</span>
+                      <Form.Item name="admin_manager_id">
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('admin_manager')} allowClear showSearch optionFilterProp="label" />
+                      </Form.Item>
+                    </div>
+
+                    <div className={rowCls('team_lead_text')}>
+                      <span className="vd-prop-label">Тимлид</span>
+                      <Form.Item name="team_lead_text">
+                        <Input placeholder="ФИО тимлида" />
+                      </Form.Item>
+                    </div>
+
+                    <div className={rowCls('recruiter_id')}>
+                      <span className="vd-prop-label">Рекрутер</span>
+                      <Form.Item name="recruiter_id">
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={userOpts} allowClear showSearch optionFilterProp="label" />
+                      </Form.Item>
+                    </div>
+
+                    <div className={rowCls('co_recruiter_id')}>
+                      <span className="vd-prop-label">Доп. рекрутер</span>
+                      <Form.Item name="co_recruiter_id">
+                        <Select popupMatchSelectWidth={false} placeholder="Не указан" options={userOpts} allowClear showSearch optionFilterProp="label" />
+                      </Form.Item>
+                    </div>
+                  </div>
+
+                  <div className="vd-sub-group">
+                    <div className="vd-prop-list">
+                      <div className={rowCls('open_date')}>
+                        <span className="vd-prop-label">Дата открытия</span>
+                        <Form.Item name="open_date">
+                          <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" />
+                        </Form.Item>
+                      </div>
+
+                      <div className={rowCls('status_changed_at')}>
+                        <span className="vd-prop-label">Дата изм. статуса</span>
+                        <Form.Item name="status_changed_at">
+                          <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" placeholder="Авто" />
+                        </Form.Item>
+                      </div>
+
+                      <div className={rowCls('close_date')}>
+                        <span className="vd-prop-label">Дата закрытия</span>
+                        <Form.Item name="close_date">
+                          <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" />
+                        </Form.Item>
+                      </div>
+                    </div>
+                  </div>
+
+                  {vacancy && (
+                    <div className="vd-sub-group">
+                      <div className="vd-prop-row vd-prop-row--top">
+                        <span className="vd-prop-label">Комментарий</span>
+                        <div className={`vd-comment-box ${vacancy.comment ? '' : 'vd-comment-box--empty'}`}>
+                          {vacancy.comment || 'Нет комментария'}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="vd-finalist-card">
+                <div className="vd-finalist-head">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                      Финалист и данные кандидата
+                    </span>
+                    {selectedStatusLabel && (
+                      <Tag color={getStatusTagColor(selectedStatusLabel)} style={{ margin: 0, border: 'none', fontSize: 11.5 }}>
+                        {selectedStatusLabel}
+                      </Tag>
+                    )}
+                  </div>
+                  <Button
+                    size="small"
+                    icon={<PlusOutlined style={{ fontSize: 11 }} />}
+                    onClick={() => setCandModal({ open: true, initialEvent: null })}
+                  >
+                    Добавить кандидата
+                  </Button>
+                </div>
+
+                <div className="vd-finalist-grid">
+                  <div className={rowCls('candidate_name', 'vd-finalist-row vd-finalist-row--edit')}>
+                    <span className="vd-prop-label">ФИО кандидата</span>
+                    <Form.Item name="candidate_name">
+                      <Input placeholder="Не указано" allowClear />
+                    </Form.Item>
+                  </div>
+
+                  <div className={rowCls('source_id', 'vd-finalist-row vd-finalist-row--edit')}>
+                    <span className="vd-prop-label">Источник найма</span>
+                    <Form.Item name="source_id">
+                      <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('source')} allowClear showSearch optionFilterProp="label" />
+                    </Form.Item>
+                  </div>
+
+                  <div className={rowCls('salary_gross', 'vd-finalist-row vd-finalist-row--edit')}>
+                    <span className="vd-prop-label">Доход (Gross), ₽</span>
+                    <Form.Item name="salary_gross">
+                      <InputNumber min={0} step={10000} style={{ width: '100%' }} placeholder="Не указан" />
+                    </Form.Item>
+                  </div>
+
+                  <div className={rowCls('candidate_company', 'vd-finalist-row vd-finalist-row--edit')}>
+                    <span className="vd-prop-label">Компания</span>
+                    <Form.Item name="candidate_company">
+                      <Input placeholder="Не указана" allowClear />
+                    </Form.Item>
+                  </div>
+
+                  {showInternalTransfer && (
+                    <div className={rowCls('internal_transfer_id', 'vd-finalist-row vd-finalist-row--edit')}>
+                      <span className="vd-prop-label">Внутр. перевод</span>
+                      <Form.Item name="internal_transfer_id">
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('internal_transfer')} allowClear />
+                      </Form.Item>
+                    </div>
+                  )}
+
+                  {(flaggedFields.has('offer_rejection_reason') || vacancy?.offer_rejection_reason) && (
+                    <div className={rowCls('offer_rejection_reason', 'vd-finalist-row vd-finalist-row--edit')}>
+                      <span className="vd-prop-label">Отказ от оффера</span>
+                      <Form.Item name="offer_rejection_reason">
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictValOpts('offer_rejection_reason')} allowClear showSearch optionFilterProp="label" />
+                      </Form.Item>
+                    </div>
+                  )}
+
+                  {(flaggedFields.has('finalist_rejection_reason') || vacancy?.finalist_rejection_reason) && (
+                    <div className={rowCls('finalist_rejection_reason', 'vd-finalist-row vd-finalist-row--edit')}>
+                      <span className="vd-prop-label">Отказ финалисту</span>
+                      <Form.Item name="finalist_rejection_reason">
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictValOpts('finalist_rejection_reason')} allowClear showSearch optionFilterProp="label" />
+                      </Form.Item>
+                    </div>
+                  )}
+                </div>
+
+                {events.length > 0 && (
+                  <div className="vd-other-candidates">
+                    <div className="vd-other-candidates-title">
+                      Записи в «Финалистах и офферах» ({events.length})
+                    </div>
+                    <div className="vd-other-candidates-list">
+                      {events.map((ev) => {
+                        const meta = [
+                          ev.event_date ? dayjs(ev.event_date).format('DD.MM.YYYY') : null,
+                          ev.offer_rejection_reason ? `Причина: ${ev.offer_rejection_reason}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ');
+                        return (
                           <div
-                            style={{
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              marginBottom: 8,
+                            key={ev.id}
+                            role="button"
+                            tabIndex={0}
+                            className="vd-other-candidate-item"
+                            style={{ cursor: 'pointer' }}
+                            onClick={() => setCandModal({ open: true, initialEvent: ev })}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setCandModal({ open: true, initialEvent: ev });
+                              }
                             }}
                           >
-                            <Text style={{ fontSize: 12, fontWeight: 600 }}>
-                              Нед. {rep.week_number} / {rep.year}
-                            </Text>
-                            <Button
-                              size="small"
-                              type="primary"
-                              ghost
-                              loading={savingReportId === rep.id}
-                              onClick={() => handleSaveReportRow(rep.id)}
-                            >
-                              Сохранить отчёт
-                            </Button>
-                          </div>
-                          <Row gutter={[8, 8]}>
-                            <Col span={8}>
-                              <div style={{ fontSize: 11, color: '#8b949e' }}>Передано</div>
-                              <InputNumber
-                                size="small"
-                                min={0}
-                                value={d.resumes_sent}
-                                onChange={(val) => updateReportDraft(rep.id, 'resumes_sent', val)}
-                                style={{ width: '100%' }}
-                              />
-                            </Col>
-                            <Col span={8}>
-                              <div style={{ fontSize: 11, color: '#8b949e' }}>Одобрено</div>
-                              <InputNumber
-                                size="small"
-                                min={0}
-                                value={d.candidates_agreed}
-                                onChange={(val) => updateReportDraft(rep.id, 'candidates_agreed', val)}
-                                style={{ width: '100%' }}
-                              />
-                            </Col>
-                            <Col span={8}>
-                              <div style={{ fontSize: 11, color: '#8b949e' }}>Собес. факт</div>
-                              <InputNumber
-                                size="small"
-                                min={0}
-                                value={d.interviews_conducted}
-                                onChange={(val) => updateReportDraft(rep.id, 'interviews_conducted', val)}
-                                style={{ width: '100%' }}
-                              />
-                            </Col>
-                            <Col span={8}>
-                              <div style={{ fontSize: 11, color: '#8b949e' }}>Оффер сделан</div>
-                              <InputNumber
-                                size="small"
-                                min={0}
-                                value={d.offer_made}
-                                onChange={(val) => updateReportDraft(rep.id, 'offer_made', val)}
-                                style={{ width: '100%' }}
-                              />
-                            </Col>
-                            <Col span={8}>
-                              <div style={{ fontSize: 11, color: '#8b949e' }}>Оффер принят</div>
-                              <InputNumber
-                                size="small"
-                                min={0}
-                                value={d.offer_accepted}
-                                onChange={(val) => updateReportDraft(rep.id, 'offer_accepted', val)}
-                                style={{ width: '100%' }}
-                              />
-                            </Col>
-                            <Col span={24}>
-                              <div style={{ fontSize: 11, color: '#8b949e' }}>Причина отказа от оффера</div>
-                              <Select
-                                size="small"
-                                allowClear
-                                showSearch
-                                optionFilterProp="label"
-                                value={d.offer_rejection_reason || undefined}
-                                onChange={(val) =>
-                                  updateReportDraft(rep.id, 'offer_rejection_reason', val ?? null)
-                                }
-                                options={dictValueOptions('offer_rejection_reason')}
-                                style={{ width: '100%' }}
-                              />
-                            </Col>
-                          </Row>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Candidates / Finalists Section */}
-            <div style={{ borderTop: borderStyle, paddingTop: 12, marginTop: 12 }}>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  cursor: 'pointer',
-                  userSelect: 'none',
-                  marginBottom: showCandidatesSection ? 10 : 0,
-                }}
-                onClick={() => setShowCandidatesSection((v) => !v)}
-              >
-                <Space size={6}>
-                  {showCandidatesSection ? (
-                    <DownOutlined style={{ fontSize: 10, color: '#8b949e' }} />
-                  ) : (
-                    <RightOutlined style={{ fontSize: 10, color: '#8b949e' }} />
-                  )}
-                  <Text strong style={{ fontSize: 13 }}>
-                    Финалисты и офферы ({events.length})
-                  </Text>
-                </Space>
-                <Button
-                  size="small"
-                  type="link"
-                  icon={<PlusOutlined />}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setShowCandidatesSection(true);
-                    setEditingEvent(null);
-                    setCandModalOpen(true);
-                  }}
-                >
-                  Добавить
-                </Button>
-              </div>
-
-              {showCandidatesSection && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {events.length === 0 ? (
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      Записей по кандидатам нет
-                    </Text>
-                  ) : (
-                    events.map((ev) => (
-                      <div
-                        key={ev.id}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 8,
-                          padding: '6px 10px',
-                          border: borderStyle,
-                          borderRadius: 6,
-                          background: subtleBg,
-                        }}
-                      >
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: 13, fontWeight: 500 }}>
-                            {ev.candidate_name}{' '}
-                            <Tag color={getStageTagColor(ev.stage)} style={{ marginLeft: 4 }}>
-                              {ev.stage}
-                            </Tag>
-                          </div>
-                          {ev.offer_rejection_reason && (
-                            <div style={{ fontSize: 11, color: '#8b949e' }}>
-                              Причина: {ev.offer_rejection_reason}
+                            <div style={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: '2px 8px', minWidth: 0 }}>
+                              <span style={{ fontWeight: 500, color: 'var(--text-color)' }}>
+                                {ev.candidate_name}
+                              </span>
+                              {meta && <span className="vd-other-candidate-meta">{meta}</span>}
                             </div>
-                          )}
-                        </div>
-                        <Button
-                          size="small"
-                          type="link"
-                          icon={<EditOutlined />}
-                          onClick={() => {
-                            setEditingEvent(ev);
-                            setCandModalOpen(true);
-                          }}
-                        >
-                          Изменить
-                        </Button>
-                      </div>
-                    ))
-                  )}
-                </div>
-              )}
-            </div>
+                            <Space size={6} style={{ flexShrink: 0 }}>
+                              <Tag color={getStageTagColor(ev.stage)} style={{ margin: 0, border: 'none', fontSize: 11 }}>
+                                {ev.stage}
+                              </Tag>
+                              <EditOutlined style={{ fontSize: 12, color: token.colorTextTertiary }} />
+                            </Space>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </Form>
           </Spin>
         )}
       </Drawer>
 
       <CandidateEventModal
-        open={candModalOpen}
-        onCancel={() => {
-          setCandModalOpen(false);
-          setEditingEvent(null);
-        }}
+        open={candModal.open}
+        onCancel={() => setCandModal({ open: false, initialEvent: null })}
         onSaved={async () => {
-          setCandModalOpen(false);
-          setEditingEvent(null);
-          if (vacancy?.id) {
-            await loadVacancyBundle(vacancy.id);
-          }
+          setCandModal({ open: false, initialEvent: null });
+          if (vacancy?.id) await loadVacancy(vacancy.id);
           onDataChanged?.();
         }}
-        initialEvent={editingEvent}
+        initialEvent={candModal.initialEvent}
         presetVacancy={vacancy}
         recruitersOptions={users}
         sourcesOptions={dicts.source || []}
@@ -841,21 +791,528 @@ function QuickFixDrawer({
   );
 }
 
+/* ============================================================================
+ * Native «Редактировать отчёт» Modal (matches DashboardPage.js report modal)
+ * ========================================================================== */
+function NativeReportEditModal({
+  open,
+  vacancyDbId,
+  vacancyIssues,
+  dicts,
+  users,
+  onClose,
+  onOpenVacancy,
+  onDataChanged,
+  isMobile,
+}) {
+  const { token } = theme.useToken();
+  const [form] = Form.useForm();
+  const currentUser = useMemo(() => tokenStorage.getUser(), []);
+
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [vacancy, setVacancy] = useState(null);
+  const [reports, setReports] = useState([]);
+  const [events, setEvents] = useState([]);
+  const [selectedReportId, setSelectedReportId] = useState(null);
+  const [candModal, setCandModal] = useState({ open: false, initialEvent: null });
+
+  const weekOptions = useMemo(() => buildWeekOptionsForVacancy(reports), [reports]);
+
+  const applyPeriodToForm = useCallback(
+    (periodKey, repList) => {
+      const [yr, wk] = String(periodKey || '').split('-').map(Number);
+      const found = (repList || []).find((r) => r.year === yr && r.week_number === wk);
+      if (found) {
+        setSelectedReportId(found.id);
+        form.setFieldsValue({
+          week_period: periodKey,
+          resumes_sent: found.resumes_sent ?? 0,
+          candidates_agreed: found.candidates_agreed ?? 0,
+          interviews_conducted: found.interviews_conducted ?? 0,
+          interviews_planned: found.interviews_planned ?? 0,
+          offer_made: found.offer_made ?? 0,
+          offer_accepted: found.offer_accepted ?? 0,
+          offer_rejection_reason: found.offer_rejection_reason || null,
+        });
+      } else {
+        setSelectedReportId(null);
+        form.setFieldsValue({
+          week_period: periodKey,
+          resumes_sent: 0,
+          candidates_agreed: 0,
+          interviews_conducted: 0,
+          interviews_planned: 0,
+          offer_made: 0,
+          offer_accepted: 0,
+          offer_rejection_reason: null,
+        });
+      }
+    },
+    [form]
+  );
+
+  const offerRejDictRef = useRef([]);
+  offerRejDictRef.current = dicts.offer_rejection_reason || [];
+
+  const loadBundle = useCallback(
+    async (vacId, keepPeriodKey = null) => {
+      if (!vacId) return;
+      setLoading(true);
+      try {
+        const [vacRes, repRes, evRes] = await Promise.all([
+          api.get(`/vacancies/${vacId}`),
+          api.get(`/reports/vacancy/${vacId}?limit=100`).catch(() => ({ data: { items: [] } })),
+          api.get(`/events/candidates?vacancy_id=${vacId}&limit=100`).catch(() => ({ data: { items: [] } })),
+        ]);
+        const v = vacRes.data;
+        const repItems = repRes?.data?.items || [];
+        setVacancy(v);
+        setReports(repItems);
+        setEvents(evRes?.data?.items || []);
+
+        let initialKey = keepPeriodKey;
+        if (!initialKey) {
+          if (repItems.length > 0) {
+            const sorted = [...repItems].sort((a, b) => (b.year - a.year) || (b.week_number - a.week_number));
+            const validOffReasons = new Set(
+              (offerRejDictRef.current || []).map((d) => String(d.value || '').trim().toLowerCase())
+            );
+            const badReasonRep = sorted.find((r) => {
+              if (!r.offer_rejection_reason || !String(r.offer_rejection_reason).trim()) return false;
+              return String(r.offer_rejection_reason)
+                .split(',')
+                .some((tok) => tok.trim() && !validOffReasons.has(tok.trim().toLowerCase()));
+            });
+            const picked = badReasonRep || sorted[0];
+            initialKey = `${picked.year}-${picked.week_number}`;
+          } else {
+            initialKey = `${dayjs().year()}-${dayjs().isoWeek()}`;
+          }
+        }
+        applyPeriodToForm(initialKey, repItems);
+      } catch (err) {
+        message.error(err?.response?.data?.detail || 'Не удалось загрузить отчёты вакансии');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [applyPeriodToForm]
+  );
+
+  useEffect(() => {
+    if (!open || !vacancyDbId) return;
+    loadBundle(vacancyDbId);
+  }, [open, vacancyDbId, loadBundle]);
+
+  const handleSave = async () => {
+    if (!vacancy) return;
+    try {
+      const vals = await form.validateFields();
+      const [yr, wk] = String(vals.week_period).split('-').map(Number);
+      setSaving(true);
+      const body = {
+        resumes_sent: Number(vals.resumes_sent) || 0,
+        candidates_agreed: Number(vals.candidates_agreed) || 0,
+        interviews_conducted: Number(vals.interviews_conducted) || 0,
+        interviews_planned: Number(vals.interviews_planned) || 0,
+        offer_made: Number(vals.offer_made) || 0,
+        offer_accepted: Number(vals.offer_accepted) || 0,
+        offer_rejection_reason: vals.offer_rejection_reason || null,
+      };
+      if (selectedReportId) {
+        await api.patch(`/reports/${selectedReportId}`, body);
+      } else {
+        await api.post('/reports', {
+          vacancy_id: vacancy.id,
+          week_number: wk,
+          year: yr,
+          ...body,
+        });
+      }
+      message.success('Отчёт сохранён');
+      await loadBundle(vacancy.id, vals.week_period);
+      onDataChanged?.();
+    } catch (err) {
+      if (err?.errorFields) return;
+      const detail = err?.response?.data?.detail;
+      message.error(typeof detail === 'string' ? detail : 'Ошибка сохранения отчёта');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const vacStatus = vacancy?.status?.value || null;
+  const isBlockedStatus = vacStatus === 'Hold' || vacStatus === 'Отмена';
+  const showOfferReasonField = useMemo(() => {
+    if ((vacancyIssues || []).some((i) => i.checkKey === 'offer_rejection_invalid')) return true;
+    const cur = reports.find((r) => r.id === selectedReportId);
+    return Boolean(cur?.offer_rejection_reason);
+  }, [vacancyIssues, reports, selectedReportId]);
+
+  const offerReasonOpts = (dicts.offer_rejection_reason || []).map((d) => ({ value: d.value, label: d.value }));
+  const vacMeta = [
+    vacancy?.project?.value,
+    vacancy?.admin_manager?.value ? `Адм. рук.: ${vacancy.admin_manager.value}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  return (
+    <>
+      <Modal
+        open={open}
+        onCancel={onClose}
+        onOk={handleSave}
+        okText="Сохранить"
+        cancelText="Закрыть"
+        confirmLoading={saving}
+        okButtonProps={{ disabled: isBlockedStatus || loading }}
+        width={isMobile ? '95vw' : 560}
+        title={
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingRight: 24 }}>
+            <span>{selectedReportId ? 'Редактировать отчёт' : 'Добавить отчёт'}</span>
+            {selectedReportId && (
+              <Tag color="processing" style={{ margin: 0, border: 'none', fontSize: 11, fontWeight: 500, lineHeight: '20px' }}>
+                Есть отчёт
+              </Tag>
+            )}
+          </div>
+        }
+      >
+        <Spin spinning={loading}>
+          {vacancy && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 4 }}>
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  background: token.colorFillAlter,
+                  border: `1px solid ${token.colorBorderSecondary}`,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
+                  <div style={{ fontWeight: 600, fontSize: 14, lineHeight: 1.35, minWidth: 0 }}>
+                    <span style={{ color: token.colorTextSecondary, fontWeight: 400, marginRight: 6, fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>
+                      #{vacancy.vacancy_id || vacancy.id}
+                    </span>
+                    {vacancy.position_name}
+                  </div>
+                  <Space size={6} style={{ flexShrink: 0 }}>
+                    {vacStatus && (
+                      <Tag color={getStatusTagColor(vacStatus)} style={{ margin: 0, border: 'none', fontSize: 11 }}>
+                        {vacStatus}
+                      </Tag>
+                    )}
+                    <Button
+                      size="small"
+                      type="link"
+                      style={{ padding: 0, fontSize: 12, height: 'auto' }}
+                      onClick={() => onOpenVacancy?.(vacancy.id)}
+                    >
+                      Вакансия
+                    </Button>
+                  </Space>
+                </div>
+                {vacMeta && (
+                  <div style={{ fontSize: 12, color: token.colorTextSecondary, marginTop: 4 }}>
+                    {vacMeta}
+                  </div>
+                )}
+              </div>
+
+              {(vacancyIssues || []).length > 0 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                    padding: '8px 12px',
+                    borderRadius: 8,
+                    border: `1px solid ${token.colorBorderSecondary}`,
+                    background: token.colorBgContainer,
+                    fontSize: 12,
+                  }}
+                >
+                  {vacancyIssues.map((iss, idx) => (
+                    <div key={`${iss.checkKey}-${idx}`} style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                      <span
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: '50%',
+                          background: CATEGORY_DOT[iss.category] || '#64748b',
+                          flexShrink: 0,
+                          transform: 'translateY(-1px)',
+                        }}
+                      />
+                      <span>
+                        <span style={{ fontWeight: 500 }}>{iss.checkTitle}:</span>{' '}
+                        <span style={{ color: token.colorTextSecondary }}>{iss.detail}</span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {isBlockedStatus && (
+                <div
+                  style={{
+                    padding: '8px 12px',
+                    background: token.colorErrorBg,
+                    border: `1px solid ${token.colorErrorBorder}`,
+                    borderRadius: 8,
+                    fontSize: 12.5,
+                    color: token.colorErrorText,
+                  }}
+                >
+                  Для вакансии в статусе «{vacStatus}» редактирование отчётов заблокировано.
+                </div>
+              )}
+
+              <Form form={form} layout="vertical" requiredMark={false}>
+                <Form.Item
+                  name="week_period"
+                  label={<span style={{ fontSize: 13, fontWeight: 500 }}>Период</span>}
+                  rules={[{ required: true, message: 'Выберите неделю' }]}
+                  style={{ marginBottom: 12 }}
+                >
+                  <Select
+                    options={weekOptions}
+                    showSearch
+                    optionFilterProp="label"
+                    disabled={isBlockedStatus}
+                    onChange={(val) => applyPeriodToForm(val, reports)}
+                  />
+                </Form.Item>
+
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: 8,
+                    border: `1px solid ${token.colorBorderSecondary}`,
+                    background: token.colorBgContainer,
+                    marginBottom: 12,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: isMobile ? '1fr' : 'repeat(2, minmax(0, 1fr))',
+                      gap: '10px 14px',
+                    }}
+                  >
+                    <Form.Item name="resumes_sent" label={<span style={{ fontSize: 13 }}>Передано заказчику</span>} style={{ marginBottom: 0 }}>
+                      <InputNumber min={0} disabled={isBlockedStatus} style={{ width: '100%' }} />
+                    </Form.Item>
+                    <Form.Item name="candidates_agreed" label={<span style={{ fontSize: 13 }}>Резюме одобрено</span>} style={{ marginBottom: 0 }}>
+                      <InputNumber min={0} disabled={isBlockedStatus} style={{ width: '100%' }} />
+                    </Form.Item>
+                    <Form.Item name="interviews_conducted" label={<span style={{ fontSize: 13 }}>Собеседования (факт)</span>} style={{ marginBottom: 0 }}>
+                      <InputNumber min={0} disabled={isBlockedStatus} style={{ width: '100%' }} />
+                    </Form.Item>
+                    <Form.Item name="interviews_planned" label={<span style={{ fontSize: 13 }}>Собеседования (план)</span>} style={{ marginBottom: 0 }}>
+                      <InputNumber min={0} disabled={isBlockedStatus} style={{ width: '100%' }} />
+                    </Form.Item>
+                    <Form.Item name="offer_made" label={<span style={{ fontSize: 13 }}>Оффер сделан</span>} style={{ marginBottom: 0 }}>
+                      <InputNumber min={0} disabled={isBlockedStatus} style={{ width: '100%' }} />
+                    </Form.Item>
+                    <Form.Item name="offer_accepted" label={<span style={{ fontSize: 13 }}>Оффер принят</span>} style={{ marginBottom: 0 }}>
+                      <InputNumber min={0} disabled={isBlockedStatus} style={{ width: '100%' }} />
+                    </Form.Item>
+                  </div>
+
+                  {showOfferReasonField && (
+                    <Form.Item
+                      name="offer_rejection_reason"
+                      label={<span style={{ fontSize: 13 }}>Причина отказа от оффера</span>}
+                      style={{ marginTop: 10, marginBottom: 0 }}
+                    >
+                      <Select
+                        allowClear
+                        showSearch
+                        optionFilterProp="label"
+                        disabled={isBlockedStatus}
+                        options={offerReasonOpts}
+                        placeholder="Выберите причину из справочника"
+                      />
+                    </Form.Item>
+                  )}
+                </div>
+
+                <div
+                  style={{
+                    padding: '10px 14px',
+                    borderRadius: 8,
+                    border: `1px solid ${token.colorBorderSecondary}`,
+                    background: token.colorFillAlter,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Text style={{ fontSize: 13, fontWeight: 500 }}>Финалисты</Text>
+                      <span
+                        style={{
+                          fontSize: 12,
+                          fontWeight: 500,
+                          color: token.colorTextSecondary,
+                          background: token.colorBgContainer,
+                          border: `1px solid ${token.colorBorderSecondary}`,
+                          borderRadius: 10,
+                          padding: '0 7px',
+                          lineHeight: '20px',
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      >
+                        {events.length}
+                      </span>
+                    </div>
+                    <Button
+                      size="small"
+                      icon={<PlusOutlined style={{ fontSize: 12 }} />}
+                      style={{ fontSize: 13, fontWeight: 500, height: 28, padding: '0 10px' }}
+                      onClick={() => setCandModal({ open: true, initialEvent: null })}
+                    >
+                      Добавить кандидата
+                    </Button>
+                  </div>
+
+                  {events.length > 0 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 }}>
+                      {events.map((ev) => (
+                        <div
+                          key={ev.id}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => setCandModal({ open: true, initialEvent: ev })}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setCandModal({ open: true, initialEvent: ev });
+                            }
+                          }}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 10,
+                            padding: '6px 10px',
+                            borderRadius: 6,
+                            background: token.colorBgContainer,
+                            border: `1px solid ${token.colorBorderSecondary}`,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <Text ellipsis={{ tooltip: ev.candidate_name }} style={{ fontSize: 13, fontWeight: 500, display: 'block' }}>
+                              {ev.candidate_name}
+                            </Text>
+                            {ev.offer_rejection_reason && (
+                              <Text type="secondary" style={{ fontSize: 11.5 }}>
+                                {ev.offer_rejection_reason}
+                              </Text>
+                            )}
+                          </div>
+                          <Space size={6} style={{ flexShrink: 0 }}>
+                            <Tag color={getStageTagColor(ev.stage)} style={{ margin: 0, border: 'none', fontSize: 11, lineHeight: '19px' }}>
+                              {ev.stage}
+                            </Tag>
+                            <EditOutlined style={{ fontSize: 12, color: token.colorTextTertiary }} />
+                          </Space>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </Form>
+            </div>
+          )}
+        </Spin>
+      </Modal>
+
+      <CandidateEventModal
+        open={candModal.open}
+        onCancel={() => setCandModal({ open: false, initialEvent: null })}
+        onSaved={async () => {
+          setCandModal({ open: false, initialEvent: null });
+          const curPeriod = form.getFieldValue('week_period');
+          if (vacancy?.id) await loadBundle(vacancy.id, curPeriod);
+          onDataChanged?.();
+        }}
+        initialEvent={candModal.initialEvent}
+        presetVacancy={vacancy}
+        recruitersOptions={users}
+        sourcesOptions={dicts.source || []}
+        internalTransferOptions={dicts.internal_transfer || []}
+        rejectionReasonsOptions={(dicts.offer_rejection_reason || []).map((d) => d.value)}
+        finalistRejectionReasonsOptions={(dicts.finalist_rejection_reason || []).map((d) => d.value)}
+        currentUser={currentUser}
+      />
+    </>
+  );
+}
+
+/* ============================================================================
+ * Main Two-Pane «Контроль данных» Tab
+ * ========================================================================== */
 export default function DataQualityTab({ filterQueryString, isMobile, onDataChanged }) {
   const { isDarkMode } = useContext(ThemeContext);
   const { token } = theme.useToken();
 
-  const [category, setCategory] = useState('all');
+  const [categoryFilter, setCategoryFilter] = useState(null); // null = all, or 'critical' | 'metrics' | 'missing'
+  const [hideClean, setHideClean] = useState(true);
+  const [selectedCheckKey, setSelectedCheckKey] = useState(null);
   const [search, setSearch] = useState('');
-  const [onlyWithIssues, setOnlyWithIssues] = useState(true);
-  const [expandedKeys, setExpandedKeys] = useState([]);
-  const [autoExpandedOnce, setAutoExpandedOnce] = useState(false);
 
-  const [drawerState, setDrawerState] = useState({
-    open: false,
-    vacancyDbId: null,
-    focusFields: [],
-  });
+  // Native editors state
+  const [editVacancyId, setEditVacancyId] = useState(null);
+  const [editReportVacancyId, setEditReportVacancyId] = useState(null);
+
+  // Shared reference data (loaded once on first modal/drawer open)
+  const [dicts, setDicts] = useState({});
+  const [users, setUsers] = useState([]);
+  const [refsLoading, setRefsLoading] = useState(false);
+  const refsLoadedRef = useRef(false);
+
+  const ensureRefsLoaded = useCallback(async () => {
+    if (refsLoadedRef.current) return;
+    setRefsLoading(true);
+    try {
+      const [dictResList, usersRes] = await Promise.all([
+        Promise.all(
+          DICT_TYPES.map((t) => api.get(`/dictionaries/by-type/${t}`).catch(() => ({ data: [] })))
+        ),
+        api.get('/users?limit=1000').catch(() => ({ data: { items: [] } })),
+      ]);
+      const nextDicts = {};
+      DICT_TYPES.forEach((t, idx) => {
+        nextDicts[t] = dictResList[idx]?.data || [];
+      });
+      setDicts(nextDicts);
+      setUsers(usersRes?.data?.items || []);
+      refsLoadedRef.current = true;
+    } finally {
+      setRefsLoading(false);
+    }
+  }, []);
+
+  const openVacancyEditor = useCallback(
+    (vacId) => {
+      ensureRefsLoaded();
+      setEditReportVacancyId(null);
+      setEditVacancyId(vacId);
+    },
+    [ensureRefsLoaded]
+  );
+
+  const openReportEditor = useCallback(
+    (vacId) => {
+      ensureRefsLoaded();
+      setEditVacancyId(null);
+      setEditReportVacancyId(vacId);
+    },
+    [ensureRefsLoaded]
+  );
 
   const { data, isLoading, isFetching } = useQuery({
     queryKey: ['dashboard-data-quality', filterQueryString],
@@ -879,88 +1336,113 @@ export default function DataQualityTab({ filterQueryString, isMobile, onDataChan
     by_category: { critical: 0, metrics: 0, missing: 0 },
   };
 
-  const normalizedSearch = search.trim().toLowerCase();
+  const allChecks = useMemo(() => data?.checks || [], [data]);
 
-  const visibleChecks = useMemo(() => {
-    const raw = data?.checks || [];
-    return raw
-      .filter((chk) => category === 'all' || chk.category === category)
-      .map((chk) => {
-        if (!normalizedSearch) return chk;
-        const titleMatches =
-          chk.title.toLowerCase().includes(normalizedSearch) ||
-          (chk.impact || '').toLowerCase().includes(normalizedSearch);
-        if (titleMatches) return chk;
-        const matchedItems = (chk.items || []).filter((it) => {
-          return (
-            String(it.vacancy_id || '').toLowerCase().includes(normalizedSearch) ||
-            String(it.id || '').includes(normalizedSearch) ||
-            (it.position_name || '').toLowerCase().includes(normalizedSearch) ||
-            (it.recruiter || '').toLowerCase().includes(normalizedSearch) ||
-            (it.block || '').toLowerCase().includes(normalizedSearch) ||
-            (it.status || '').toLowerCase().includes(normalizedSearch) ||
-            (it.detail || '').toLowerCase().includes(normalizedSearch)
-          );
-        });
-        return { ...chk, items: matchedItems, count: matchedItems.length };
-      })
-      .filter((chk) => (!onlyWithIssues ? true : chk.count > 0));
-  }, [data, category, normalizedSearch, onlyWithIssues]);
+  const leftPaneChecks = useMemo(() => {
+    return allChecks.filter((chk) => {
+      if (categoryFilter && chk.category !== categoryFilter) return false;
+      if (hideClean && chk.count === 0) return false;
+      return true;
+    });
+  }, [allChecks, categoryFilter, hideClean]);
 
-  useEffect(() => {
-    if (!autoExpandedOnce && visibleChecks.length > 0) {
-      const firstWithIssues = visibleChecks.find((c) => c.count > 0);
-      if (firstWithIssues) {
-        setExpandedKeys([firstWithIssues.key]);
+  const groupedLeftChecks = useMemo(() => {
+    const groups = [];
+    CATEGORY_META.forEach((cat) => {
+      if (categoryFilter && categoryFilter !== cat.key) return;
+      const list = leftPaneChecks.filter((c) => c.category === cat.key);
+      if (list.length > 0) {
+        groups.push({ ...cat, checks: list });
       }
-      setAutoExpandedOnce(true);
+    });
+    return groups;
+  }, [leftPaneChecks, categoryFilter]);
+
+  // Keep a valid check selected automatically
+  useEffect(() => {
+    if (leftPaneChecks.length === 0) {
+      setSelectedCheckKey(null);
+      return;
     }
-  }, [visibleChecks, autoExpandedOnce]);
+    const stillVisible = leftPaneChecks.some((c) => c.key === selectedCheckKey);
+    if (!stillVisible) {
+      const firstWithIssues = leftPaneChecks.find((c) => c.count > 0) || leftPaneChecks[0];
+      setSelectedCheckKey(firstWithIssues.key);
+    }
+  }, [leftPaneChecks, selectedCheckKey]);
 
-  const toggleExpand = (key) => {
-    setExpandedKeys((prev) =>
-      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+  const activeCheck = useMemo(
+    () => allChecks.find((c) => c.key === selectedCheckKey) || null,
+    [allChecks, selectedCheckKey]
+  );
+
+  const filteredItems = useMemo(() => {
+    if (!activeCheck) return [];
+    const q = search.trim().toLowerCase();
+    const list = activeCheck.items || [];
+    if (!q) return list;
+    return list.filter(
+      (it) =>
+        String(it.vacancy_id || '').toLowerCase().includes(q) ||
+        String(it.id || '').includes(q) ||
+        (it.position_name || '').toLowerCase().includes(q) ||
+        (it.recruiter || '').toLowerCase().includes(q) ||
+        (it.block || '').toLowerCase().includes(q) ||
+        (it.status || '').toLowerCase().includes(q) ||
+        (it.detail || '').toLowerCase().includes(q)
     );
-  };
+  }, [activeCheck, search]);
 
-  const activeVacancyIssues = useMemo(() => {
-    if (!drawerState.vacancyDbId || !data?.checks) return [];
-    const out = [];
-    data.checks.forEach((chk) => {
-      (chk.items || []).forEach((it) => {
-        if (it.id === drawerState.vacancyDbId) {
-          out.push({
-            checkKey: chk.key,
-            checkTitle: chk.title,
-            category: chk.category,
-            detail: it.detail,
-            focus_fields: it.focus_fields || chk.focus_fields || [],
-          });
-        }
+  const getIssuesForVacancy = useCallback(
+    (vacId) => {
+      if (!vacId || !allChecks.length) return [];
+      const out = [];
+      allChecks.forEach((chk) => {
+        (chk.items || []).forEach((it) => {
+          if (it.id === vacId) {
+            out.push({
+              checkKey: chk.key,
+              checkTitle: chk.title,
+              category: chk.category,
+              detail: it.detail,
+              focus_fields: it.focus_fields || chk.focus_fields || [],
+            });
+          }
+        });
       });
-    });
-    return out;
-  }, [drawerState.vacancyDbId, data]);
+      return out;
+    },
+    [allChecks]
+  );
 
-  const openQuickFix = (item, chk) => {
-    setDrawerState({
-      open: true,
-      vacancyDbId: item.id,
-      focusFields: item.focus_fields || chk.focus_fields || [],
-    });
-  };
+  const editVacancyIssues = useMemo(
+    () => getIssuesForVacancy(editVacancyId),
+    [editVacancyId, getIssuesForVacancy]
+  );
 
-  const columns = useMemo(
+  const editReportIssues = useMemo(
+    () => getIssuesForVacancy(editReportVacancyId),
+    [editReportVacancyId, getIssuesForVacancy]
+  );
+
+  const isReportPrimary = activeCheck ? REPORT_PRIMARY_CHECKS.has(activeCheck.key) : false;
+
+  const tableColumns = useMemo(
     () => [
       {
         title: 'ID',
         dataIndex: 'vacancy_id',
         key: 'vacancy_id',
-        width: 74,
-        render: (val) => (
-          <span style={{ fontVariantNumeric: 'tabular-nums', color: '#8b949e', fontWeight: 500 }}>
-            {val}
-          </span>
+        width: 82,
+        render: (val, rec) => (
+          <Button
+            type="link"
+            size="small"
+            style={{ padding: 0, fontVariantNumeric: 'tabular-nums', fontWeight: 500, height: 'auto' }}
+            onClick={() => openVacancyEditor(rec.id)}
+          >
+            #{val}
+          </Button>
         ),
       },
       {
@@ -968,14 +1450,27 @@ export default function DataQualityTab({ filterQueryString, isMobile, onDataChan
         dataIndex: 'position_name',
         key: 'position_name',
         ellipsis: true,
-        render: (val) => <span style={{ fontWeight: 500 }}>{val}</span>,
+        render: (val, rec) => (
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontWeight: 500, color: 'var(--text-color)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {val}
+            </div>
+            {rec.block && rec.block !== '—' && (
+              <div style={{ fontSize: 12, color: token.colorTextTertiary }}>{rec.block}</div>
+            )}
+          </div>
+        ),
       },
       {
         title: 'Статус',
         dataIndex: 'status',
         key: 'status',
         width: 145,
-        ellipsis: true,
+        render: (val) => (
+          <Tag color={getStatusTagColor(val)} style={{ margin: 0, border: 'none', fontSize: 12 }}>
+            {val}
+          </Tag>
+        ),
       },
       {
         title: 'Рекрутер',
@@ -983,278 +1478,399 @@ export default function DataQualityTab({ filterQueryString, isMobile, onDataChan
         key: 'recruiter',
         width: 165,
         ellipsis: true,
+        render: (val) => <span style={{ fontSize: 13 }}>{val}</span>,
       },
       {
-        title: 'Деталь',
+        title: 'Расхождение',
         dataIndex: 'detail',
         key: 'detail',
-        render: (val) => <span style={{ color: '#8b949e', fontSize: 12 }}>{val}</span>,
+        render: (val) => <span style={{ fontSize: 12.5, color: token.colorTextSecondary }}>{val}</span>,
       },
       {
         title: '',
-        key: 'action',
-        width: 96,
+        key: 'actions',
+        width: 152,
         align: 'right',
-        render: (_, record) => (
-          <Button
-            type="link"
-            size="small"
-            style={{ padding: 0, fontSize: 12 }}
-            onClick={() => openQuickFix(record, record.__chk)}
-          >
-            Исправить
-          </Button>
-        ),
+        render: (_, rec) =>
+          isReportPrimary ? (
+            <Space size={8}>
+              <Button type="link" size="small" style={{ padding: 0, fontWeight: 500 }} onClick={() => openReportEditor(rec.id)}>
+                Отчёт
+              </Button>
+              <Button
+                type="link"
+                size="small"
+                style={{ padding: 0, color: token.colorTextSecondary }}
+                onClick={() => openVacancyEditor(rec.id)}
+              >
+                Вакансия
+              </Button>
+            </Space>
+          ) : (
+            <Space size={8}>
+              <Button type="link" size="small" style={{ padding: 0, fontWeight: 500 }} onClick={() => openVacancyEditor(rec.id)}>
+                Вакансия
+              </Button>
+              <Button
+                type="link"
+                size="small"
+                style={{ padding: 0, color: token.colorTextSecondary }}
+                onClick={() => openReportEditor(rec.id)}
+              >
+                Отчёт
+              </Button>
+            </Space>
+          ),
       },
     ],
-    []
+    [isReportPrimary, openVacancyEditor, openReportEditor, token]
   );
-
-  const countPillStyle = (cat, count) => {
-    if (count === 0) {
-      return {
-        color: '#16a34a',
-        background: isDarkMode ? 'rgba(22,163,74,0.12)' : 'rgba(22,163,74,0.08)',
-        borderColor: isDarkMode ? 'rgba(22,163,74,0.28)' : 'rgba(22,163,74,0.2)',
-      };
-    }
-    if (cat === 'critical') {
-      return {
-        color: '#dc2626',
-        background: isDarkMode ? 'rgba(220,38,38,0.14)' : 'rgba(220,38,38,0.07)',
-        borderColor: isDarkMode ? 'rgba(220,38,38,0.32)' : 'rgba(220,38,38,0.22)',
-      };
-    }
-    if (cat === 'metrics') {
-      return {
-        color: '#d97706',
-        background: isDarkMode ? 'rgba(217,119,6,0.14)' : 'rgba(217,119,6,0.08)',
-        borderColor: isDarkMode ? 'rgba(217,119,6,0.32)' : 'rgba(217,119,6,0.22)',
-      };
-    }
-    return {
-      color: token.colorTextSecondary,
-      background: isDarkMode ? 'rgba(148,163,184,0.12)' : '#f1f5f9',
-      borderColor: token.colorBorderSecondary,
-    };
-  };
 
   const borderColor = 'var(--border-color)';
   const cardBg = 'var(--card-bg)';
-  const hoverBg = isDarkMode ? 'rgba(255,255,255,0.03)' : '#f8fafc';
+
+  if (isLoading && !data) {
+    return (
+      <div style={{ background: cardBg, border: `1px solid ${borderColor}`, borderRadius: 10, padding: 20 }}>
+        <Skeleton active paragraph={{ rows: 8 }} />
+      </div>
+    );
+  }
 
   return (
-    <div>
-      {/* Compact control strip */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {/* Top KPI summary row (3 clickable category cards) */}
       <div
         style={{
-          background: cardBg,
-          border: `1px solid ${borderColor}`,
-          borderRadius: 10,
-          padding: '10px 14px',
-          marginBottom: 14,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 10,
+          display: 'grid',
+          gridTemplateColumns: isMobile ? '1fr' : 'repeat(3, minmax(0, 1fr))',
+          gap: 12,
         }}
       >
-        <Segmented
-          size="small"
-          value={category}
-          onChange={setCategory}
-          options={[
-            { value: 'all', label: `Все (${summary.total_issues})` },
-            { value: 'critical', label: `Критично (${summary.by_category?.critical ?? 0})` },
-            { value: 'metrics', label: `Метрики (${summary.by_category?.metrics ?? 0})` },
-            { value: 'missing', label: `Пропуски (${summary.by_category?.missing ?? 0})` },
-          ]}
-        />
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <Input
-            size="small"
-            allowClear
-            prefix={<SearchOutlined style={{ color: '#8b949e' }} />}
-            placeholder="Поиск по ID, вакансии, рекрутеру"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            style={{ width: isMobile ? 200 : 240 }}
-          />
-          <Checkbox
-            checked={onlyWithIssues}
-            onChange={(e) => setOnlyWithIssues(e.target.checked)}
-            style={{ fontSize: 12 }}
-          >
-            Только с расхождениями
-          </Checkbox>
-          <span
-            style={{
-              fontSize: 12,
-              color: '#8b949e',
-              fontVariantNumeric: 'tabular-nums',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            Вакансий: <b style={{ color: 'var(--text-color)' }}>{summary.affected_vacancies}</b> из{' '}
-            {summary.checked_vacancies}
-          </span>
-          {isFetching && <Spin size="small" />}
-        </div>
+        {CATEGORY_META.map((cat) => {
+          const count = summary.by_category?.[cat.key] ?? 0;
+          const active = categoryFilter === cat.key;
+          const accent = isDarkMode ? cat.accentDark : cat.accentLight;
+          return (
+            <button
+              key={cat.key}
+              type="button"
+              onClick={() => setCategoryFilter((prev) => (prev === cat.key ? null : cat.key))}
+              style={{
+                textAlign: 'left',
+                cursor: 'pointer',
+                background: cardBg,
+                border: `1px solid ${active ? accent : borderColor}`,
+                boxShadow: active ? `0 0 0 1px ${accent}` : 'none',
+                borderRadius: 10,
+                padding: '14px 18px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                transition: 'border-color 0.15s ease',
+              }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ width: 7, height: 7, borderRadius: '50%', background: cat.dot, flexShrink: 0 }} />
+                  <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-color)' }}>
+                    {cat.label}
+                  </span>
+                </div>
+                <div style={{ fontSize: 12, color: token.colorTextSecondary, marginTop: 4 }}>
+                  {cat.hint}
+                </div>
+              </div>
+              <div
+                style={{
+                  fontSize: 26,
+                  fontWeight: 600,
+                  lineHeight: 1,
+                  fontVariantNumeric: 'tabular-nums',
+                  color: count === 0 ? '#16a34a' : accent,
+                  flexShrink: 0,
+                }}
+              >
+                {count.toLocaleString('ru-RU')}
+              </div>
+            </button>
+          );
+        })}
       </div>
 
-      {/* Checks list */}
-      {isLoading && !data ? (
+      {/* Main Two-Pane Workspace */}
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: isMobile ? 'column' : 'row',
+          alignItems: 'flex-start',
+          gap: 16,
+        }}
+      >
+        {/* Left Pane: Checks navigation list */}
         <div
           style={{
+            width: isMobile ? '100%' : 336,
+            flexShrink: 0,
             background: cardBg,
             border: `1px solid ${borderColor}`,
             borderRadius: 10,
-            padding: 16,
+            overflow: 'hidden',
+            position: isMobile ? 'static' : 'sticky',
+            top: 16,
           }}
         >
-          <Skeleton active paragraph={{ rows: 8 }} />
+          <div
+            style={{
+              padding: '12px 14px',
+              borderBottom: `1px solid ${borderColor}`,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-color)' }}>
+              Проверки{' '}
+              <span style={{ fontWeight: 400, color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
+                {summary.checks_with_issues}/{summary.total_checks}
+              </span>
+            </span>
+            <Checkbox
+              checked={hideClean}
+              onChange={(e) => setHideClean(e.target.checked)}
+              style={{ fontSize: 12 }}
+            >
+              Скрыть пустые
+            </Checkbox>
+          </div>
+
+          <div
+            style={{
+              maxHeight: isMobile ? 320 : 'calc(100vh - 240px)',
+              overflowY: 'auto',
+              padding: '8px',
+            }}
+          >
+            {groupedLeftChecks.length === 0 ? (
+              <div style={{ padding: '24px 12px', textAlign: 'center', fontSize: 13, color: token.colorTextSecondary }}>
+                Расхождений не найдено
+              </div>
+            ) : (
+              groupedLeftChecks.map((group, gIdx) => (
+                <div key={group.key} style={{ marginTop: gIdx === 0 ? 0 : 12 }}>
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: 500,
+                      color: token.colorTextTertiary,
+                      padding: '4px 8px',
+                    }}
+                  >
+                    {group.label}
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    {group.checks.map((chk) => {
+                      const isSelected = chk.key === selectedCheckKey;
+                      const dotColor = chk.count === 0 ? '#16a34a' : CATEGORY_DOT[chk.category] || '#64748b';
+                      return (
+                        <button
+                          key={chk.key}
+                          type="button"
+                          onClick={() => {
+                            setSelectedCheckKey(chk.key);
+                            setSearch('');
+                          }}
+                          style={{
+                            width: '100%',
+                            textAlign: 'left',
+                            border: 'none',
+                            borderRadius: 7,
+                            padding: '8px 10px',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 10,
+                            background: isSelected
+                              ? isDarkMode
+                                ? 'rgba(22, 119, 255, 0.16)'
+                                : 'rgba(22, 119, 255, 0.08)'
+                              : 'transparent',
+                            transition: 'background 0.12s ease',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                            <span style={{ width: 6, height: 6, borderRadius: '50%', background: dotColor, flexShrink: 0 }} />
+                            <span
+                              style={{
+                                fontSize: 13,
+                                fontWeight: isSelected ? 600 : 400,
+                                color: isSelected ? '#1677ff' : 'var(--text-color)',
+                                lineHeight: 1.3,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                              title={chk.title}
+                            >
+                              {chk.title}
+                            </span>
+                          </div>
+                          <span
+                            style={{
+                              fontSize: 12,
+                              fontWeight: 600,
+                              fontVariantNumeric: 'tabular-nums',
+                              color:
+                                chk.count === 0
+                                  ? '#16a34a'
+                                  : isSelected
+                                    ? '#1677ff'
+                                    : token.colorTextSecondary,
+                              flexShrink: 0,
+                            }}
+                          >
+                            {chk.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div
+            style={{
+              padding: '8px 14px',
+              borderTop: `1px solid ${borderColor}`,
+              fontSize: 12,
+              color: token.colorTextSecondary,
+              display: 'flex',
+              justifyContent: 'space-between',
+              fontVariantNumeric: 'tabular-nums',
+            }}
+          >
+            <span>Затронуто вакансий</span>
+            <span>
+              <b style={{ color: 'var(--text-color)' }}>{summary.affected_vacancies.toLocaleString('ru-RU')}</b> из{' '}
+              {summary.checked_vacancies.toLocaleString('ru-RU')}
+            </span>
+          </div>
         </div>
-      ) : visibleChecks.length === 0 ? (
+
+        {/* Right Pane: Selected check table */}
         <div
           style={{
-            background: cardBg,
-            border: `1px solid ${borderColor}`,
-            borderRadius: 10,
-            padding: '32px 16px',
-            textAlign: 'center',
-            color: '#8b949e',
-            fontSize: 13,
-          }}
-        >
-          Расхождений не найдено
-        </div>
-      ) : (
-        <div
-          style={{
+            flex: 1,
+            minWidth: 0,
+            width: isMobile ? '100%' : 'auto',
             background: cardBg,
             border: `1px solid ${borderColor}`,
             borderRadius: 10,
             overflow: 'hidden',
           }}
         >
-          {visibleChecks.map((chk, idx) => {
-            const isExpanded = expandedKeys.includes(chk.key);
-            const pillStyle = countPillStyle(chk.category, chk.count);
-            const rowsWithRef = isExpanded
-              ? (chk.items || []).map((it) => ({ ...it, __chk: chk }))
-              : [];
-
-            return (
+          {activeCheck ? (
+            <>
               <div
-                key={chk.key}
                 style={{
-                  borderTop: idx === 0 ? 'none' : `1px solid ${borderColor}`,
+                  padding: '14px 18px',
+                  borderBottom: `1px solid ${borderColor}`,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 10,
                 }}
               >
-                <div
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => chk.count > 0 && toggleExpand(chk.key)}
-                  onKeyDown={(e) => {
-                    if ((e.key === 'Enter' || e.key === ' ') && chk.count > 0) {
-                      e.preventDefault();
-                      toggleExpand(chk.key);
-                    }
-                  }}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 12,
-                    padding: '10px 16px',
-                    cursor: chk.count > 0 ? 'pointer' : 'default',
-                    background: isExpanded ? hoverBg : 'transparent',
-                    transition: 'background 0.12s ease',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                    <span style={{ width: 12, color: '#8b949e', fontSize: 10, flexShrink: 0 }}>
-                      {chk.count > 0 ? (isExpanded ? <DownOutlined /> : <RightOutlined />) : null}
-                    </span>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <span
                       style={{
-                        width: 6,
-                        height: 6,
+                        width: 7,
+                        height: 7,
                         borderRadius: '50%',
+                        background:
+                          activeCheck.count === 0
+                            ? '#16a34a'
+                            : CATEGORY_DOT[activeCheck.category] || '#64748b',
                         flexShrink: 0,
-                        background: chk.count === 0 ? '#16a34a' : CATEGORY_DOT[chk.category] || '#64748b',
                       }}
                     />
-                    <span
-                      style={{
-                        fontSize: 13,
-                        fontWeight: 500,
-                        color: 'var(--text-color)',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {chk.title}
+                    <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-color)' }}>
+                      {activeCheck.title}
                     </span>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexShrink: 0 }}>
-                    {!isMobile && (
-                      <span style={{ fontSize: 12, color: '#8b949e', whiteSpace: 'nowrap' }}>
-                        {chk.impact}
-                      </span>
-                    )}
-                    <span
-                      style={{
-                        minWidth: 28,
-                        textAlign: 'center',
-                        fontSize: 12,
-                        fontWeight: 600,
-                        fontVariantNumeric: 'tabular-nums',
-                        padding: '1px 8px',
-                        borderRadius: 6,
-                        border: `1px solid ${pillStyle.borderColor}`,
-                        color: pillStyle.color,
-                        background: pillStyle.background,
-                      }}
-                    >
-                      {chk.count}
-                    </span>
+                    <Tag style={{ margin: 0, fontSize: 11.5, color: token.colorTextSecondary }}>
+                      {activeCheck.impact}
+                    </Tag>
                   </div>
                 </div>
 
-                {isExpanded && chk.count > 0 && (
-                  <div style={{ borderTop: `1px solid ${borderColor}`, padding: '4px 12px 10px' }}>
-                    <Table
-                      size="small"
-                      rowKey="id"
-                      columns={columns}
-                      dataSource={rowsWithRef}
-                      scroll={{ x: 640 }}
-                      pagination={{
-                        pageSize: 10,
-                        size: 'small',
-                        hideOnSinglePage: true,
-                        showSizeChanger: false,
-                      }}
-                    />
-                  </div>
-                )}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <Input
+                    size="small"
+                    allowClear
+                    prefix={<SearchOutlined style={{ color: token.colorTextTertiary }} />}
+                    placeholder="Поиск по ID, вакансии, рекрутеру"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    style={{ width: isMobile ? '100%' : 240 }}
+                  />
+                  {isFetching && <Spin size="small" />}
+                </div>
               </div>
-            );
-          })}
-        </div>
-      )}
 
-      <QuickFixDrawer
-        open={drawerState.open}
-        vacancyDbId={drawerState.vacancyDbId}
-        initialFocusFields={drawerState.focusFields}
-        vacancyIssues={activeVacancyIssues}
-        onClose={() => setDrawerState({ open: false, vacancyDbId: null, focusFields: [] })}
+              <Table
+                size="middle"
+                rowKey="id"
+                columns={tableColumns}
+                dataSource={filteredItems}
+                scroll={{ x: 760 }}
+                locale={{ emptyText: 'По этой проверке расхождений нет' }}
+                pagination={{
+                  pageSize: 15,
+                  showSizeChanger: true,
+                  pageSizeOptions: ['15', '30', '50'],
+                  showTotal: (total) => `Всего: ${total}`,
+                  style: { paddingRight: 16, marginBottom: 12 },
+                }}
+              />
+            </>
+          ) : (
+            <div style={{ padding: '48px 16px', textAlign: 'center', color: token.colorTextSecondary, fontSize: 14 }}>
+              Расхождений не найдено
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Native «Редактирование вакансии» Drawer */}
+      <NativeVacancyEditDrawer
+        open={Boolean(editVacancyId)}
+        vacancyDbId={editVacancyId}
+        vacancyIssues={editVacancyIssues}
+        dicts={dicts}
+        users={users}
+        refsLoading={refsLoading}
+        onClose={() => setEditVacancyId(null)}
+        onOpenReport={(vacId) => openReportEditor(vacId)}
+        onDataChanged={onDataChanged}
+        isMobile={isMobile}
+      />
+
+      {/* Native «Редактировать отчёт» Modal */}
+      <NativeReportEditModal
+        open={Boolean(editReportVacancyId)}
+        vacancyDbId={editReportVacancyId}
+        vacancyIssues={editReportIssues}
+        dicts={dicts}
+        users={users}
+        onClose={() => setEditReportVacancyId(null)}
+        onOpenVacancy={(vacId) => openVacancyEditor(vacId)}
         onDataChanged={onDataChanged}
         isMobile={isMobile}
       />

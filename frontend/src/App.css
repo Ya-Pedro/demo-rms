@@ -799,6 +799,40 @@ body {
   padding: 3px 0;
 }
 
+.vacancy-edit-drawer .vd-finalist-row--edit {
+  align-items: center;
+  min-height: 32px;
+  padding: 2px 0;
+}
+
+.vacancy-edit-drawer .vd-finalist-row--edit .ant-form-item {
+  margin-bottom: 0 !important;
+  min-width: 0;
+}
+
+.vacancy-edit-drawer .vd-row--flagged .vd-prop-label {
+  color: #dc2626;
+  font-weight: 500;
+}
+
+[data-theme='dark'] .vacancy-edit-drawer .vd-row--flagged .vd-prop-label {
+  color: #f87171;
+}
+
+.vacancy-edit-drawer .vd-row--flagged .ant-input,
+.vacancy-edit-drawer .vd-row--flagged .ant-input-number,
+.vacancy-edit-drawer .vd-row--flagged .ant-picker,
+.vacancy-edit-drawer .vd-row--flagged .ant-select-selector {
+  border-color: rgba(220, 38, 38, 0.55) !important;
+}
+
+[data-theme='dark'] .vacancy-edit-drawer .vd-row--flagged .ant-input,
+[data-theme='dark'] .vacancy-edit-drawer .vd-row--flagged .ant-input-number,
+[data-theme='dark'] .vacancy-edit-drawer .vd-row--flagged .ant-picker,
+[data-theme='dark'] .vacancy-edit-drawer .vd-row--flagged .ant-select-selector {
+  border-color: rgba(248, 113, 113, 0.55) !important;
+}
+
 .vacancy-edit-drawer .vd-other-candidates {
   margin-top: 12px;
   padding-top: 12px;
