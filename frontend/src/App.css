@@ -838,6 +838,32 @@ body {
   will-change: left, width;
 }
 
+/* Data Quality full-width bordered table & zero-snap spacer column */
+.dq-table-wrap .ant-table-thead > tr > th {
+  background: var(--table-header-bg) !important;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.dq-table-wrap .ant-table-tbody > tr > td {
+  font-size: 13px;
+}
+
+.dq-table-wrap .ant-table-thead > tr > th.dq-spacer-col,
+.dq-table-wrap .ant-table-tbody > tr > td.dq-spacer-col {
+  padding: 0 !important;
+  border-inline-end: none !important;
+}
+
+.dq-table-wrap .ant-table-thead > tr > th.dq-spacer-col::before {
+  display: none !important;
+}
+
+.dq-table-wrap .ant-table-tbody > tr:hover > td.ant-table-cell-fix-left {
+  background: var(--table-row-hover, var(--table-header-bg)) !important;
+}
+
 .vacancy-edit-drawer .vd-other-candidates {
   margin-top: 12px;
   padding-top: 12px;

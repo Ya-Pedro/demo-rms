@@ -16,15 +16,19 @@ import {
   Spin,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
   theme,
 } from 'antd';
 import {
+  ColumnWidthOutlined,
+  DownOutlined,
   EditOutlined,
   FileTextOutlined,
   PlusOutlined,
   SearchOutlined,
+  UpOutlined,
 } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { api, ThemeContext } from '../App';
@@ -36,15 +40,16 @@ import useTableDragScroll from '../hooks/useTableDragScroll';
 
 const TABLE_COMPONENTS = { header: { cell: ResizableHeaderCell } };
 
-const DQ_COL_WIDTHS_KEY = 'rms_dq_col_widths';
+const DQ_COL_WIDTHS_KEY = 'rms_dq_col_widths_v2';
 const DQ_PAGE_SIZE_KEY = 'rms_dq_page_size';
+const ACTIONS_COL_WIDTH = 88;
 const DEFAULT_DQ_COL_WIDTHS = {
-  vacancy_id: 84,
-  position_name: 205,
-  status: 112,
-  recruiter: 150,
-  detail: 250,
-  actions: 132,
+  vacancy_id: 96,
+  position_name: 260,
+  block: 165,
+  status: 140,
+  recruiter: 185,
+  detail: 360,
 };
 
 export const fetchDataQuality = async (filterQueryString) => {
@@ -1282,6 +1287,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
 
   const [categoryFilter, setCategoryFilter] = useState(null); // null = all, or 'critical' | 'metrics' | 'missing'
   const [hideClean, setHideClean] = useState(true);
+  const [checksCollapsed, setChecksCollapsed] = useState(false);
   const [selectedCheckKey, setSelectedCheckKey] = useState(null);
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -1323,6 +1329,20 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
       return next;
     });
   }, []);
+
+  const handleResetColWidths = useCallback(() => {
+    setColWidths({ ...DEFAULT_DQ_COL_WIDTHS });
+    try {
+      localStorage.removeItem(DQ_COL_WIDTHS_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const hasCustomColWidths = useMemo(
+    () => Object.keys(DEFAULT_DQ_COL_WIDTHS).some((k) => colWidths[k] !== DEFAULT_DQ_COL_WIDTHS[k]),
+    [colWidths]
+  );
 
   // Native editors state
   const [editVacancyId, setEditVacancyId] = useState(null);
@@ -1400,18 +1420,6 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
       return true;
     });
   }, [allChecks, categoryFilter, hideClean]);
-
-  const groupedLeftChecks = useMemo(() => {
-    const groups = [];
-    CATEGORY_META.forEach((cat) => {
-      if (categoryFilter && categoryFilter !== cat.key) return;
-      const list = leftPaneChecks.filter((c) => c.category === cat.key);
-      if (list.length > 0) {
-        groups.push({ ...cat, checks: list });
-      }
-    });
-    return groups;
-  }, [leftPaneChecks, categoryFilter]);
 
   // Keep a valid check selected automatically
   useEffect(() => {
@@ -1496,12 +1504,51 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
   const isReportPrimary = activeCheck ? REPORT_PRIMARY_CHECKS.has(activeCheck.key) : false;
 
   const tableColumns = useMemo(() => {
-    const baseCols = [
+    const dataCols = [
+      {
+        title: 'Действия',
+        key: 'actions',
+        fixed: isMobile ? undefined : 'left',
+        width: ACTIONS_COL_WIDTH,
+        align: 'center',
+        resizable: false,
+        render: (_, rec) => (
+          <Space size={4}>
+            <Tooltip title="Редактировать вакансию">
+              <Button
+                type="text"
+                size="small"
+                icon={<EditOutlined />}
+                style={{ color: isReportPrimary ? token.colorTextSecondary : '#1677ff' }}
+                onClick={() => openVacancyEditor(rec.id)}
+                data-dq-action="vacancy"
+              />
+            </Tooltip>
+            <Tooltip title="Редактировать отчёт и финалистов">
+              <Button
+                type="text"
+                size="small"
+                icon={<FileTextOutlined />}
+                style={{ color: isReportPrimary ? '#1677ff' : token.colorTextSecondary }}
+                onClick={() => openReportEditor(rec.id)}
+                data-dq-action="report"
+              />
+            </Tooltip>
+          </Space>
+        ),
+      },
       {
         title: 'ID',
         dataIndex: 'vacancy_id',
         key: 'vacancy_id',
+        fixed: isMobile ? undefined : 'left',
         width: clampColWidth(colWidths.vacancy_id, DEFAULT_DQ_COL_WIDTHS.vacancy_id),
+        sorter: (a, b) => {
+          const na = Number(a.vacancy_id);
+          const nb = Number(b.vacancy_id);
+          if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb;
+          return String(a.vacancy_id || '').localeCompare(String(b.vacancy_id || ''), 'ru');
+        },
         render: (val, rec) => (
           <Button
             type="link"
@@ -1518,18 +1565,23 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
         dataIndex: 'position_name',
         key: 'position_name',
         width: clampColWidth(colWidths.position_name, DEFAULT_DQ_COL_WIDTHS.position_name),
-        ellipsis: true,
-        render: (val, rec) => (
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontWeight: 500, color: 'var(--text-color)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {val}
-            </div>
-            {rec.block && rec.block !== '—' && (
-              <div style={{ fontSize: 12, color: token.colorTextTertiary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {rec.block}
-              </div>
-            )}
-          </div>
+        ellipsis: { showTitle: true },
+        sorter: (a, b) => String(a.position_name || '').localeCompare(String(b.position_name || ''), 'ru'),
+        render: (val) => (
+          <span style={{ fontWeight: 500, color: 'var(--text-color)' }}>{val}</span>
+        ),
+      },
+      {
+        title: 'ИТ-блок',
+        dataIndex: 'block',
+        key: 'block',
+        width: clampColWidth(colWidths.block, DEFAULT_DQ_COL_WIDTHS.block),
+        ellipsis: { showTitle: true },
+        sorter: (a, b) => String(a.block || '').localeCompare(String(b.block || ''), 'ru'),
+        render: (val) => (
+          <span style={{ color: val === '—' ? token.colorTextTertiary : 'var(--text-color)' }}>
+            {val}
+          </span>
         ),
       },
       {
@@ -1538,6 +1590,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
         key: 'status',
         width: clampColWidth(colWidths.status, DEFAULT_DQ_COL_WIDTHS.status),
         ellipsis: true,
+        sorter: (a, b) => String(a.status || '').localeCompare(String(b.status || ''), 'ru'),
         render: (val) => (
           <Tag color={getStatusTagColor(val)} style={{ margin: 0, border: 'none', fontSize: 12 }}>
             {val}
@@ -1549,67 +1602,54 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
         dataIndex: 'recruiter',
         key: 'recruiter',
         width: clampColWidth(colWidths.recruiter, DEFAULT_DQ_COL_WIDTHS.recruiter),
-        ellipsis: true,
-        render: (val) => <span style={{ fontSize: 13 }}>{val}</span>,
+        ellipsis: { showTitle: true },
+        sorter: (a, b) => String(a.recruiter || '').localeCompare(String(b.recruiter || ''), 'ru'),
+        render: (val) => (
+          <span style={{ color: val === '—' ? token.colorTextTertiary : 'var(--text-color)' }}>
+            {val}
+          </span>
+        ),
       },
       {
         title: 'Расхождение',
         dataIndex: 'detail',
         key: 'detail',
         width: clampColWidth(colWidths.detail, DEFAULT_DQ_COL_WIDTHS.detail),
+        ellipsis: { showTitle: true },
         render: (val) => <span style={{ fontSize: 12.5, color: token.colorTextSecondary }}>{val}</span>,
-      },
-      {
-        title: 'Действия',
-        key: 'actions',
-        fixed: isMobile ? undefined : 'right',
-        width: clampColWidth(colWidths.actions, DEFAULT_DQ_COL_WIDTHS.actions),
-        align: 'right',
-        render: (_, rec) =>
-          isReportPrimary ? (
-            <Space size={8}>
-              <Button type="link" size="small" style={{ padding: 0, fontWeight: 500 }} onClick={() => openReportEditor(rec.id)}>
-                Отчёт
-              </Button>
-              <Button
-                type="link"
-                size="small"
-                style={{ padding: 0, color: token.colorTextSecondary }}
-                onClick={() => openVacancyEditor(rec.id)}
-              >
-                Вакансия
-              </Button>
-            </Space>
-          ) : (
-            <Space size={8}>
-              <Button type="link" size="small" style={{ padding: 0, fontWeight: 500 }} onClick={() => openVacancyEditor(rec.id)}>
-                Вакансия
-              </Button>
-              <Button
-                type="link"
-                size="small"
-                style={{ padding: 0, color: token.colorTextSecondary }}
-                onClick={() => openReportEditor(rec.id)}
-              >
-                Отчёт
-              </Button>
-            </Space>
-          ),
       },
     ];
 
-    return baseCols.map((col) => ({
-      ...col,
-      onHeaderCell: (c) => ({
-        width: c.width,
-        onResize: (w) => handleResizeColumn(col.key, w),
-      }),
-    }));
+    const prepared = dataCols.map((col) => {
+      if (col.resizable === false) return col;
+      return {
+        ...col,
+        onHeaderCell: (c) => ({
+          width: c.width,
+          onResize: (w) => handleResizeColumn(col.key, w),
+        }),
+      };
+    });
+
+    // Flexible zero-width filler column absorbs extra monitor width so fixed colWidths NEVER stretch or snap
+    prepared.push({
+      title: '',
+      key: '__spacer__',
+      className: 'dq-spacer-col',
+      render: () => null,
+    });
+
+    return prepared;
   }, [colWidths, handleResizeColumn, isMobile, isReportPrimary, openVacancyEditor, openReportEditor, token]);
 
   const totalTableWidth = useMemo(
-    () => tableColumns.reduce((acc, col) => acc + (col.width || 140), 0),
-    [tableColumns]
+    () =>
+      ACTIONS_COL_WIDTH +
+      Object.keys(DEFAULT_DQ_COL_WIDTHS).reduce(
+        (acc, k) => acc + clampColWidth(colWidths[k], DEFAULT_DQ_COL_WIDTHS[k]),
+        0
+      ),
+    [colWidths]
   );
 
   const borderColor = 'var(--border-color)';
@@ -1624,104 +1664,99 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Top KPI summary row (3 clickable category cards) */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {/* Top Panel: Full-width compact «Проверки» selector */}
       <div
         style={{
-          display: 'grid',
-          gridTemplateColumns: isMobile ? '1fr' : 'repeat(3, minmax(0, 1fr))',
-          gap: 12,
+          background: cardBg,
+          border: `1px solid ${borderColor}`,
+          borderRadius: 10,
+          overflow: 'hidden',
         }}
       >
-        {CATEGORY_META.map((cat) => {
-          const count = summary.by_category?.[cat.key] ?? 0;
-          const active = categoryFilter === cat.key;
-          const accent = isDarkMode ? cat.accentDark : cat.accentLight;
-          return (
-            <button
-              key={cat.key}
-              type="button"
-              onClick={() => setCategoryFilter((prev) => (prev === cat.key ? null : cat.key))}
-              style={{
-                textAlign: 'left',
-                cursor: 'pointer',
-                background: cardBg,
-                border: `1px solid ${active ? accent : borderColor}`,
-                boxShadow: active ? `0 0 0 1px ${accent}` : 'none',
-                borderRadius: 10,
-                padding: '14px 18px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 12,
-                transition: 'border-color 0.15s ease',
-              }}
-            >
-              <div style={{ minWidth: 0 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span style={{ width: 7, height: 7, borderRadius: '50%', background: cat.dot, flexShrink: 0 }} />
-                  <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-color)' }}>
-                    {cat.label}
-                  </span>
-                </div>
-                <div style={{ fontSize: 12, color: token.colorTextSecondary, marginTop: 4 }}>
-                  {cat.hint}
-                </div>
-              </div>
-              <div
-                style={{
-                  fontSize: 26,
-                  fontWeight: 600,
-                  lineHeight: 1,
-                  fontVariantNumeric: 'tabular-nums',
-                  color: count === 0 ? '#16a34a' : accent,
-                  flexShrink: 0,
-                }}
-              >
-                {count.toLocaleString('ru-RU')}
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Main Two-Pane Workspace */}
-      <div
-        style={{
-          display: 'flex',
-          flexDirection: isMobile ? 'column' : 'row',
-          alignItems: 'flex-start',
-          gap: 16,
-        }}
-      >
-        {/* Left Pane: Checks navigation list */}
+        {/* Header bar with category filter pills + stats + collapse toggle */}
         <div
           style={{
-            width: isMobile ? '100%' : 304,
-            flexShrink: 0,
-            background: cardBg,
-            border: `1px solid ${borderColor}`,
-            borderRadius: 10,
-            overflow: 'hidden',
-            position: isMobile ? 'static' : 'sticky',
-            top: 16,
+            padding: '10px 14px',
+            borderBottom: checksCollapsed ? 'none' : `1px solid ${borderColor}`,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
           }}
         >
-          <div
-            style={{
-              padding: '12px 14px',
-              borderBottom: `1px solid ${borderColor}`,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8,
-            }}
-          >
-            <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-color)' }}>
-              Проверки{' '}
-              <span style={{ fontWeight: 400, color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
-                {summary.checks_with_issues}/{summary.total_checks}
-              </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => setCategoryFilter(null)}
+              style={{
+                border: `1px solid ${categoryFilter === null ? '#1677ff' : borderColor}`,
+                background:
+                  categoryFilter === null
+                    ? isDarkMode
+                      ? 'rgba(22,119,255,0.16)'
+                      : 'rgba(22,119,255,0.08)'
+                    : 'transparent',
+                color: categoryFilter === null ? '#1677ff' : 'var(--text-color)',
+                borderRadius: 6,
+                padding: '4px 10px',
+                fontSize: 12.5,
+                fontWeight: categoryFilter === null ? 600 : 400,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              <span>Все проверки</span>
+              <span style={{ opacity: 0.75 }}>{summary.total_issues.toLocaleString('ru-RU')}</span>
+            </button>
+
+            {CATEGORY_META.map((cat) => {
+              const cnt = summary.by_category?.[cat.key] ?? 0;
+              const active = categoryFilter === cat.key;
+              const accent = isDarkMode ? cat.accentDark : cat.accentLight;
+              return (
+                <button
+                  key={cat.key}
+                  type="button"
+                  onClick={() => setCategoryFilter((prev) => (prev === cat.key ? null : cat.key))}
+                  style={{
+                    border: `1px solid ${active ? accent : borderColor}`,
+                    background: active
+                      ? isDarkMode
+                        ? 'rgba(255,255,255,0.06)'
+                        : 'rgba(15,23,42,0.04)'
+                      : 'transparent',
+                    color: active ? accent : 'var(--text-color)',
+                    borderRadius: 6,
+                    padding: '4px 10px',
+                    fontSize: 12.5,
+                    fontWeight: active ? 600 : 400,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  <span style={{ width: 6, height: 6, borderRadius: '50%', background: cat.dot, flexShrink: 0 }} />
+                  <span>{cat.label}</span>
+                  <span style={{ color: cnt === 0 ? '#16a34a' : accent, fontWeight: 600 }}>
+                    {cnt.toLocaleString('ru-RU')}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 12, color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
+              Затронуто:{' '}
+              <b style={{ color: 'var(--text-color)' }}>{summary.affected_vacancies.toLocaleString('ru-RU')}</b> из{' '}
+              {summary.checked_vacancies.toLocaleString('ru-RU')}
             </span>
             <Checkbox
               checked={hideClean}
@@ -1730,230 +1765,221 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
             >
               Скрыть пустые
             </Checkbox>
+            <Button
+              type="text"
+              size="small"
+              icon={checksCollapsed ? <DownOutlined /> : <UpOutlined />}
+              onClick={() => setChecksCollapsed((v) => !v)}
+              style={{ fontSize: 12, color: token.colorTextSecondary }}
+            >
+              {checksCollapsed ? `Проверки (${leftPaneChecks.length})` : 'Свернуть'}
+            </Button>
           </div>
+        </div>
 
-          <div
-            style={{
-              maxHeight: isMobile ? 320 : 'calc(100vh - 240px)',
-              overflowY: 'auto',
-              padding: '8px',
-            }}
-          >
-            {groupedLeftChecks.length === 0 ? (
-              <div style={{ padding: '24px 12px', textAlign: 'center', fontSize: 13, color: token.colorTextSecondary }}>
+        {/* Multi-column grid of checks (full untruncated names, 3-4 compact rows on desktop) */}
+        {!checksCollapsed && (
+          <div style={{ padding: '10px 14px' }}>
+            {leftPaneChecks.length === 0 ? (
+              <div style={{ padding: '12px 0', textAlign: 'center', fontSize: 13, color: token.colorTextSecondary }}>
                 Расхождений не найдено
               </div>
             ) : (
-              groupedLeftChecks.map((group, gIdx) => (
-                <div key={group.key} style={{ marginTop: gIdx === 0 ? 0 : 12 }}>
-                  <div
-                    style={{
-                      fontSize: 11.5,
-                      fontWeight: 500,
-                      color: token.colorTextTertiary,
-                      padding: '4px 8px',
-                    }}
-                  >
-                    {group.label}
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                    {group.checks.map((chk) => {
-                      const isSelected = chk.key === selectedCheckKey;
-                      const dotColor = chk.count === 0 ? '#16a34a' : CATEGORY_DOT[chk.category] || '#64748b';
-                      return (
-                        <button
-                          key={chk.key}
-                          type="button"
-                          onClick={() => {
-                            setSelectedCheckKey(chk.key);
-                            setSearch('');
-                          }}
-                          style={{
-                            width: '100%',
-                            textAlign: 'left',
-                            border: 'none',
-                            borderRadius: 7,
-                            padding: '8px 10px',
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 10,
-                            background: isSelected
-                              ? isDarkMode
-                                ? 'rgba(22, 119, 255, 0.16)'
-                                : 'rgba(22, 119, 255, 0.08)'
-                              : 'transparent',
-                            transition: 'background 0.12s ease',
-                          }}
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                            <span style={{ width: 6, height: 6, borderRadius: '50%', background: dotColor, flexShrink: 0 }} />
-                            <span
-                              style={{
-                                fontSize: 13,
-                                fontWeight: isSelected ? 600 : 400,
-                                color: isSelected ? '#1677ff' : 'var(--text-color)',
-                                lineHeight: 1.3,
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
-                              }}
-                              title={chk.title}
-                            >
-                              {chk.title}
-                            </span>
-                          </div>
-                          <span
-                            style={{
-                              fontSize: 12,
-                              fontWeight: 600,
-                              fontVariantNumeric: 'tabular-nums',
-                              color:
-                                chk.count === 0
-                                  ? '#16a34a'
-                                  : isSelected
-                                    ? '#1677ff'
-                                    : token.colorTextSecondary,
-                              flexShrink: 0,
-                            }}
-                          >
-                            {chk.count}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-
-          <div
-            style={{
-              padding: '8px 14px',
-              borderTop: `1px solid ${borderColor}`,
-              fontSize: 12,
-              color: token.colorTextSecondary,
-              display: 'flex',
-              justifyContent: 'space-between',
-              fontVariantNumeric: 'tabular-nums',
-            }}
-          >
-            <span>Затронуто вакансий</span>
-            <span>
-              <b style={{ color: 'var(--text-color)' }}>{summary.affected_vacancies.toLocaleString('ru-RU')}</b> из{' '}
-              {summary.checked_vacancies.toLocaleString('ru-RU')}
-            </span>
-          </div>
-        </div>
-
-        {/* Right Pane: Selected check table */}
-        <div
-          style={{
-            flex: 1,
-            minWidth: 0,
-            width: isMobile ? '100%' : 'auto',
-            background: cardBg,
-            border: `1px solid ${borderColor}`,
-            borderRadius: 10,
-            overflow: 'hidden',
-          }}
-        >
-          {activeCheck ? (
-            <>
               <div
                 style={{
-                  padding: '14px 18px',
-                  borderBottom: `1px solid ${borderColor}`,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                  gap: 10,
+                  display: 'grid',
+                  gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fill, minmax(290px, 1fr))',
+                  gap: '6px 8px',
                 }}
               >
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <span
-                      style={{
-                        width: 7,
-                        height: 7,
-                        borderRadius: '50%',
-                        background:
-                          activeCheck.count === 0
-                            ? '#16a34a'
-                            : CATEGORY_DOT[activeCheck.category] || '#64748b',
-                        flexShrink: 0,
+                {leftPaneChecks.map((chk) => {
+                  const isSelected = chk.key === selectedCheckKey;
+                  const dotColor = chk.count === 0 ? '#16a34a' : CATEGORY_DOT[chk.category] || '#64748b';
+                  return (
+                    <button
+                      key={chk.key}
+                      type="button"
+                      onClick={() => {
+                        setSelectedCheckKey(chk.key);
+                        setSearch('');
                       }}
-                    />
-                    <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-color)' }}>
-                      {activeCheck.title}
-                    </span>
-                    <Tag style={{ margin: 0, fontSize: 11.5, color: token.colorTextSecondary }}>
-                      {activeCheck.impact}
-                    </Tag>
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <Input
-                    size="small"
-                    allowClear
-                    prefix={<SearchOutlined style={{ color: token.colorTextTertiary }} />}
-                    placeholder="Поиск по ID, вакансии, рекрутеру"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    style={{ width: isMobile ? '100%' : 240 }}
-                  />
-                  {isFetching && <Spin size="small" />}
-                </div>
+                      style={{
+                        width: '100%',
+                        textAlign: 'left',
+                        border: `1px solid ${isSelected ? '#1677ff' : borderColor}`,
+                        borderRadius: 7,
+                        padding: '6px 10px',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        background: isSelected
+                          ? isDarkMode
+                            ? 'rgba(22, 119, 255, 0.16)'
+                            : 'rgba(22, 119, 255, 0.07)'
+                          : isDarkMode
+                            ? 'rgba(255,255,255,0.015)'
+                            : '#fafbfc',
+                        transition: 'border-color 0.12s ease, background 0.12s ease',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                        <span style={{ width: 6, height: 6, borderRadius: '50%', background: dotColor, flexShrink: 0 }} />
+                        <span
+                          style={{
+                            fontSize: 12.5,
+                            fontWeight: isSelected ? 600 : 400,
+                            color: isSelected ? '#1677ff' : 'var(--text-color)',
+                            lineHeight: 1.3,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                          title={`${chk.title} (${chk.impact})`}
+                        >
+                          {chk.title}
+                        </span>
+                      </div>
+                      <span
+                        style={{
+                          fontSize: 12,
+                          fontWeight: 600,
+                          fontVariantNumeric: 'tabular-nums',
+                          color:
+                            chk.count === 0
+                              ? '#16a34a'
+                              : isSelected
+                                ? '#1677ff'
+                                : token.colorTextSecondary,
+                          flexShrink: 0,
+                        }}
+                      >
+                        {chk.count}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
+            )}
+          </div>
+        )}
+      </div>
 
-              <div
-                ref={tableWrapRef}
-                onMouseDown={handleTableDragScroll}
-                className="rms-drag-scroll-table"
-              >
-                <Table
-                  size="middle"
-                  rowKey="id"
-                  tableLayout="fixed"
-                  components={TABLE_COMPONENTS}
-                  columns={tableColumns}
-                  dataSource={filteredItems}
-                  scroll={{ x: totalTableWidth }}
-                  locale={{ emptyText: 'По этой проверке расхождений нет' }}
-                  pagination={{
-                    current: page,
-                    pageSize,
-                    showSizeChanger: true,
-                    pageSizeOptions: ['15', '30', '50'],
-                    showTotal: (total) => `Всего: ${total}`,
-                    onChange: (nextPage, nextSize) => {
-                      if (nextSize && nextSize !== pageSize) {
-                        setPageSize(nextSize);
-                        setPage(1);
-                        try {
-                          localStorage.setItem(DQ_PAGE_SIZE_KEY, String(nextSize));
-                        } catch {
-                          // ignore storage errors
-                        }
-                      } else {
-                        setPage(nextPage);
-                      }
-                    },
-                    style: { paddingRight: 16, marginBottom: 12 },
+      {/* Main Full-Width Native RMS Bordered Table */}
+      <div
+        style={{
+          width: '100%',
+          background: cardBg,
+          border: `1px solid ${borderColor}`,
+          borderRadius: 10,
+          overflow: 'hidden',
+        }}
+      >
+        {activeCheck ? (
+          <>
+            <div
+              style={{
+                padding: '12px 16px',
+                borderBottom: `1px solid ${borderColor}`,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 10,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
+                <span
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: '50%',
+                    background:
+                      activeCheck.count === 0
+                        ? '#16a34a'
+                        : CATEGORY_DOT[activeCheck.category] || '#64748b',
+                    flexShrink: 0,
                   }}
                 />
+                <span style={{ fontSize: 14.5, fontWeight: 600, color: 'var(--text-color)' }}>
+                  {activeCheck.title}
+                </span>
+                <Tag style={{ margin: 0, fontSize: 11.5, color: token.colorTextSecondary }}>
+                  {activeCheck.impact}
+                </Tag>
+                <span style={{ fontSize: 12, color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
+                  ({filteredItems.length})
+                </span>
               </div>
-            </>
-          ) : (
-            <div style={{ padding: '48px 16px', textAlign: 'center', color: token.colorTextSecondary, fontSize: 14 }}>
-              Расхождений не найдено
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Input
+                  size="small"
+                  allowClear
+                  prefix={<SearchOutlined style={{ color: token.colorTextTertiary }} />}
+                  placeholder="Поиск по ID, вакансии, блоку, рекрутеру"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  style={{ width: isMobile ? 200 : 260 }}
+                />
+                {hasCustomColWidths && (
+                  <Tooltip title="Сбросить ширину столбцов">
+                    <Button
+                      size="small"
+                      icon={<ColumnWidthOutlined />}
+                      onClick={handleResetColWidths}
+                    />
+                  </Tooltip>
+                )}
+                {isFetching && <Spin size="small" />}
+              </div>
             </div>
-          )}
-        </div>
+
+            <div
+              ref={tableWrapRef}
+              onMouseDown={handleTableDragScroll}
+              className="rms-drag-scroll-table dq-table-wrap"
+            >
+              <Table
+                size="small"
+                bordered
+                rowKey="id"
+                tableLayout="fixed"
+                components={TABLE_COMPONENTS}
+                columns={tableColumns}
+                dataSource={filteredItems}
+                scroll={{ x: totalTableWidth }}
+                locale={{ emptyText: 'По этой проверке расхождений нет' }}
+                pagination={{
+                  current: page,
+                  pageSize,
+                  showSizeChanger: true,
+                  pageSizeOptions: ['15', '30', '50'],
+                  showTotal: (total) => `Всего: ${total}`,
+                  onChange: (nextPage, nextSize) => {
+                    if (nextSize && nextSize !== pageSize) {
+                      setPageSize(nextSize);
+                      setPage(1);
+                      try {
+                        localStorage.setItem(DQ_PAGE_SIZE_KEY, String(nextSize));
+                      } catch {
+                        // ignore storage errors
+                      }
+                    } else {
+                      setPage(nextPage);
+                    }
+                  },
+                  style: { paddingRight: 16, marginBottom: 12 },
+                }}
+              />
+            </div>
+          </>
+        ) : (
+          <div style={{ padding: '48px 16px', textAlign: 'center', color: token.colorTextSecondary, fontSize: 14 }}>
+            Расхождений не найдено
+          </div>
+        )}
       </div>
 
       {/* Native «Редактирование вакансии» Drawer */}
