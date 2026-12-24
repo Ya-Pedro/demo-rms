@@ -25,7 +25,7 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ThemeContext } from '../App';
 import { tokenStorage } from '../tokenStorage';
-import DataQualityTab from '../components/DataQualityTab';
+import DataQualityTab, { fetchDataQuality } from '../components/DataQualityTab';
 
 const { Title, Text } = Typography;
 const { RangePicker } = DatePicker;
@@ -2207,8 +2207,27 @@ export default function DashboardsPage() {
   // Active formula modal
   const [activeFormulaKey, setActiveFormulaKey] = useState(null);
 
-  // Dashboards tabs
+  // Dashboards tabs (activeTab moves ink-bar smoothly in 140ms; contentTab swaps right as ink-bar lands)
   const [activeTab, setActiveTab] = useState('all');
+  const [contentTab, setContentTab] = useState('all');
+  const [, startTabTransition] = React.useTransition();
+  const tabTimerRef = React.useRef(null);
+
+  const handleTabChange = React.useCallback((key) => {
+    setActiveTab(key);
+    if (key === 'data_quality') setIsConfigMode(false);
+    if (tabTimerRef.current) window.clearTimeout(tabTimerRef.current);
+    tabTimerRef.current = window.setTimeout(() => {
+      tabTimerRef.current = null;
+      startTabTransition(() => {
+        setContentTab(key);
+      });
+    }, 145);
+  }, []);
+
+  React.useEffect(() => () => {
+    if (tabTimerRef.current) window.clearTimeout(tabTimerRef.current);
+  }, []);
 
   // Config mode & layout customization state
   const [isConfigMode, setIsConfigMode] = useState(false);
@@ -2217,13 +2236,13 @@ export default function DashboardsPage() {
   const [dragOverIndex, setDragOverIndex] = useState(null);
 
   const currentCards = useMemo(() => {
-    return tabLayouts[activeTab] || DEFAULT_TAB_LAYOUTS[activeTab] || DEFAULT_TAB_LAYOUTS.all;
-  }, [tabLayouts, activeTab]);
+    return tabLayouts[contentTab] || DEFAULT_TAB_LAYOUTS[contentTab] || DEFAULT_TAB_LAYOUTS.all;
+  }, [tabLayouts, contentTab]);
 
   const updateCurrentCards = (newCards) => {
     const newLayouts = {
       ...tabLayouts,
-      [activeTab]: newCards,
+      [contentTab]: newCards,
     };
     setTabLayouts(newLayouts);
     saveCustomLayouts(newLayouts);
@@ -2244,10 +2263,10 @@ export default function DashboardsPage() {
   };
 
   const resetCurrentTabLayout = () => {
-    const defaultForTab = DEFAULT_TAB_LAYOUTS[activeTab] || DEFAULT_TAB_LAYOUTS.all;
+    const defaultForTab = DEFAULT_TAB_LAYOUTS[contentTab] || DEFAULT_TAB_LAYOUTS.all;
     const newLayouts = {
       ...tabLayouts,
-      [activeTab]: defaultForTab,
+      [contentTab]: defaultForTab,
     };
     setTabLayouts(newLayouts);
     saveCustomLayouts(newLayouts);
@@ -2345,10 +2364,23 @@ export default function DashboardsPage() {
     blockIds, statusIds, sourceIds, replacementTypeIds, employmentTypeIds, vacancyIds,
   ]);
 
-  const handleDataQualityChanged = () => {
+  const handleDataQualityChanged = React.useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['dashboard-data-quality'] });
     queryClient.invalidateQueries({ queryKey: ['dashboards'] });
-  };
+  }, [queryClient]);
+
+  // Quietly warm up Data Quality cache for superadmin so switching to the tab is instant
+  React.useEffect(() => {
+    if (!isSuperAdmin) return undefined;
+    const timer = window.setTimeout(() => {
+      queryClient.prefetchQuery({
+        queryKey: ['dashboard-data-quality', dataQualityFilterString],
+        queryFn: () => fetchDataQuality(dataQualityFilterString),
+        staleTime: 60_000,
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [isSuperAdmin, dataQualityFilterString, queryClient]);
 
   const fetchDashboardData = async () => {
     const params = buildParams();
@@ -2906,11 +2938,9 @@ export default function DashboardsPage() {
       </Card>
 
       <Tabs
+        className="dashboards-smooth-tabs"
         activeKey={activeTab}
-        onChange={(key) => {
-          setActiveTab(key);
-          if (key === 'data_quality') setIsConfigMode(false);
-        }}
+        onChange={handleTabChange}
         style={{ marginBottom: 16 }}
         items={[
           { key: 'all', label: 'Все' },
@@ -2921,7 +2951,7 @@ export default function DashboardsPage() {
         ]}
       />
 
-      {activeTab === 'data_quality' && isSuperAdmin ? (
+      {contentTab === 'data_quality' && isSuperAdmin ? (
         <DataQualityTab
           filterQueryString={dataQualityFilterString}
           isMobile={isMobile}

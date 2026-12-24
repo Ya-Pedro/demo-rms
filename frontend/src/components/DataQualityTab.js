@@ -31,6 +31,27 @@ import { api, ThemeContext } from '../App';
 import { tokenStorage } from '../tokenStorage';
 import CandidateEventModal, { getStageTagColor } from './CandidateEventModal';
 import { getVacancyStatusToneClass } from './VacancyViewDrawer';
+import { ResizableHeaderCell, clampColWidth } from './ColumnSettingsModal';
+import useTableDragScroll from '../hooks/useTableDragScroll';
+
+const TABLE_COMPONENTS = { header: { cell: ResizableHeaderCell } };
+
+const DQ_COL_WIDTHS_KEY = 'rms_dq_col_widths';
+const DQ_PAGE_SIZE_KEY = 'rms_dq_page_size';
+const DEFAULT_DQ_COL_WIDTHS = {
+  vacancy_id: 84,
+  position_name: 205,
+  status: 112,
+  recruiter: 150,
+  detail: 250,
+  actions: 132,
+};
+
+export const fetchDataQuality = async (filterQueryString) => {
+  const qs = filterQueryString ? `?${filterQueryString}` : '';
+  const res = await api.get(`/dashboards/data-quality${qs}`);
+  return res.data;
+};
 
 dayjs.extend(isoWeek);
 
@@ -1255,7 +1276,7 @@ function NativeReportEditModal({
 /* ============================================================================
  * Main Two-Pane «Контроль данных» Tab
  * ========================================================================== */
-export default function DataQualityTab({ filterQueryString, isMobile, onDataChanged }) {
+const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, isMobile, onDataChanged }) {
   const { isDarkMode } = useContext(ThemeContext);
   const { token } = theme.useToken();
 
@@ -1263,6 +1284,45 @@ export default function DataQualityTab({ filterQueryString, isMobile, onDataChan
   const [hideClean, setHideClean] = useState(true);
   const [selectedCheckKey, setSelectedCheckKey] = useState(null);
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem(DQ_PAGE_SIZE_KEY));
+      return [15, 30, 50].includes(saved) ? saved : 15;
+    } catch {
+      return 15;
+    }
+  });
+  const [colWidths, setColWidths] = useState(() => {
+    try {
+      const raw = localStorage.getItem(DQ_COL_WIDTHS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return { ...DEFAULT_DQ_COL_WIDTHS, ...parsed };
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return { ...DEFAULT_DQ_COL_WIDTHS };
+  });
+
+  const tableWrapRef = useRef(null);
+  const handleTableDragScroll = useTableDragScroll(tableWrapRef);
+
+  const handleResizeColumn = useCallback((colKey, newWidth) => {
+    const clamped = clampColWidth(newWidth, DEFAULT_DQ_COL_WIDTHS[colKey] || 140);
+    setColWidths((prev) => {
+      const next = { ...prev, [colKey]: clamped };
+      try {
+        localStorage.setItem(DQ_COL_WIDTHS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   // Native editors state
   const [editVacancyId, setEditVacancyId] = useState(null);
@@ -1316,14 +1376,9 @@ export default function DataQualityTab({ filterQueryString, isMobile, onDataChan
 
   const { data, isLoading, isFetching } = useQuery({
     queryKey: ['dashboard-data-quality', filterQueryString],
-    queryFn: async () => {
-      const sep = filterQueryString ? '&' : '';
-      const res = await api.get(
-        `/dashboards/data-quality?${filterQueryString}${sep}_t=${Date.now()}`
-      );
-      return res.data;
-    },
+    queryFn: () => fetchDataQuality(filterQueryString),
     keepPreviousData: true,
+    staleTime: 60_000,
     refetchOnWindowFocus: false,
   });
 
@@ -1425,15 +1480,28 @@ export default function DataQualityTab({ filterQueryString, isMobile, onDataChan
     [editReportVacancyId, getIssuesForVacancy]
   );
 
+  // Reset page when switching check, search, or filters
+  useEffect(() => {
+    setPage(1);
+  }, [selectedCheckKey, search, filterQueryString]);
+
+  // Clamp current page if items shrank after fixing rows
+  useEffect(() => {
+    const maxPage = Math.max(1, Math.ceil(filteredItems.length / pageSize));
+    if (page > maxPage) {
+      setPage(maxPage);
+    }
+  }, [filteredItems.length, page, pageSize]);
+
   const isReportPrimary = activeCheck ? REPORT_PRIMARY_CHECKS.has(activeCheck.key) : false;
 
-  const tableColumns = useMemo(
-    () => [
+  const tableColumns = useMemo(() => {
+    const baseCols = [
       {
         title: 'ID',
         dataIndex: 'vacancy_id',
         key: 'vacancy_id',
-        width: 82,
+        width: clampColWidth(colWidths.vacancy_id, DEFAULT_DQ_COL_WIDTHS.vacancy_id),
         render: (val, rec) => (
           <Button
             type="link"
@@ -1449,6 +1517,7 @@ export default function DataQualityTab({ filterQueryString, isMobile, onDataChan
         title: 'Вакансия',
         dataIndex: 'position_name',
         key: 'position_name',
+        width: clampColWidth(colWidths.position_name, DEFAULT_DQ_COL_WIDTHS.position_name),
         ellipsis: true,
         render: (val, rec) => (
           <div style={{ minWidth: 0 }}>
@@ -1456,7 +1525,9 @@ export default function DataQualityTab({ filterQueryString, isMobile, onDataChan
               {val}
             </div>
             {rec.block && rec.block !== '—' && (
-              <div style={{ fontSize: 12, color: token.colorTextTertiary }}>{rec.block}</div>
+              <div style={{ fontSize: 12, color: token.colorTextTertiary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {rec.block}
+              </div>
             )}
           </div>
         ),
@@ -1465,7 +1536,8 @@ export default function DataQualityTab({ filterQueryString, isMobile, onDataChan
         title: 'Статус',
         dataIndex: 'status',
         key: 'status',
-        width: 145,
+        width: clampColWidth(colWidths.status, DEFAULT_DQ_COL_WIDTHS.status),
+        ellipsis: true,
         render: (val) => (
           <Tag color={getStatusTagColor(val)} style={{ margin: 0, border: 'none', fontSize: 12 }}>
             {val}
@@ -1476,7 +1548,7 @@ export default function DataQualityTab({ filterQueryString, isMobile, onDataChan
         title: 'Рекрутер',
         dataIndex: 'recruiter',
         key: 'recruiter',
-        width: 165,
+        width: clampColWidth(colWidths.recruiter, DEFAULT_DQ_COL_WIDTHS.recruiter),
         ellipsis: true,
         render: (val) => <span style={{ fontSize: 13 }}>{val}</span>,
       },
@@ -1484,12 +1556,14 @@ export default function DataQualityTab({ filterQueryString, isMobile, onDataChan
         title: 'Расхождение',
         dataIndex: 'detail',
         key: 'detail',
+        width: clampColWidth(colWidths.detail, DEFAULT_DQ_COL_WIDTHS.detail),
         render: (val) => <span style={{ fontSize: 12.5, color: token.colorTextSecondary }}>{val}</span>,
       },
       {
-        title: '',
+        title: 'Действия',
         key: 'actions',
-        width: 152,
+        fixed: isMobile ? undefined : 'right',
+        width: clampColWidth(colWidths.actions, DEFAULT_DQ_COL_WIDTHS.actions),
         align: 'right',
         render: (_, rec) =>
           isReportPrimary ? (
@@ -1522,8 +1596,20 @@ export default function DataQualityTab({ filterQueryString, isMobile, onDataChan
             </Space>
           ),
       },
-    ],
-    [isReportPrimary, openVacancyEditor, openReportEditor, token]
+    ];
+
+    return baseCols.map((col) => ({
+      ...col,
+      onHeaderCell: (c) => ({
+        width: c.width,
+        onResize: (w) => handleResizeColumn(col.key, w),
+      }),
+    }));
+  }, [colWidths, handleResizeColumn, isMobile, isReportPrimary, openVacancyEditor, openReportEditor, token]);
+
+  const totalTableWidth = useMemo(
+    () => tableColumns.reduce((acc, col) => acc + (col.width || 140), 0),
+    [tableColumns]
   );
 
   const borderColor = 'var(--border-color)';
@@ -1611,7 +1697,7 @@ export default function DataQualityTab({ filterQueryString, isMobile, onDataChan
         {/* Left Pane: Checks navigation list */}
         <div
           style={{
-            width: isMobile ? '100%' : 336,
+            width: isMobile ? '100%' : 304,
             flexShrink: 0,
             background: cardBg,
             border: `1px solid ${borderColor}`,
@@ -1824,21 +1910,43 @@ export default function DataQualityTab({ filterQueryString, isMobile, onDataChan
                 </div>
               </div>
 
-              <Table
-                size="middle"
-                rowKey="id"
-                columns={tableColumns}
-                dataSource={filteredItems}
-                scroll={{ x: 760 }}
-                locale={{ emptyText: 'По этой проверке расхождений нет' }}
-                pagination={{
-                  pageSize: 15,
-                  showSizeChanger: true,
-                  pageSizeOptions: ['15', '30', '50'],
-                  showTotal: (total) => `Всего: ${total}`,
-                  style: { paddingRight: 16, marginBottom: 12 },
-                }}
-              />
+              <div
+                ref={tableWrapRef}
+                onMouseDown={handleTableDragScroll}
+                className="rms-drag-scroll-table"
+              >
+                <Table
+                  size="middle"
+                  rowKey="id"
+                  tableLayout="fixed"
+                  components={TABLE_COMPONENTS}
+                  columns={tableColumns}
+                  dataSource={filteredItems}
+                  scroll={{ x: totalTableWidth }}
+                  locale={{ emptyText: 'По этой проверке расхождений нет' }}
+                  pagination={{
+                    current: page,
+                    pageSize,
+                    showSizeChanger: true,
+                    pageSizeOptions: ['15', '30', '50'],
+                    showTotal: (total) => `Всего: ${total}`,
+                    onChange: (nextPage, nextSize) => {
+                      if (nextSize && nextSize !== pageSize) {
+                        setPageSize(nextSize);
+                        setPage(1);
+                        try {
+                          localStorage.setItem(DQ_PAGE_SIZE_KEY, String(nextSize));
+                        } catch {
+                          // ignore storage errors
+                        }
+                      } else {
+                        setPage(nextPage);
+                      }
+                    },
+                    style: { paddingRight: 16, marginBottom: 12 },
+                  }}
+                />
+              </div>
             </>
           ) : (
             <div style={{ padding: '48px 16px', textAlign: 'center', color: token.colorTextSecondary, fontSize: 14 }}>
@@ -1876,4 +1984,6 @@ export default function DataQualityTab({ filterQueryString, isMobile, onDataChan
       />
     </div>
   );
-}
+});
+
+export default DataQualityTab;

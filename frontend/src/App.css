@@ -833,6 +833,11 @@ body {
   border-color: rgba(248, 113, 113, 0.55) !important;
 }
 
+.dashboards-smooth-tabs .ant-tabs-ink-bar {
+  transition: width 0.14s ease-out, left 0.14s ease-out !important;
+  will-change: left, width;
+}
+
 .vacancy-edit-drawer .vd-other-candidates {
   margin-top: 12px;
   padding-top: 12px;
