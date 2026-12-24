@@ -169,6 +169,20 @@ async def test_data_quality_rbac_superadmin_only():
             assert payload["summary"]["total_checks"] == 24
             assert len(payload["checks"]) == 24
             assert [c["key"] for c in payload["checks"]] == [c["key"] for c in CHECK_DEFINITIONS]
+
+            # Нельзя создать вакансию с quantity < 1 (0 или отрицательное)
+            r_zero_qty = await client.post(
+                "/api/vacancies",
+                json={"position_name": "Zero Qty Test", "quantity": 0},
+                headers={"Authorization": f"Bearer {tokens['sa']}"},
+            )
+            assert r_zero_qty.status_code == 422
+            r_neg_qty = await client.post(
+                "/api/vacancies",
+                json={"position_name": "Neg Qty Test", "quantity": -2},
+                headers={"Authorization": f"Bearer {tokens['sa']}"},
+            )
+            assert r_neg_qty.status_code == 422
     finally:
         app.dependency_overrides.clear()
         await engine.dispose()
@@ -181,8 +195,9 @@ async def test_all_24_data_quality_checks_detection_and_clean_vacancies():
         rec_id = users["rec"].id
         async with Session() as db:
             # 2 completely clean vacancies (MUST NOT appear in ANY of the 24 checks)
+            # Note: quantity=2 is valid (>= 1) and must NOT trigger invalid_quantity!
             v_clean_closed = _make_clean_closed(dicts, rec_id, "CLEAN-CLOSED")
-            v_clean_open = _make_clean_open(dicts, rec_id, "CLEAN-OPEN")
+            v_clean_open = _make_clean_open(dicts, rec_id, "CLEAN-OPEN", quantity=2)
 
             # --- Category 1: critical (10 checks) ---
             v01 = _make_clean_open(dicts, rec_id, "CHK-01", status_id=None)
@@ -193,7 +208,7 @@ async def test_all_24_data_quality_checks_detection_and_clean_vacancies():
             v06 = _make_clean_open(dicts, rec_id, "CHK-06", status_id=dicts["st_cancel"].id, status_changed_at=None, close_date=None)
             v07 = _make_clean_open(dicts, rec_id, "CHK-07", status_id=dicts["st_hold"].id, status_changed_at=None)
             v08 = _make_clean_open(dicts, rec_id, "CHK-08", recruiter_id=None)
-            v09 = _make_clean_open(dicts, rec_id, "CHK-09", quantity=3)
+            v09 = _make_clean_open(dicts, rec_id, "CHK-09", quantity=0)
             v10 = _make_clean_open(dicts, rec_id, "CHK-10", open_date=date(2019, 1, 1))
 
             # --- Category 2: metrics (6 checks) ---

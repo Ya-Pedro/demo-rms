@@ -858,12 +858,12 @@ body {
   position: relative;
   border: none;
   background: transparent;
-  padding: 10px 4px;
-  font-size: 13px;
+  padding: 11px 4px;
+  font-size: 14.5px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
   transition: color 0.14s ease;

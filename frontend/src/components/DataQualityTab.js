@@ -23,7 +23,6 @@ import {
 } from 'antd';
 import {
   CloseOutlined,
-  ColumnWidthOutlined,
   DownOutlined,
   EditOutlined,
   FileTextOutlined,
@@ -513,8 +512,12 @@ function NativeVacancyEditDrawer({
                     />
                   </Form.Item>
 
-                  <Form.Item name="quantity" className={flaggedFields.has('quantity') ? 'vd-row--flagged' : ''}>
-                    <InputNumber min={1} style={{ width: 92 }} suffix="шт." />
+                  <Form.Item
+                    name="quantity"
+                    className={flaggedFields.has('quantity') ? 'vd-row--flagged' : ''}
+                    rules={[{ required: true, type: 'number', min: 1, message: 'Минимум 1' }]}
+                  >
+                    <InputNumber min={1} precision={0} style={{ width: 92 }} suffix="шт." />
                   </Form.Item>
                 </div>
               </div>
@@ -990,12 +993,25 @@ function NativeReportEditModal({
       <Modal
         open={open}
         onCancel={onClose}
-        onOk={handleSave}
-        okText="Сохранить"
-        cancelText="Закрыть"
-        confirmLoading={saving}
-        okButtonProps={{ disabled: isBlockedStatus || loading }}
         width={isMobile ? '95vw' : 560}
+        footer={
+          <Space size={8}>
+            {vacancy && (
+              <Button icon={<EditOutlined />} onClick={() => onOpenVacancy?.(vacancy.id)}>
+                Вакансия
+              </Button>
+            )}
+            <Button onClick={onClose}>Закрыть</Button>
+            <Button
+              type="primary"
+              loading={saving}
+              disabled={isBlockedStatus || loading}
+              onClick={handleSave}
+            >
+              Сохранить
+            </Button>
+          </Space>
+        }
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingRight: 24 }}>
             <span>{selectedReportId ? 'Редактировать отчёт' : 'Добавить отчёт'}</span>
@@ -1025,21 +1041,11 @@ function NativeReportEditModal({
                     </span>
                     {vacancy.position_name}
                   </div>
-                  <Space size={6} style={{ flexShrink: 0 }}>
-                    {vacStatus && (
-                      <Tag color={getStatusTagColor(vacStatus)} style={{ margin: 0, border: 'none', fontSize: 11 }}>
-                        {vacStatus}
-                      </Tag>
-                    )}
-                    <Button
-                      size="small"
-                      type="link"
-                      style={{ padding: 0, fontSize: 12, height: 'auto' }}
-                      onClick={() => onOpenVacancy?.(vacancy.id)}
-                    >
-                      Вакансия
-                    </Button>
-                  </Space>
+                  {vacStatus && (
+                    <Tag color={getStatusTagColor(vacStatus)} style={{ margin: 0, border: 'none', fontSize: 11, flexShrink: 0 }}>
+                      {vacStatus}
+                    </Tag>
+                  )}
                 </div>
                 {vacMeta && (
                   <div style={{ fontSize: 12, color: token.colorTextSecondary, marginTop: 4 }}>
@@ -1354,20 +1360,6 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
     });
   }, []);
 
-  const handleResetColWidths = useCallback(() => {
-    setColWidths({ ...DEFAULT_DQ_COL_WIDTHS });
-    try {
-      localStorage.removeItem(DQ_COL_WIDTHS_KEY);
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
-
-  const hasCustomColWidths = useMemo(
-    () => Object.keys(DEFAULT_DQ_COL_WIDTHS).some((k) => colWidths[k] !== DEFAULT_DQ_COL_WIDTHS[k]),
-    [colWidths]
-  );
-
   // Native editors state
   const [editVacancyId, setEditVacancyId] = useState(null);
   const [editReportVacancyId, setEditReportVacancyId] = useState(null);
@@ -1438,11 +1430,12 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
   const allChecks = useMemo(() => data?.checks || [], [data]);
 
   const leftPaneChecks = useMemo(() => {
-    return allChecks.filter((chk) => {
+    const filtered = allChecks.filter((chk) => {
       if (categoryFilter && chk.category !== categoryFilter) return false;
       if (hideClean && chk.count === 0) return false;
       return true;
     });
+    return [...filtered].sort((a, b) => (a.count > 0 ? 0 : 1) - (b.count > 0 ? 0 : 1));
   }, [allChecks, categoryFilter, hideClean]);
 
   // Keep a valid check selected automatically
@@ -1529,7 +1522,9 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
     if (categoryFilter) return [];
     const groups = [];
     CATEGORY_META.forEach((cat) => {
-      const list = leftPaneChecks.filter((c) => c.category === cat.key);
+      const list = leftPaneChecks
+        .filter((c) => c.category === cat.key)
+        .sort((a, b) => (a.count > 0 ? 0 : 1) - (b.count > 0 ? 0 : 1));
       if (list.length > 0) groups.push({ ...cat, checks: list });
     });
     return groups;
@@ -1742,10 +1737,10 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
           <span style={{ width: 6, height: 6, borderRadius: '50%', background: dotColor, flexShrink: 0 }} />
           <span
             style={{
-              fontSize: 13,
+              fontSize: 14,
               fontWeight: isSelected ? 600 : 400,
               color: isSelected ? '#1677ff' : 'var(--text-color)',
-              lineHeight: 1.35,
+              lineHeight: 1.38,
             }}
           >
             {chk.title}
@@ -1753,7 +1748,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
         </span>
         <span
           style={{
-            fontSize: 12.5,
+            fontSize: 13.5,
             fontWeight: 600,
             fontVariantNumeric: 'tabular-nums',
             color: chk.count === 0 ? '#16a34a' : isSelected ? '#1677ff' : token.colorTextSecondary,
@@ -1798,7 +1793,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
               onClick={() => setCategoryFilter(null)}
             >
               <span>Все проверки</span>
-              <span style={{ fontSize: 12, color: token.colorTextSecondary }}>
+              <span style={{ fontSize: 13.5, color: token.colorTextSecondary }}>
                 {summary.total_issues.toLocaleString('ru-RU')}
               </span>
             </button>
@@ -1815,9 +1810,9 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
                   style={{ '--dq-tab-accent': accent }}
                   onClick={() => setCategoryFilter((prev) => (prev === cat.key ? null : cat.key))}
                 >
-                  <span style={{ width: 6, height: 6, borderRadius: '50%', background: cat.dot, flexShrink: 0 }} />
+                  <span style={{ width: 7, height: 7, borderRadius: '50%', background: cat.dot, flexShrink: 0 }} />
                   <span>{cat.label}</span>
-                  <span style={{ fontSize: 12, fontWeight: 600, color: cnt === 0 ? '#16a34a' : accent }}>
+                  <span style={{ fontSize: 13.5, fontWeight: 600, color: cnt === 0 ? '#16a34a' : accent }}>
                     {cnt.toLocaleString('ru-RU')}
                   </span>
                 </button>
@@ -1825,8 +1820,8 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
             })}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '6px 0', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 12, color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '6px 0', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 13.5, color: token.colorTextSecondary, fontVariantNumeric: 'tabular-nums' }}>
               Затронуто:{' '}
               <b style={{ color: 'var(--text-color)' }}>{summary.affected_vacancies.toLocaleString('ru-RU')}</b> из{' '}
               {summary.checked_vacancies.toLocaleString('ru-RU')}
@@ -1834,7 +1829,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
             <Checkbox
               checked={hideClean}
               onChange={(e) => setHideClean(e.target.checked)}
-              style={{ fontSize: 12 }}
+              style={{ fontSize: 13.5 }}
             >
               Скрыть пустые
             </Checkbox>
@@ -1843,7 +1838,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
               size="small"
               icon={checksCollapsed ? <DownOutlined /> : <UpOutlined />}
               onClick={() => setChecksCollapsed((v) => !v)}
-              style={{ fontSize: 12, color: token.colorTextSecondary }}
+              style={{ fontSize: 13.5, color: token.colorTextSecondary }}
             >
               {checksCollapsed ? `Проверки (${leftPaneChecks.length})` : 'Свернуть'}
             </Button>
@@ -1890,7 +1885,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
                   >
                     <div
                       style={{
-                        fontSize: 11.5,
+                        fontSize: 12.5,
                         fontWeight: 600,
                         color: token.colorTextTertiary,
                         padding: '0 10px 6px',
@@ -1972,15 +1967,6 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
                   onChange={(e) => setSearch(e.target.value)}
                   style={{ width: isMobile ? 200 : 260 }}
                 />
-                {hasCustomColWidths && (
-                  <Tooltip title="Сбросить ширину столбцов">
-                    <Button
-                      size="small"
-                      icon={<ColumnWidthOutlined />}
-                      onClick={handleResetColWidths}
-                    />
-                  </Tooltip>
-                )}
                 {isFetching && <Spin size="small" />}
               </div>
             </div>

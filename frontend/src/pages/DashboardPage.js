@@ -1544,8 +1544,12 @@ const DashboardPage = () => {
 
               {!editingVacancy ? (
                 <>
-                  <Form.Item name="quantity" initialValue={1}>
-                    <InputNumber min={1} style={{ width: 88 }} suffix="шт." />
+                  <Form.Item
+                    name="quantity"
+                    initialValue={1}
+                    rules={[{ required: true, type: 'number', min: 1, message: 'Минимум 1' }]}
+                  >
+                    <InputNumber min={1} precision={0} style={{ width: 88 }} suffix="шт." />
                   </Form.Item>
                   <span className="vd-qty-chip">
                     <span className="vd-qty-chip-label">Открытие</span>

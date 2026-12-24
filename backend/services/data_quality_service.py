@@ -103,7 +103,7 @@ CHECK_DEFINITIONS: list[dict[str, Any]] = [
     {
         "key": "invalid_quantity",
         "category": "critical",
-        "title": "Количество вакансий ≠ 1",
+        "title": "Количество вакансий < 1",
         "impact": "Конверсия JO",
         "focus_fields": ["quantity"],
     },
@@ -555,13 +555,13 @@ async def run_data_quality_checks(
                     ["recruiter_id"],
                 )
 
-        # 9. invalid_quantity
-        if v.quantity is None or v.quantity != 1:
+        # 9. invalid_quantity (< 1 или пусто; 1 и больше — корректно)
+        if v.quantity is None or v.quantity < 1:
             add_issue(
                 "invalid_quantity",
                 v,
                 st,
-                f"Количество: {v.quantity if v.quantity is not None else 'пусто'} (ожидается 1)",
+                f"Количество: {v.quantity if v.quantity is not None else 'пусто'} (должно быть ≥ 1)",
                 ["quantity"],
             )
 

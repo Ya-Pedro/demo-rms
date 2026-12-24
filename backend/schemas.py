@@ -172,7 +172,7 @@ class DictionaryListResponse(BaseModel):
 class VacancyBase(BaseModel):
     vacancy_id: Optional[str] = None
     open_date: Optional[date] = None
-    quantity: int = 1
+    quantity: int = Field(default=1, ge=1)
     level_id: Optional[int] = None
     position_name: str
     status_id: Optional[int] = None
@@ -228,7 +228,7 @@ class VacancyCreate(VacancyBase):
 
 class VacancyUpdate(BaseModel):
     open_date: Optional[date] = None
-    quantity: Optional[int] = None
+    quantity: Optional[int] = Field(default=None, ge=1)
     level_id: Optional[int] = None
     position_name: Optional[str] = None
     status_id: Optional[int] = None
