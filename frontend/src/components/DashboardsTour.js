@@ -7,7 +7,6 @@ import {
   FilterOutlined,
   FunnelPlotOutlined,
   QuestionCircleOutlined,
-  SettingOutlined,
   TeamOutlined,
 } from '@ant-design/icons';
 
@@ -71,12 +70,6 @@ const DashboardsTour = ({ user, open, onClose }) => {
         <DollarOutlined />,
         'Зарплаты, источники и сроки закрытия',
         'Здесь собраны медианная зарплата (Gross), распределение по источникам найма, типам вакансий и видам занятости, а также динамика среднего срока закрытия в рабочих днях.'
-      ),
-      makeStep(
-        'config-btn',
-        <SettingOutlined />,
-        'Настройка расположения графиков',
-        'Нажмите на значок шестерёнки, чтобы менять порядок карточек и их ширину под свой экран. Раскладка сохраняется автоматически.'
       ),
       makeStep(
         'tour-btn',

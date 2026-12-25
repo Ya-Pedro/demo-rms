@@ -2240,18 +2240,20 @@ export default function DashboardsPage() {
     if (tabTimerRef.current) window.clearTimeout(tabTimerRef.current);
   }, []);
 
-  // Config mode & layout customization state
+  // Config mode & layout customization state (unavailable for recruiters)
+  const canConfigureDashboards = !isRecruiter;
   const [isConfigMode, setIsConfigMode] = useState(false);
+  const effectiveConfigMode = canConfigureDashboards && isConfigMode;
   const [tabLayouts, setTabLayouts] = useState(() => loadCustomLayouts());
   const [draggedIndex, setDraggedIndex] = useState(null);
   const [dragOverIndex, setDragOverIndex] = useState(null);
 
   const currentCards = useMemo(() => {
-    const raw = tabLayouts[contentTab] || DEFAULT_TAB_LAYOUTS[contentTab] || DEFAULT_TAB_LAYOUTS.all;
     if (isRecruiter) {
-      return raw.filter((c) => c.id !== 'ivakhin_statuses');
+      const defaultRaw = DEFAULT_TAB_LAYOUTS[contentTab] || DEFAULT_TAB_LAYOUTS.all;
+      return defaultRaw.filter((c) => c.id !== 'ivakhin_statuses');
     }
-    return raw;
+    return tabLayouts[contentTab] || DEFAULT_TAB_LAYOUTS[contentTab] || DEFAULT_TAB_LAYOUTS.all;
   }, [tabLayouts, contentTab, isRecruiter]);
 
   const updateCurrentCards = (newCards) => {
@@ -2946,13 +2948,13 @@ export default function DashboardsPage() {
               />
             </Tooltip>
           )}
-          {activeTab !== 'data_quality' && (
-            <Tooltip title={isConfigMode ? 'Завершить настройку' : 'Настройка дашбордов'}>
+          {canConfigureDashboards && activeTab !== 'data_quality' && (
+            <Tooltip title={effectiveConfigMode ? 'Завершить настройку' : 'Настройка дашбордов'}>
               <Button 
                 icon={<SettingOutlined />}
-                type={isConfigMode ? 'primary' : 'default'}
+                type={effectiveConfigMode ? 'primary' : 'default'}
                 onClick={() => setIsConfigMode(!isConfigMode)}
-                data-tour-dash="config-btn"
+                data-testid="dashboards-config-button"
                 style={{ borderRadius: 6 }}
               />
             </Tooltip>
@@ -3033,7 +3035,7 @@ export default function DashboardsPage() {
         />
       ) : (
       <>
-      {isConfigMode && (
+      {effectiveConfigMode && (
         <Alert
           type="info"
           showIcon
@@ -3096,17 +3098,17 @@ export default function DashboardsPage() {
               >
                 <div
                   data-tour-dash={`card-${card.id}`}
-                  onDragOver={(e) => isConfigMode && handleDragOver(e, index)}
-                  onDrop={(e) => isConfigMode && handleDrop(e, index)}
+                  onDragOver={(e) => effectiveConfigMode && handleDragOver(e, index)}
+                  onDrop={(e) => effectiveConfigMode && handleDrop(e, index)}
                   style={{
                     height: '100%',
                     position: 'relative',
                     borderRadius: 10,
-                    outline: isConfigMode && isOver ? '2px dashed #1677ff' : 'none',
+                    outline: effectiveConfigMode && isOver ? '2px dashed #1677ff' : 'none',
                     outlineOffset: 4,
                   }}
                 >
-                  {isConfigMode && (
+                  {effectiveConfigMode && (
                     <div
                       draggable
                       onDragStart={(e) => handleDragStart(e, index)}
