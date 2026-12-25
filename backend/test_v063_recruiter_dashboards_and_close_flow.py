@@ -317,6 +317,14 @@ async def test_data_quality_admin_parity_and_recruiter_loyal_closed_editing():
             )
             assert r_forbid_sal2.status_code == 403
 
+            # On Закрыта, an UNFLAGGED candidate field (even if empty, like city_text) CANNOT be edited by recruiter!
+            r_forbid_city = await client.patch(
+                f"/api/vacancies/{v_a_id}",
+                json={"city_text": "Казань"},
+                headers={"Authorization": f"Bearer {tokens['rec_a']}"},
+            )
+            assert r_forbid_city.status_code == 403
+
             # Both checks disappeared for Recruiter A!
             r_dq_a2 = await client.get(
                 "/api/dashboards/data-quality",
@@ -325,6 +333,71 @@ async def test_data_quality_admin_parity_and_recruiter_loyal_closed_editing():
             chk_map_a2 = {c["key"]: c["count"] for c in r_dq_a2.json()["checks"]}
             assert chk_map_a2["anomalous_salary"] == 0
             assert chk_map_a2["closed_missing_candidate_company"] == 0
+
+            # 4b) Cancelled (Отмена) & Hold vacancies for Recruiter A:
+            # - candidate/finalist fields MUST be strictly forbidden (403)
+            # - already-filled vacancy fields & position_name MUST be forbidden (403)
+            # - empty application fields (e.g. block_id) CAN be filled (200)
+            async with Session() as db:
+                v_cancel = Vacancy(
+                    vacancy_id="DQ-CANCEL-A", position_name="Cancelled Vac A",
+                    status_id=dicts["st_cancel"].id,
+                    open_date=date(2026, 9, 1), status_changed_at=date(2026, 9, 20),
+                    recruiter_id=rec_a_id, block_id=None, project_id=dicts["proj_main"].id,
+                    it_role_id=dicts["role_be"].id, level_id=dicts["lvl_sen"].id,
+                    replacement_type_id=dicts["rep_new"].id, employment_type_id=dicts["emp_staff"].id,
+                    quantity=1,
+                )
+                v_open_a = Vacancy(
+                    vacancy_id="DQ-OPEN-A", position_name="Open Vac A",
+                    status_id=dicts["st_open"].id,
+                    open_date=date(2026, 11, 1),
+                    recruiter_id=rec_a_id, block_id=None, project_id=dicts["proj_main"].id,
+                    it_role_id=dicts["role_be"].id, level_id=dicts["lvl_sen"].id,
+                    replacement_type_id=dicts["rep_new"].id, employment_type_id=dicts["emp_staff"].id,
+                    quantity=1,
+                )
+                db.add_all([v_cancel, v_open_a])
+                await db.commit()
+                v_cancel_id = v_cancel.id
+                v_open_a_id = v_open_a.id
+
+            # Cancelled: candidate fields -> 403
+            assert (await client.patch(
+                f"/api/vacancies/{v_cancel_id}",
+                json={"candidate_name": "Нельзя"},
+                headers={"Authorization": f"Bearer {tokens['rec_a']}"},
+            )).status_code == 403
+            assert (await client.patch(
+                f"/api/vacancies/{v_cancel_id}",
+                json={"salary_gross": 250000},
+                headers={"Authorization": f"Bearer {tokens['rec_a']}"},
+            )).status_code == 403
+            # Cancelled: position_name & filled project -> 403
+            assert (await client.patch(
+                f"/api/vacancies/{v_cancel_id}",
+                json={"position_name": "Changed Title"},
+                headers={"Authorization": f"Bearer {tokens['rec_a']}"},
+            )).status_code == 403
+            # Cancelled: empty block_id -> 200
+            r_cancel_blk = await client.patch(
+                f"/api/vacancies/{v_cancel_id}",
+                json={"block_id": dicts["blk_dev"].id},
+                headers={"Authorization": f"Bearer {tokens['rec_a']}"},
+            )
+            assert r_cancel_blk.status_code == 200
+            assert r_cancel_blk.json()["block_id"] == dicts["blk_dev"].id
+
+            # Open vacancy: direct candidate fields sent by recruiter are ignored (must be edited via candidate card!)
+            r_open_cand = await client.patch(
+                f"/api/vacancies/{v_open_a_id}",
+                json={"block_id": dicts["blk_dev"].id, "candidate_name": "Обход карточки", "salary_gross": 190000},
+                headers={"Authorization": f"Bearer {tokens['rec_a']}"},
+            )
+            assert r_open_cand.status_code == 200
+            assert r_open_cand.json()["block_id"] == dicts["blk_dev"].id
+            assert r_open_cand.json()["candidate_name"] is None
+            assert r_open_cand.json()["salary_gross"] is None
 
             # 5) ADMIN has full parity with SUPERADMIN in Data Quality (can see & fix close_date via from_data_quality=True!)
             r_dq_adm = await client.get(

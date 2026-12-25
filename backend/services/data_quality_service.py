@@ -231,8 +231,8 @@ RECRUITER_ALLOWED_CHECK_KEYS: frozenset[str] = frozenset({
     "missing_transfer_or_ex_employee",
 })
 
-# Безопасные поля, которые рекрутер может дозаполнять (или исправлять при сработавшей ошибке) в закрытой вакансии
-RECRUITER_CLOSED_SAFE_FIELDS: frozenset[str] = frozenset({
+# Безопасные поля заявки (не относящиеся к кандидату/финалисту), которые рекрутер может дозаполнять в закрытой / отменённой / Hold вакансии
+RECRUITER_TERMINAL_VACANCY_SAFE_FIELDS: frozenset[str] = frozenset({
     "block_id",
     "project_id",
     "it_role_id",
@@ -245,6 +245,12 @@ RECRUITER_CLOSED_SAFE_FIELDS: frozenset[str] = frozenset({
     "iqhr_link",
     "admin_manager_id",
     "team_lead_text",
+})
+
+# Поля финалиста / кандидата: рекрутер НЕ может редактировать их напрямую в карточке вакансии
+# на статусах Открыта / активных этапах / Отмена / Hold, а на Закрыта — СТРОГО только если
+# по конкретному полю сработало замечание Контроля данных.
+RECRUITER_CANDIDATE_FIELDS: frozenset[str] = frozenset({
     "candidate_name",
     "candidate_company",
     "source_id",
@@ -256,21 +262,50 @@ RECRUITER_CLOSED_SAFE_FIELDS: frozenset[str] = frozenset({
     "finalist_rejection_reason",
 })
 
+# Совокупный список безопасных полей для обратной совместимости импортов
+RECRUITER_CLOSED_SAFE_FIELDS: frozenset[str] = (
+    RECRUITER_TERMINAL_VACANCY_SAFE_FIELDS | RECRUITER_CANDIDATE_FIELDS
+)
+
 
 async def get_recruiter_flagged_closed_fields(db: AsyncSession, vacancy: Vacancy) -> set[str]:
     """
-    Возвращает поля закрытой вакансии, по которым сработала ошибка качества данных
-    (например, аномальная ЗП или причина отказа вне справочника) — их рекрутер может
-    исправить даже если поле уже не пустое (лояльный вариант №2).
+    Возвращает поля кандидата/финалиста на закрытой вакансии, по которым реально сработала
+    проверка Контроля данных (только их рекрутер может исправить в закрытой вакансии).
     """
     from routers.dashboards_router import _dict_map
 
     flagged: set[str] = set()
-    if vacancy.salary_gross is not None and vacancy.salary_gross != 0 and (
-        vacancy.salary_gross < MIN_SALARY_GROSS or vacancy.salary_gross > MAX_SALARY_GROSS
+
+    # 1. Закрыта без ФИО кандидата (candidate_sync_mismatch)
+    if not (vacancy.candidate_name or "").strip():
+        flagged.add("candidate_name")
+
+    # 2. Закрыта без источника найма (closed_missing_source)
+    if vacancy.source_id is None:
+        flagged.add("source_id")
+
+    # 3. Закрыта без компании кандидата (closed_missing_candidate_company)
+    if not (vacancy.candidate_company or "").strip():
+        flagged.add("candidate_company")
+
+    # 4. Закрыта без ЗП или аномальная ЗП (closed_missing_salary / anomalous_salary)
+    if (
+        vacancy.salary_gross is None
+        or vacancy.salary_gross <= 0
+        or vacancy.salary_gross < MIN_SALARY_GROSS
+        or vacancy.salary_gross > MAX_SALARY_GROSS
     ):
         flagged.add("salary_gross")
 
+    # 5. Источник «Внутренний перевод» без типа перевода (missing_transfer_or_ex_employee)
+    if vacancy.source_id is not None and vacancy.internal_transfer_id is None:
+        source_map = await _dict_map(db, DictionaryType.SOURCE)
+        src_val = (source_map.get(vacancy.source_id) or "").strip().lower()
+        if "внутренний перевод" in src_val:
+            flagged.add("internal_transfer_id")
+
+    # 6. Причины отказа вне справочника (offer_rejection_invalid / finalist_rejection_invalid)
     if (vacancy.offer_rejection_reason or "").strip():
         offer_map = await _dict_map(db, DictionaryType.OFFER_REJECTION_REASON)
         allowed = {v.strip().casefold() for v in offer_map.values() if v and v.strip()}
@@ -755,9 +790,11 @@ async def run_data_quality_checks(
                 ["candidate_name", "__candidates__"],
             )
 
-        # 14. anomalous_salary
-        if v.salary_gross is not None and v.salary_gross != 0 and (
-            v.salary_gross < MIN_SALARY_GROSS or v.salary_gross > MAX_SALARY_GROSS
+        # 14. anomalous_salary (для рекрутера не показываем на Hold / Отмена, где кандидатские поля заблокированы)
+        if not (recruiter_mode and raw_st in ("Hold", "Отмена")) and (
+            v.salary_gross is not None and v.salary_gross != 0 and (
+                v.salary_gross < MIN_SALARY_GROSS or v.salary_gross > MAX_SALARY_GROSS
+            )
         ):
             add_issue(
                 "anomalous_salary",
@@ -786,7 +823,7 @@ async def run_data_quality_checks(
             bad_vac_fin = [t for t in vac_fin_tokens if t.casefold() not in allowed_finalist_reasons]
             if bad_vac_fin:
                 fin_issues.append(f"В вакансии вне справочника: «{', '.join(bad_vac_fin)}»")
-        if fin_issues:
+        if fin_issues and not (recruiter_mode and raw_st in ("Hold", "Отмена")):
             add_issue(
                 "finalist_rejection_invalid",
                 v,
@@ -825,7 +862,7 @@ async def run_data_quality_checks(
         ]
         if bad_vac_off:
             off_issues.append(f"В вакансии вне справочника: «{', '.join(bad_vac_off)}»")
-        if off_issues:
+        if off_issues and not (recruiter_mode and raw_st in ("Hold", "Отмена")):
             off_focus = ["offer_rejection_reason", "__candidates__"]
             if bad_rep_reasons:
                 off_focus.append("__reports__")
@@ -928,7 +965,11 @@ async def run_data_quality_checks(
         # 24. missing_transfer_or_ex_employee
         src_val = (source_map.get(v.source_id) or "").strip().lower() if v.source_id else ""
         rep_val = (replacement_map.get(v.replacement_type_id) or "").strip().lower() if v.replacement_type_id else ""
-        miss_transfer = ("внутренний перевод" in src_val) and (v.internal_transfer_id is None)
+        miss_transfer = (
+            ("внутренний перевод" in src_val)
+            and (v.internal_transfer_id is None)
+            and not (recruiter_mode and raw_st in ("Hold", "Отмена"))
+        )
         miss_ex = (rep_val == "замена") and not (v.ex_employee_name or "").strip()
         if miss_transfer or miss_ex:
             parts = []

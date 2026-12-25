@@ -119,7 +119,7 @@ const DICT_TYPES = [
   'finalist_rejection_reason',
 ];
 
-const RECRUITER_CLOSED_SAFE_FIELDS = new Set([
+const RECRUITER_TERMINAL_VACANCY_SAFE_FIELDS = new Set([
   'block_id',
   'project_id',
   'it_role_id',
@@ -132,6 +132,9 @@ const RECRUITER_CLOSED_SAFE_FIELDS = new Set([
   'iqhr_link',
   'admin_manager_id',
   'team_lead_text',
+]);
+
+const RECRUITER_CANDIDATE_FIELDS = new Set([
   'candidate_name',
   'candidate_company',
   'source_id',
@@ -150,8 +153,7 @@ const RECRUITER_OPEN_LOCKED_FIELDS = new Set([
   'open_date',
   'status_changed_at',
   'close_date',
-  'offer_rejection_reason',
-  'finalist_rejection_reason',
+  ...RECRUITER_CANDIDATE_FIELDS,
 ]);
 
 const TRACKED_VACANCY_FIELDS = [
@@ -284,26 +286,82 @@ function NativeVacancyEditDrawer({
 
   const isVacancyClosed = vacancy?.status?.value === 'Закрыта';
   const isVacancyTerminalOrHold = ['Закрыта', 'Hold', 'Отмена'].includes(vacancy?.status?.value);
-  const isRecruiterClosedMode = isRecruiter && isVacancyClosed;
+  const isRecruiterRestrictedStatus = isRecruiter && isVacancyTerminalOrHold;
+
+  const isWatchedInternalTransfer = useMemo(() => {
+    const src = (dicts.source || []).find((d) => d.id === watchedSourceId);
+    return Boolean(src?.value && src.value.toLowerCase().includes('внутренний перевод'));
+  }, [dicts.source, watchedSourceId]);
 
   const isFieldDisabled = useCallback(
     (fieldKey) => {
       if (isAdminOrSuper) return false;
       if (!isRecruiter) return true;
-      if (isVacancyClosed) {
-        if (!RECRUITER_CLOSED_SAFE_FIELDS.has(fieldKey)) return true;
+
+      // Поля финалиста / кандидата:
+      // - на Отмена / Hold / Открыта и активных этапах — рекрутер не правит их напрямую в карточке вакансии
+      // - на Закрыта — можно править СТРОГО только поля, по которым есть замечание Контроля данных
+      if (RECRUITER_CANDIDATE_FIELDS.has(fieldKey)) {
+        if (!isVacancyClosed) return true;
+        if (flaggedFields.has(fieldKey)) return false;
+        if (fieldKey === 'internal_transfer_id' && flaggedFields.has('source_id') && isWatchedInternalTransfer) {
+          return false;
+        }
+        return true;
+      }
+
+      if (isVacancyTerminalOrHold) {
+        if (!RECRUITER_TERMINAL_VACANCY_SAFE_FIELDS.has(fieldKey)) return true;
         const initVal = initialSnapshot[fieldKey];
-        const wasEmpty =
-          initVal === null ||
-          initVal === undefined ||
-          initVal === '' ||
-          (fieldKey === 'salary_gross' && Number(initVal) === 0);
+        const wasEmpty = initVal === null || initVal === undefined || initVal === '';
         return !(wasEmpty || flaggedFields.has(fieldKey));
       }
+
       return RECRUITER_OPEN_LOCKED_FIELDS.has(fieldKey);
     },
-    [isAdminOrSuper, isRecruiter, isVacancyClosed, initialSnapshot, flaggedFields]
+    [
+      isAdminOrSuper,
+      isRecruiter,
+      isVacancyClosed,
+      isVacancyTerminalOrHold,
+      initialSnapshot,
+      flaggedFields,
+      isWatchedInternalTransfer,
+    ]
   );
+
+  const hasEditableCandidateFields = useMemo(() => {
+    if (isAdminOrSuper) return true;
+    if (!isRecruiter || !isVacancyClosed) return false;
+    return Array.from(RECRUITER_CANDIDATE_FIELDS).some((k) => !isFieldDisabled(k));
+  }, [isAdminOrSuper, isRecruiter, isVacancyClosed, isFieldDisabled]);
+
+  const readOnlyFinalistSummary = useMemo(() => {
+    if (!vacancy) return { hasAny: false, rows: [] };
+    const sourceLabel =
+      (dicts.source || []).find((d) => d.id === vacancy.source_id)?.value ||
+      vacancy.source?.value ||
+      null;
+    const transferLabel =
+      (dicts.internal_transfer || []).find((d) => d.id === vacancy.internal_transfer_id)?.value ||
+      vacancy.internal_transfer?.value ||
+      null;
+    const salaryLabel =
+      vacancy.salary_gross !== null && vacancy.salary_gross !== undefined && Number(vacancy.salary_gross) > 0
+        ? `${Number(vacancy.salary_gross).toLocaleString('ru-RU')} ₽`
+        : null;
+    const rows = [
+      { label: 'ФИО кандидата', value: vacancy.candidate_name?.trim() || null },
+      { label: 'Источник найма', value: sourceLabel },
+      { label: 'Доход (Gross)', value: salaryLabel },
+      { label: 'Компания', value: vacancy.candidate_company?.trim() || null },
+      { label: 'Город', value: vacancy.city_text?.trim() || null },
+      ...(transferLabel ? [{ label: 'Внутр. перевод', value: transferLabel }] : []),
+      ...(vacancy.offer_rejection_reason ? [{ label: 'Отказ от оффера', value: vacancy.offer_rejection_reason }] : []),
+      ...(vacancy.finalist_rejection_reason ? [{ label: 'Отказ финалисту', value: vacancy.finalist_rejection_reason }] : []),
+    ].filter((r) => Boolean(r.value));
+    return { hasAny: rows.length > 0 || events.length > 0, rows };
+  }, [vacancy, dicts.source, dicts.internal_transfer, events.length]);
 
   const loadVacancy = useCallback(
     async (vacId) => {
@@ -549,7 +607,7 @@ function NativeVacancyEditDrawer({
               </div>
             )}
 
-            {isRecruiterClosedMode && (
+            {isRecruiterRestrictedStatus && (
               <div
                 data-testid="recruiter-closed-mode-banner"
                 style={{
@@ -562,7 +620,11 @@ function NativeVacancyEditDrawer({
                   color: token.colorText,
                 }}
               >
-                Закрытая вакансия: можно заполнить пустые поля и исправить выявленные расхождения. Статус, даты и корректно заполненные поля заблокированы.
+                {isVacancyClosed
+                  ? hasEditableCandidateFields
+                    ? 'Закрытая вакансия: можно заполнить пустые поля заявки и исправить отмеченные поля кандидата. Остальные поля, статус и даты заблокированы.'
+                    : 'Закрытая вакансия: можно заполнить только пустые поля заявки. Данные кандидата, статус, даты и заполненные поля заблокированы.'
+                  : `Вакансия в статусе «${vacancy?.status?.value}»: можно заполнить только пустые поля заявки. Данные кандидата, статус, даты и заполненные поля заблокированы.`}
               </div>
             )}
 
@@ -759,11 +821,28 @@ function NativeVacancyEditDrawer({
                 </div>
               </div>
 
-              <div className="vd-finalist-card">
+              {!hasEditableCandidateFields && !readOnlyFinalistSummary.hasAny ? (
+                <div className="vd-finalist-empty" data-testid="dq-finalist-readonly-empty">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span style={{ fontWeight: 600, color: 'var(--text-color)' }}>Финалист</span>
+                    <span>Не назначен</span>
+                  </div>
+                  {(isAdminOrSuper || !isVacancyTerminalOrHold) && (
+                    <Button
+                      size="small"
+                      icon={<PlusOutlined style={{ fontSize: 11 }} />}
+                      onClick={() => setCandModal({ open: true, initialEvent: null })}
+                    >
+                      Добавить кандидата
+                    </Button>
+                  )}
+                </div>
+              ) : (
+              <div className="vd-finalist-card" data-testid={hasEditableCandidateFields ? 'dq-finalist-editable' : 'dq-finalist-readonly'}>
                 <div className="vd-finalist-head">
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                     <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                      Финалист и данные кандидата
+                      {hasEditableCandidateFields ? 'Финалист и данные кандидата' : 'Финалист'}
                     </span>
                     {selectedStatusLabel && (
                       <Tag color={getStatusTagColor(selectedStatusLabel)} style={{ margin: 0, border: 'none', fontSize: 11.5 }}>
@@ -782,6 +861,7 @@ function NativeVacancyEditDrawer({
                   )}
                 </div>
 
+                {hasEditableCandidateFields ? (
                 <div className="vd-finalist-grid">
                   <div className={rowCls('candidate_name', 'vd-finalist-row vd-finalist-row--edit')}>
                     <span className="vd-prop-label">ФИО кандидата</span>
@@ -845,6 +925,16 @@ function NativeVacancyEditDrawer({
                     </div>
                   )}
                 </div>
+                ) : readOnlyFinalistSummary.rows.length > 0 ? (
+                <div className="vd-finalist-grid">
+                  {readOnlyFinalistSummary.rows.map((row) => (
+                    <div key={row.label} className="vd-finalist-row">
+                      <span className="vd-prop-label">{row.label}</span>
+                      <span className="vd-prop-static">{row.value}</span>
+                    </div>
+                  ))}
+                </div>
+                ) : null}
 
                 {events.length > 0 && (
                   <div className="vd-other-candidates">
@@ -894,6 +984,7 @@ function NativeVacancyEditDrawer({
                   </div>
                 )}
               </div>
+              )}
             </Form>
           </Spin>
         )}

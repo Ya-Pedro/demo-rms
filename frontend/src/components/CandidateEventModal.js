@@ -110,11 +110,25 @@ const CandidateEventModal = ({
   const [vacDicts, setVacDicts] = useState({});
   const vacDictsLoadedRef = useRef(false);
   const [confirmClose, setConfirmClose] = useState(null);
-  const [funnelDelta, setFunnelDelta] = useState({
+  const [funnelTargets, setFunnelTargets] = useState({
     resumes_sent: 0,
     candidates_agreed: 0,
     interviews_conducted: 0,
   });
+
+  const normalizeFunnelTargets = (raw, curF, reqF) => {
+    const minS = (curF?.resumes_sent || 0) + (reqF?.resumes_sent || 0);
+    const minA = (curF?.candidates_agreed || 0) + (reqF?.candidates_agreed || 0);
+    const minI = (curF?.interviews_conducted || 0) + (reqF?.interviews_conducted || 0);
+    const finalI = Math.max(minI, Number(raw?.interviews_conducted) || 0);
+    const finalA = Math.max(minA, finalI, Number(raw?.candidates_agreed) || 0);
+    const finalS = Math.max(minS, finalA, Number(raw?.resumes_sent) || 0);
+    return {
+      resumes_sent: finalS,
+      candidates_agreed: finalA,
+      interviews_conducted: finalI,
+    };
+  };
 
   const selectedVacId = Form.useWatch('vacancy_id', form);
   const selectedStage = Form.useWatch('stage', form);
@@ -409,15 +423,20 @@ const CandidateEventModal = ({
       const isTransitionToClosed =
         values.stage === 'Закрыта' && initialEvent?.stage !== 'Закрыта';
       if (isTransitionToClosed) {
+        const curF = closeCheck?.funnel?.current || {
+          resumes_sent: 0,
+          candidates_agreed: 0,
+          interviews_conducted: 0,
+        };
         const reqDelta = closeCheck?.funnel?.delta || {
           resumes_sent: 0,
           candidates_agreed: 0,
           interviews_conducted: 0,
         };
-        setFunnelDelta({
-          resumes_sent: reqDelta.resumes_sent || 0,
-          candidates_agreed: reqDelta.candidates_agreed || 0,
-          interviews_conducted: reqDelta.interviews_conducted || 0,
+        setFunnelTargets({
+          resumes_sent: (curF.resumes_sent || 0) + (reqDelta.resumes_sent || 0),
+          candidates_agreed: (curF.candidates_agreed || 0) + (reqDelta.candidates_agreed || 0),
+          interviews_conducted: (curF.interviews_conducted || 0) + (reqDelta.interviews_conducted || 0),
         });
         setConfirmClose({ values });
         return;
@@ -732,10 +751,28 @@ const CandidateEventModal = ({
         onCancel={() => setConfirmClose(null)}
         onOk={() => {
           if (!confirmClose?.values) return;
-          const adj = closeCheck?.funnel?.needs_alignment ? funnelDelta : null;
+          let adj = null;
+          if (closeCheck?.funnel?.needs_alignment) {
+            const curF = closeCheck.funnel.current || {
+              resumes_sent: 0,
+              candidates_agreed: 0,
+              interviews_conducted: 0,
+            };
+            const reqF = closeCheck.funnel.delta || {
+              resumes_sent: 0,
+              candidates_agreed: 0,
+              interviews_conducted: 0,
+            };
+            const norm = normalizeFunnelTargets(funnelTargets, curF, reqF);
+            adj = {
+              resumes_sent: Math.max(0, norm.resumes_sent - (curF.resumes_sent || 0)),
+              candidates_agreed: Math.max(0, norm.candidates_agreed - (curF.candidates_agreed || 0)),
+              interviews_conducted: Math.max(0, norm.interviews_conducted - (curF.interviews_conducted || 0)),
+            };
+          }
           executeSave(confirmClose.values, adj);
         }}
-        width={520}
+        width={780}
         destroyOnClose
       >
         {confirmClose && (() => {
@@ -746,113 +783,164 @@ const CandidateEventModal = ({
           const funnel = closeCheck?.funnel;
           const curF = funnel?.current || { resumes_sent: 0, candidates_agreed: 0, interviews_conducted: 0 };
           const reqF = funnel?.delta || { resumes_sent: 0, candidates_agreed: 0, interviews_conducted: 0 };
+          const normTargets = normalizeFunnelTargets(funnelTargets, curF, reqF);
+
+          const funnelRows = [
+            {
+              key: 'resumes_sent',
+              label: 'Передано заказчику',
+              cur: curF.resumes_sent || 0,
+              min: (curF.resumes_sent || 0) + (reqF.resumes_sent || 0),
+              val: funnelTargets.resumes_sent,
+              delta: Math.max(0, normTargets.resumes_sent - (curF.resumes_sent || 0)),
+            },
+            {
+              key: 'candidates_agreed',
+              label: 'Резюме одобрено',
+              cur: curF.candidates_agreed || 0,
+              min: (curF.candidates_agreed || 0) + (reqF.candidates_agreed || 0),
+              val: funnelTargets.candidates_agreed,
+              delta: Math.max(0, normTargets.candidates_agreed - (curF.candidates_agreed || 0)),
+            },
+            {
+              key: 'interviews_conducted',
+              label: 'Собеседования (факт)',
+              cur: curF.interviews_conducted || 0,
+              min: (curF.interviews_conducted || 0) + (reqF.interviews_conducted || 0),
+              val: funnelTargets.interviews_conducted,
+              delta: Math.max(0, normTargets.interviews_conducted - (curF.interviews_conducted || 0)),
+            },
+          ];
+
+          const handleFunnelTargetChange = (fieldKey, rawVal) => {
+            if (rawVal === null || rawVal === undefined || rawVal === '') {
+              setFunnelTargets((prev) => ({ ...prev, [fieldKey]: null }));
+              return;
+            }
+            const num = Math.max(0, Math.floor(Number(rawVal) || 0));
+            setFunnelTargets((prev) => {
+              const next = { ...prev, [fieldKey]: num };
+              if (fieldKey === 'interviews_conducted') {
+                if (typeof next.candidates_agreed === 'number' && next.candidates_agreed < num) {
+                  next.candidates_agreed = num;
+                }
+                if (typeof next.resumes_sent === 'number' && next.resumes_sent < num) {
+                  next.resumes_sent = num;
+                }
+              } else if (fieldKey === 'candidates_agreed') {
+                if (typeof next.resumes_sent === 'number' && next.resumes_sent < num) {
+                  next.resumes_sent = num;
+                }
+              }
+              return next;
+            });
+          };
+
+          const handleFunnelTargetBlur = () => {
+            setFunnelTargets((prev) => normalizeFunnelTargets(prev, curF, reqF));
+          };
 
           return (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 4 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingTop: 8 }}>
               <div style={{ fontSize: 14, lineHeight: 1.5, color: token.colorText }}>
-                Закрыть вакансию <b>№{vacCode}</b>{vacTitle ? ` «${vacTitle}»` : ''} кандидатом{' '}
-                <b>{vals.candidate_name?.trim()}</b> с датой выхода <b>{exitStr}</b>?
+                Закрыть вакансию <span style={{ fontWeight: 600 }}>№{vacCode}</span>
+                {vacTitle ? ` «${vacTitle}»` : ''} кандидатом{' '}
+                <span style={{ fontWeight: 600 }}>{vals.candidate_name?.trim()}</span> с датой выхода{' '}
+                <span style={{ fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{exitStr}</span>?
               </div>
 
               {funnel?.needs_alignment && (
                 <div
                   data-testid="close-funnel-alignment-box"
                   style={{
-                    padding: '10px 12px',
                     borderRadius: 8,
-                    background: token.colorFillAlter,
                     border: `1px solid ${token.colorBorderSecondary}`,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
+                    background: token.colorBgContainer,
+                    overflow: 'hidden',
                   }}
                 >
-                  <div style={{ fontSize: 12.5, fontWeight: 600, color: token.colorText }}>
-                    {funnel.is_zero_funnel
-                      ? 'В воронке нет данных — при закрытии автоматически добавится минимум по 1 (можно указать реальные цифры):'
-                      : 'В воронке не хватает данных — при закрытии автоматически добавится в отчёт текущей недели (можно скорректировать):'}
+                  <div
+                    style={{
+                      padding: '12px 16px',
+                      background: token.colorFillQuaternary,
+                      borderBottom: `1px solid ${token.colorBorderSecondary}`,
+                    }}
+                  >
+                    <div style={{ fontSize: 13, fontWeight: 600, color: token.colorText, lineHeight: 1.4 }}>
+                      Выравнивание воронки
+                    </div>
+                    <div style={{ fontSize: 12, color: token.colorTextSecondary, marginTop: 2, lineHeight: 1.45 }}>
+                      {funnel.is_zero_funnel
+                        ? 'В отчётах сейчас пусто — при закрытии добавится минимум по 1, при необходимости укажите реальный итог'
+                        : 'Недостающая разница добавится в отчёт текущей недели — при необходимости скорректируйте итог'}
+                    </div>
                   </div>
 
-                  <Row gutter={10}>
-                    <Col span={8}>
-                      <div style={{ fontSize: 12, color: token.colorTextSecondary, marginBottom: 4 }}>
-                        Передано (+)
-                      </div>
-                      <InputNumber
-                        min={reqF.resumes_sent}
-                        precision={0}
-                        size="small"
-                        style={{ width: '100%' }}
-                        value={funnelDelta.resumes_sent}
-                        onChange={(v) =>
-                          setFunnelDelta((prev) => ({
-                            ...prev,
-                            resumes_sent: Math.max(reqF.resumes_sent, Number(v) || 0),
-                          }))
-                        }
-                      />
-                      <div style={{ fontSize: 11, color: token.colorTextTertiary, marginTop: 3 }}>
-                        Было {curF.resumes_sent} → {curF.resumes_sent + (funnelDelta.resumes_sent || 0)}
-                      </div>
-                    </Col>
-                    <Col span={8}>
-                      <div style={{ fontSize: 12, color: token.colorTextSecondary, marginBottom: 4 }}>
-                        Одобрено (+)
-                      </div>
-                      <InputNumber
-                        min={reqF.candidates_agreed}
-                        precision={0}
-                        size="small"
-                        style={{ width: '100%' }}
-                        value={funnelDelta.candidates_agreed}
-                        onChange={(v) => {
-                          const nextA = Math.max(reqF.candidates_agreed, Number(v) || 0);
-                          setFunnelDelta((prev) => {
-                            const finalA = curF.candidates_agreed + nextA;
-                            const minS = Math.max(reqF.resumes_sent, finalA - curF.resumes_sent);
-                            return {
-                              ...prev,
-                              candidates_agreed: nextA,
-                              resumes_sent: Math.max(prev.resumes_sent, minS),
-                            };
-                          });
+                  <div style={{ padding: '4px 16px 8px' }}>
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'minmax(160px, 1fr) 72px 116px 96px',
+                        gap: 20,
+                        alignItems: 'center',
+                        padding: '8px 0',
+                        borderBottom: `1px solid ${token.colorBorderSecondary}`,
+                        fontSize: 12,
+                        fontWeight: 500,
+                        color: token.colorTextTertiary,
+                      }}
+                    >
+                      <div>Этап воронки</div>
+                      <div style={{ textAlign: 'right' }}>Было</div>
+                      <div>Станет</div>
+                      <div style={{ textAlign: 'right' }}>В отчёт</div>
+                    </div>
+
+                    {funnelRows.map((row, idx) => (
+                      <div
+                        key={row.key}
+                        data-testid={`close-funnel-row-${row.key}`}
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'minmax(160px, 1fr) 72px 116px 96px',
+                          gap: 20,
+                          alignItems: 'center',
+                          padding: '10px 0',
+                          borderBottom: idx < funnelRows.length - 1 ? `1px solid ${token.colorBorderSecondary}` : 'none',
+                          fontVariantNumeric: 'tabular-nums',
                         }}
-                      />
-                      <div style={{ fontSize: 11, color: token.colorTextTertiary, marginTop: 3 }}>
-                        Было {curF.candidates_agreed} → {curF.candidates_agreed + (funnelDelta.candidates_agreed || 0)}
+                      >
+                        <div style={{ fontSize: 13, color: token.colorText }}>
+                          {row.label}
+                        </div>
+                        <div style={{ fontSize: 13, color: token.colorTextSecondary, textAlign: 'right' }}>
+                          {row.cur}
+                        </div>
+                        <div>
+                          <InputNumber
+                            min={row.min}
+                            precision={0}
+                            size="middle"
+                            style={{ width: '100%' }}
+                            value={row.val}
+                            onChange={(v) => handleFunnelTargetChange(row.key, v)}
+                            onBlur={handleFunnelTargetBlur}
+                            aria-label={row.label}
+                          />
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 13,
+                            fontWeight: row.delta > 0 ? 600 : 400,
+                            color: row.delta > 0 ? token.colorPrimary : token.colorTextQuaternary,
+                            textAlign: 'right',
+                          }}
+                        >
+                          {row.delta > 0 ? `+${row.delta}` : '—'}
+                        </div>
                       </div>
-                    </Col>
-                    <Col span={8}>
-                      <div style={{ fontSize: 12, color: token.colorTextSecondary, marginBottom: 4 }}>
-                        Собеседования (+)
-                      </div>
-                      <InputNumber
-                        min={reqF.interviews_conducted}
-                        precision={0}
-                        size="small"
-                        style={{ width: '100%' }}
-                        value={funnelDelta.interviews_conducted}
-                        onChange={(v) => {
-                          const nextI = Math.max(reqF.interviews_conducted, Number(v) || 0);
-                          setFunnelDelta((prev) => {
-                            const finalI = curF.interviews_conducted + nextI;
-                            const minA = Math.max(reqF.candidates_agreed, finalI - curF.candidates_agreed);
-                            const nextA = Math.max(prev.candidates_agreed, minA);
-                            const finalA = curF.candidates_agreed + nextA;
-                            const minS = Math.max(reqF.resumes_sent, finalA - curF.resumes_sent);
-                            return {
-                              interviews_conducted: nextI,
-                              candidates_agreed: nextA,
-                              resumes_sent: Math.max(prev.resumes_sent, minS),
-                            };
-                          });
-                        }}
-                      />
-                      <div style={{ fontSize: 11, color: token.colorTextTertiary, marginTop: 3 }}>
-                        Было {curF.interviews_conducted} → {curF.interviews_conducted + (funnelDelta.interviews_conducted || 0)}
-                      </div>
-                    </Col>
-                  </Row>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
