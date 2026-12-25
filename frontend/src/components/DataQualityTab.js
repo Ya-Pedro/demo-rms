@@ -33,7 +33,8 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { api, ThemeContext } from '../App';
 import { tokenStorage } from '../tokenStorage';
-import CandidateEventModal, { getStageTagColor } from './CandidateEventModal';
+import CandidateEventModal from './CandidateEventModal';
+import VacancyStatusTag from './VacancyStatusTag';
 import { getVacancyStatusToneClass } from './VacancyViewDrawer';
 import { ResizableHeaderCell, clampColWidth } from './ColumnSettingsModal';
 import useTableDragScroll from '../hooks/useTableDragScroll';
@@ -201,87 +202,6 @@ const normalizeFieldVal = (key, val) => {
   }
   return val;
 };
-
-// Единая цветовая палитра статусов вакансий (синхронизирована с вкладкой «Вакансии» / App.css --row-*)
-const VACANCY_STATUS_TONE_KEY = {
-  'Открыта':                  'open',
-  'Преоффер':                 'beige',
-  'Согласование фин условий': 'beige',
-  'Проверка СБ':              'beige',
-  'Проверка сб':              'beige',
-  'Оффер':                    'lgreen',
-  'Оффер принят':             'lgreen',
-  'Подготовка документов':    'lgreen',
-  'Выход':                    'lgreen',
-  'Закрыта':                  'green',
-  'Hold':                     'blue',
-  'Отмена':                   'red',
-};
-
-const getVacancyStatusTagStyle = (statusLabel, isDarkMode) => {
-  const tone = VACANCY_STATUS_TONE_KEY[statusLabel];
-  switch (tone) {
-    case 'open':
-      return {
-        background: 'var(--row-open)',
-        color: 'var(--text-color)',
-        border: '1px solid var(--border-color)',
-      };
-    case 'beige':
-      return {
-        background: 'var(--row-beige)',
-        color: isDarkMode ? '#f3d5a5' : '#7c5319',
-        border: `1px solid ${isDarkMode ? '#4a3d2b' : '#e6cfa8'}`,
-      };
-    case 'lgreen':
-      return {
-        background: 'var(--row-lgreen)',
-        color: isDarkMode ? '#a5d6a7' : '#2e6b34',
-        border: `1px solid ${isDarkMode ? '#2c4732' : '#c5e1c7'}`,
-      };
-    case 'green':
-      return {
-        background: 'var(--row-green)',
-        color: isDarkMode ? '#81c784' : '#1b5e20',
-        border: `1px solid ${isDarkMode ? '#2e5938' : '#81c784'}`,
-      };
-    case 'blue':
-      return {
-        background: 'var(--row-blue)',
-        color: isDarkMode ? '#90caf9' : '#1565c0',
-        border: `1px solid ${isDarkMode ? '#2b405c' : '#90caf9'}`,
-      };
-    case 'red':
-      return {
-        background: 'var(--row-red)',
-        color: isDarkMode ? '#ef9a9a' : '#b71c1c',
-        border: `1px solid ${isDarkMode ? '#592a2c' : '#ef9a9a'}`,
-      };
-    default:
-      return {
-        background: 'var(--table-header-bg)',
-        color: 'var(--text-secondary)',
-        border: '1px solid var(--border-color)',
-      };
-  }
-};
-
-function VacancyStatusTag({ status, fontSize = 12, style }) {
-  const { isDarkMode } = useContext(ThemeContext);
-  return (
-    <Tag
-      style={{
-        margin: 0,
-        fontSize,
-        fontWeight: 500,
-        ...getVacancyStatusTagStyle(status, isDarkMode),
-        ...style,
-      }}
-    >
-      {status}
-    </Tag>
-  );
-}
 
 const formatWeekLabel = (year, week) => {
   try {
@@ -1010,9 +930,7 @@ function NativeVacancyEditDrawer({
                               </span>
                               {meta && <span className="vd-other-candidate-meta">{meta}</span>}
                             </div>
-                            <Tag color={getStageTagColor(ev.stage)} style={{ margin: 0, border: 'none', fontSize: 11, flexShrink: 0 }}>
-                              {ev.stage}
-                            </Tag>
+                            <VacancyStatusTag status={ev.stage} fontSize={11} style={{ flexShrink: 0 }} />
                           </div>
                         );
                       })}
@@ -1493,9 +1411,7 @@ function NativeReportEditModal({
                             )}
                           </div>
                           <Space size={6} style={{ flexShrink: 0 }}>
-                            <Tag color={getStageTagColor(ev.stage)} style={{ margin: 0, border: 'none', fontSize: 11, lineHeight: '19px' }}>
-                              {ev.stage}
-                            </Tag>
+                            <VacancyStatusTag status={ev.stage} fontSize={11} style={{ lineHeight: '19px' }} />
                             {canEditCandidatesInReport && <EditOutlined style={{ fontSize: 12, color: token.colorTextTertiary }} />}
                           </Space>
                         </div>

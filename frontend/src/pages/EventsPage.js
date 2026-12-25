@@ -37,7 +37,8 @@ import {
 import dayjs from 'dayjs';
 import { api } from '../App';
 import { tokenStorage } from '../tokenStorage';
-import CandidateEventModal, { getStageTagColor } from '../components/CandidateEventModal';
+import CandidateEventModal from '../components/CandidateEventModal';
+import VacancyStatusTag from '../components/VacancyStatusTag';
 import VacancyHistoryDrawer, { DiffRow } from '../components/VacancyHistoryDrawer';
 import EventsTour, { getTourStorageKey } from '../components/EventsTour';
 import { ResizableHeaderCell, clampColWidth } from '../components/ColumnSettingsModal';
@@ -875,19 +876,16 @@ const EventsPage = () => {
       key: 'stage',
       width: 195,
       render: (val) => (
-        <Tag
-          color={getStageTagColor(val)}
+        <VacancyStatusTag
+          status={val}
+          fontSize={12}
           style={{
-            margin: 0,
-            border: 'none',
             maxWidth: '100%',
             whiteSpace: 'normal',
             lineHeight: '18px',
             padding: '1px 8px',
           }}
-        >
-          {val}
-        </Tag>
+        />
       ),
     },
     {
@@ -1108,19 +1106,16 @@ const EventsPage = () => {
       width: 220,
       render: (val) =>
         val ? (
-          <Tag
-            color={getStageTagColor(val)}
+          <VacancyStatusTag
+            status={val}
+            fontSize={12}
             style={{
-              margin: 0,
-              border: 'none',
               maxWidth: '100%',
               whiteSpace: 'normal',
               lineHeight: '18px',
               padding: '1px 8px',
             }}
-          >
-            {val}
-          </Tag>
+          />
         ) : (
           <Text type="secondary">—</Text>
         ),
@@ -1801,9 +1796,7 @@ const EventsPage = () => {
                           {item.position_name}
                         </Text>
                       </div>
-                      <Tag color={getStageTagColor(item.stage)} style={{ margin: 0, flexShrink: 0 }}>
-                        {item.stage}
-                      </Tag>
+                      <VacancyStatusTag status={item.stage} fontSize={12} style={{ flexShrink: 0 }} />
                     </div>
                   ))}
                 </div>

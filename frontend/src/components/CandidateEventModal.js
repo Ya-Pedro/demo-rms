@@ -45,18 +45,22 @@ export const getStageTagColor = (stage) => {
   switch (stage) {
     case 'Выход':
     case 'Закрыта':
+    case 'Оффер':
     case 'Оффер принят':
     case 'Подготовка документов':
       return 'green';
-    case 'Оффер':
+    case 'Hold':
       return 'blue';
     case 'Преоффер':
     case 'Согласование фин условий':
     case 'Проверка СБ':
+    case 'Проверка сб':
       return 'gold';
+    case 'Отмена':
     case 'Отказ от оффера':
     case 'Отказ финалисту':
     case 'Отказ / снят':
+    case 'Отказ кандидату':
       return 'red';
     default:
       return 'default';

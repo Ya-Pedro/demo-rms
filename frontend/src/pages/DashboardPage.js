@@ -11,7 +11,8 @@ import isoWeek from 'dayjs/plugin/isoWeek';
 import { api } from '../App';
 import VacancyTable from './VacancyTable';
 import useIsMobile from '../hooks/useIsMobile';
-import CandidateEventModal, { getStageTagColor } from '../components/CandidateEventModal';
+import CandidateEventModal from '../components/CandidateEventModal';
+import VacancyStatusTag from '../components/VacancyStatusTag';
 import { getVacancyStatusToneClass as getStatusToneClass } from '../components/VacancyViewDrawer';
 
 dayjs.extend(isoWeek);
@@ -745,18 +746,6 @@ const DashboardPage = () => {
       editingVacancy.status?.value ||
       editingVacancy.status_name ||
       null;
-    const statusTagColor =
-      statusLabel === 'Hold'
-        ? 'orange'
-        : statusLabel === 'Отмена'
-          ? 'error'
-          : statusLabel === 'Закрыта'
-            ? 'success'
-            : statusLabel === 'Открыта'
-              ? 'default'
-              : statusLabel
-                ? getStageTagColor(statusLabel)
-                : 'default';
 
     const recruiterName =
       editingVacancy.recruiter?.full_name ||
@@ -861,7 +850,6 @@ const DashboardPage = () => {
     return {
       code: editingVacancy.vacancy_id || String(editingVacancy.id),
       statusLabel,
-      statusTagColor,
       recruiterName,
       footerDates,
       comment: commentText,
@@ -1116,16 +1104,6 @@ const DashboardPage = () => {
         data-testid="report-modal"
       >
         {reportVacancy && (() => {
-          const statusTagColor =
-            reportVacancyStatus === 'Hold'
-              ? 'orange'
-              : reportVacancyStatus === 'Отмена'
-                ? 'error'
-                : reportVacancyStatus === 'Закрыта'
-                  ? 'success'
-                  : reportVacancyStatus === 'Открыта'
-                    ? 'default'
-                    : getStageTagColor(reportVacancyStatus);
           const vacancyMeta = [
             reportVacancy.project?.value,
             reportVacancy.admin_manager?.value
@@ -1163,12 +1141,11 @@ const DashboardPage = () => {
                     {reportVacancy.position_name}
                   </div>
                   {reportVacancyStatus && (
-                    <Tag
-                      color={statusTagColor}
-                      style={{ margin: 0, border: 'none', fontSize: 11, flexShrink: 0 }}
-                    >
-                      {reportVacancyStatus}
-                    </Tag>
+                    <VacancyStatusTag
+                      status={reportVacancyStatus}
+                      fontSize={11}
+                      style={{ flexShrink: 0 }}
+                    />
                   )}
                 </div>
                 {vacancyMeta && (
@@ -1433,12 +1410,11 @@ const DashboardPage = () => {
                             )}
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                            <Tag
-                              color={getStageTagColor(ev.stage)}
-                              style={{ margin: 0, border: 'none', fontSize: 11, lineHeight: '19px' }}
-                            >
-                              {ev.stage}
-                            </Tag>
+                            <VacancyStatusTag
+                              status={ev.stage}
+                              fontSize={11}
+                              style={{ lineHeight: '19px' }}
+                            />
                             {isReportEditable && (
                               <EditOutlined style={{ fontSize: 12, color: token.colorTextTertiary }} />
                             )}
@@ -1834,12 +1810,10 @@ const DashboardPage = () => {
                       </span>
                     )}
                     {vacancySummary.finalistStageLabel && (
-                      <Tag
-                        color={vacancySummary.statusTagColor}
-                        style={{ margin: 0, border: 'none', fontSize: 11.5 }}
-                      >
-                        {vacancySummary.finalistStageLabel}
-                      </Tag>
+                      <VacancyStatusTag
+                        status={vacancySummary.finalistStageLabel}
+                        fontSize={11.5}
+                      />
                     )}
                   </div>
                 </div>
@@ -1879,12 +1853,11 @@ const DashboardPage = () => {
                                 </span>
                                 {meta && <span className="vd-other-candidate-meta">{meta}</span>}
                               </div>
-                              <Tag
-                                color={getStageTagColor(cand.stage)}
-                                style={{ margin: 0, border: 'none', fontSize: 11, flexShrink: 0 }}
-                              >
-                                {cand.stage}
-                              </Tag>
+                              <VacancyStatusTag
+                                status={cand.stage}
+                                fontSize={11}
+                                style={{ flexShrink: 0 }}
+                              />
                             </div>
                           );
                         })}

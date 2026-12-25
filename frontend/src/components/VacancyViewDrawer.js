@@ -1,8 +1,8 @@
 import React, { useMemo } from 'react';
-import { Button, Drawer, Space, Tag, theme } from 'antd';
+import { Button, Drawer, Space, theme } from 'antd';
 import { CopyOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { getStageTagColor } from './CandidateEventModal';
+import VacancyStatusTag from './VacancyStatusTag';
 
 export const getVacancyStatusToneClass = (label) => {
   if (!label) return 'vd-status--neutral';
@@ -10,15 +10,16 @@ export const getVacancyStatusToneClass = (label) => {
     case 'Открыта':
       return 'vd-status--open';
     case 'Закрыта':
+    case 'Оффер':
     case 'Выход':
     case 'Подготовка документов':
     case 'Оффер принят':
       return 'vd-status--closed';
     case 'Преоффер':
     case 'Проверка СБ':
+    case 'Проверка сб':
     case 'Согласование фин условий':
       return 'vd-status--amber';
-    case 'Оффер':
     case 'Hold':
       return 'vd-status--blue';
     case 'Отмена':
@@ -77,19 +78,6 @@ const VacancyViewDrawer = ({
     const title = cleanText(live?.position_name || rec.vacancy_name) || 'Без названия';
     const statusLabel = cleanText(live?.status?.value || live?.status_name || rec.status_name);
     const quantity = live?.quantity ?? rec.quantity ?? 1;
-
-    const statusTagColor =
-      statusLabel === 'Hold'
-        ? 'orange'
-        : statusLabel === 'Отмена'
-          ? 'error'
-          : statusLabel === 'Закрыта'
-            ? 'success'
-            : statusLabel === 'Открыта'
-              ? 'default'
-              : statusLabel
-                ? getStageTagColor(statusLabel)
-                : 'default';
 
     const openDateStr = fmtDate(live?.open_date || rec.open_date);
     const statusChangedStr = fmtDate(live?.status_changed_at || rec.status_changed_at);
@@ -209,7 +197,6 @@ const VacancyViewDrawer = ({
       code,
       title,
       statusLabel,
-      statusTagColor,
       quantity,
       footerDates,
       requestRows,
@@ -363,12 +350,7 @@ const VacancyViewDrawer = ({
                     </span>
                   )}
                   {view.finalistStageLabel && (
-                    <Tag
-                      color={view.statusTagColor}
-                      style={{ margin: 0, border: 'none', fontSize: 11.5 }}
-                    >
-                      {view.finalistStageLabel}
-                    </Tag>
+                    <VacancyStatusTag status={view.finalistStageLabel} fontSize={11.5} />
                   )}
                 </div>
               </div>
@@ -408,12 +390,7 @@ const VacancyViewDrawer = ({
                               </span>
                               {meta && <span className="vd-other-candidate-meta">{meta}</span>}
                             </div>
-                            <Tag
-                              color={getStageTagColor(cand.stage)}
-                              style={{ margin: 0, border: 'none', fontSize: 11, flexShrink: 0 }}
-                            >
-                              {cand.stage}
-                            </Tag>
+                            <VacancyStatusTag status={cand.stage} fontSize={11} style={{ flexShrink: 0 }} />
                           </div>
                         );
                       })}

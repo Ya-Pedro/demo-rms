@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Drawer, Tag, Space, DatePicker, Spin, Input,
+  Drawer, Space, DatePicker, Spin, Input,
   Empty, Typography, Button, Tooltip, Collapse, theme, Tabs,
 } from 'antd';
 import {
@@ -11,7 +11,7 @@ import isoWeek from 'dayjs/plugin/isoWeek';
 import 'dayjs/locale/ru';
 import { api } from '../App';
 import useIsMobile from '../hooks/useIsMobile';
-import { getStageTagColor } from './CandidateEventModal';
+import VacancyStatusTag from './VacancyStatusTag';
 import './VacancyHistoryDrawer.css';
 
 dayjs.extend(isoWeek);
@@ -106,19 +106,15 @@ const HistoryItem = ({ record }) => {
   const gridCols = isMobile ? '120px minmax(0, 1fr) 24px minmax(0, 1fr)' : '190px minmax(0, 1fr) 32px minmax(0, 1fr)';
 
   const statusTag = record.status_name_snapshot ? (
-    <Tag
-      color={getStageTagColor(record.status_name_snapshot)}
+    <VacancyStatusTag
+      status={record.status_name_snapshot}
+      fontSize={11}
       style={{
-        margin: 0,
-        fontSize: 11,
         lineHeight: '18px',
         padding: '0 6px',
-        border: 'none',
         flexShrink: 0,
       }}
-    >
-      {record.status_name_snapshot}
-    </Tag>
+    />
   ) : null;
 
   const header = isMobile ? (
@@ -517,7 +513,7 @@ const VacancyHistoryDrawer = ({ vacancy, open, onClose }) => {
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <Text strong style={{ fontSize: 13 }}>{ev.candidate_name}</Text>
-                    <Tag color={getStageTagColor(ev.stage)} style={{ margin: 0, border: 'none' }}>{ev.stage}</Tag>
+                    <VacancyStatusTag status={ev.stage} fontSize={12} />
                     <div style={{ flex: 1 }} />
                     <Text type="secondary" style={{ fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>
                       Нед. {ev.week_number}, {ev.year} · {ev.event_date ? dayjs(ev.event_date).format('DD.MM.YYYY') : ''}
