@@ -2152,6 +2152,8 @@ const RejectionReasonsCard = ({
 };
 
 const DASHBOARDS_FILTERS_KEY = 'rms_dashboards_filters';
+const DASHBOARDS_ACTIVE_TAB_KEY = 'rms_dashboards_active_tab';
+const VALID_DASHBOARD_TABS = new Set(['all', 'statuses', 'funnel', 'analytics', 'data_quality']);
 
 const loadSavedDashboardsFilters = () => {
   try {
@@ -2208,13 +2210,27 @@ export default function DashboardsPage() {
   const [activeFormulaKey, setActiveFormulaKey] = useState(null);
 
   // Dashboards tabs (activeTab moves ink-bar smoothly in 140ms; contentTab swaps right as ink-bar lands)
-  const [activeTab, setActiveTab] = useState('all');
-  const [contentTab, setContentTab] = useState('all');
+  const initialDashboardTab = useMemo(() => {
+    try {
+      const saved = sessionStorage.getItem(DASHBOARDS_ACTIVE_TAB_KEY);
+      if (saved && VALID_DASHBOARD_TABS.has(saved)) {
+        if (saved === 'data_quality' && !isSuperAdmin) return 'all';
+        return saved;
+      }
+    } catch {}
+    return 'all';
+  }, [isSuperAdmin]);
+
+  const [activeTab, setActiveTab] = useState(initialDashboardTab);
+  const [contentTab, setContentTab] = useState(initialDashboardTab);
   const [, startTabTransition] = React.useTransition();
   const tabTimerRef = React.useRef(null);
 
   const handleTabChange = React.useCallback((key) => {
     setActiveTab(key);
+    try {
+      sessionStorage.setItem(DASHBOARDS_ACTIVE_TAB_KEY, key);
+    } catch {}
     if (key === 'data_quality') setIsConfigMode(false);
     if (tabTimerRef.current) window.clearTimeout(tabTimerRef.current);
     tabTimerRef.current = window.setTimeout(() => {
