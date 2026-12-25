@@ -42,8 +42,6 @@ const TABLE_COMPONENTS = { header: { cell: ResizableHeaderCell } };
 
 const DQ_COL_WIDTHS_KEY = 'rms_dq_col_widths_v3';
 const DQ_PAGE_SIZE_KEY = 'rms_dq_page_size';
-const DQ_UI_STATE_KEY = 'rms_dq_ui_state_v1';
-const VALID_DQ_CATEGORIES = new Set(['critical', 'metrics', 'missing']);
 const ACTIONS_COL_WIDTH = 88;
 const DEFAULT_DQ_COL_WIDTHS = {
   vacancy_id: 100,
@@ -52,29 +50,6 @@ const DEFAULT_DQ_COL_WIDTHS = {
   status: 150,
   recruiter: 220,
   detail: 320,
-};
-
-const loadDqUiState = () => {
-  const defaults = {
-    categoryFilter: null,
-    hideClean: true,
-    checksCollapsed: false,
-    selectedCheckKey: null,
-  };
-  try {
-    const raw = localStorage.getItem(DQ_UI_STATE_KEY);
-    if (!raw) return defaults;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return defaults;
-    return {
-      categoryFilter: VALID_DQ_CATEGORIES.has(parsed.categoryFilter) ? parsed.categoryFilter : null,
-      hideClean: typeof parsed.hideClean === 'boolean' ? parsed.hideClean : true,
-      checksCollapsed: typeof parsed.checksCollapsed === 'boolean' ? parsed.checksCollapsed : false,
-      selectedCheckKey: typeof parsed.selectedCheckKey === 'string' ? parsed.selectedCheckKey : null,
-    };
-  } catch {
-    return defaults;
-  }
 };
 
 export const fetchDataQuality = async (filterQueryString) => {
@@ -1321,22 +1296,10 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
   const { isDarkMode } = useContext(ThemeContext);
   const { token } = theme.useToken();
 
-  const initialUiState = useMemo(() => loadDqUiState(), []);
-  const [categoryFilter, setCategoryFilter] = useState(initialUiState.categoryFilter); // null = all, or 'critical' | 'metrics' | 'missing'
-  const [hideClean, setHideClean] = useState(initialUiState.hideClean);
-  const [checksCollapsed, setChecksCollapsed] = useState(initialUiState.checksCollapsed);
-  const [selectedCheckKey, setSelectedCheckKey] = useState(initialUiState.selectedCheckKey);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(
-        DQ_UI_STATE_KEY,
-        JSON.stringify({ categoryFilter, hideClean, checksCollapsed, selectedCheckKey })
-      );
-    } catch {
-      // ignore storage errors
-    }
-  }, [categoryFilter, hideClean, checksCollapsed, selectedCheckKey]);
+  const [categoryFilter, setCategoryFilter] = useState(null); // null = all, or 'critical' | 'metrics' | 'missing'
+  const [hideClean, setHideClean] = useState(true);
+  const [checksCollapsed, setChecksCollapsed] = useState(false);
+  const [selectedCheckKey, setSelectedCheckKey] = useState(null);
   const [search, setSearch] = useState('');
   const [sortState, setSortState] = useState({ field: null, order: null });
   const [page, setPage] = useState(1);
@@ -1479,9 +1442,8 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
     return [...filtered].sort((a, b) => (a.count > 0 ? 0 : 1) - (b.count > 0 ? 0 : 1));
   }, [allChecks, categoryFilter, hideClean]);
 
-  // Keep a valid check selected automatically (wait until data loads so saved selectedCheckKey is not cleared)
+  // Keep a valid check selected automatically
   useEffect(() => {
-    if (!data) return;
     if (leftPaneChecks.length === 0) {
       setSelectedCheckKey(null);
       return;
@@ -1491,7 +1453,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
       const firstWithIssues = leftPaneChecks.find((c) => c.count > 0) || leftPaneChecks[0];
       setSelectedCheckKey(firstWithIssues.key);
     }
-  }, [data, leftPaneChecks, selectedCheckKey]);
+  }, [leftPaneChecks, selectedCheckKey]);
 
   const activeCheck = useMemo(
     () => allChecks.find((c) => c.key === selectedCheckKey) || null,
