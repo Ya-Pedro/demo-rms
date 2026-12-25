@@ -1506,6 +1506,325 @@ class CandidateEventService:
             "leading_event_id": visible_active[0].id if visible_active else None,
         }
 
+    _CLOSE_PATCH_FIELDS = (
+        "block_id",
+        "it_role_id",
+        "level_id",
+        "employment_type_id",
+        "replacement_type_id",
+        "ex_employee_name",
+        "project_id",
+    )
+
+    async def _compute_vacancy_funnel_alignment(self, vacancy_id: int) -> dict[str, Any]:
+        """
+        Рассчитывает текущую накопленную воронку по отчётам вакансии и минимальное
+        выравнивание при переходе в «Закрыта»:
+        1) При нулевой воронке (0 собеседований) — дотягиваем минимум до 1 / 1 / 1.
+        2) Резюме одобрено < Собеседования (факт) -> дотягиваем одобрено до собеседований (если больше — не трогаем).
+        3) Передано заказчику < Резюме одобрено -> дотягиваем передано до одобрено (если больше — не трогаем).
+        """
+        row = (
+            await self.db.execute(
+                select(
+                    func.coalesce(func.sum(WeeklyReport.resumes_sent), 0),
+                    func.coalesce(func.sum(WeeklyReport.candidates_agreed), 0),
+                    func.coalesce(func.sum(WeeklyReport.interviews_conducted), 0),
+                ).where(WeeklyReport.vacancy_id == vacancy_id)
+            )
+        ).one()
+        cur_s = max(0, int(row[0] or 0))
+        cur_a = max(0, int(row[1] or 0))
+        cur_i = max(0, int(row[2] or 0))
+
+        target_i = max(cur_i, 1)
+        target_a = max(cur_a, target_i)
+        target_s = max(cur_s, target_a)
+
+        delta_i = target_i - cur_i
+        delta_a = target_a - cur_a
+        delta_s = target_s - cur_s
+
+        return {
+            "current": {
+                "resumes_sent": cur_s,
+                "candidates_agreed": cur_a,
+                "interviews_conducted": cur_i,
+            },
+            "target": {
+                "resumes_sent": target_s,
+                "candidates_agreed": target_a,
+                "interviews_conducted": target_i,
+            },
+            "delta": {
+                "resumes_sent": delta_s,
+                "candidates_agreed": delta_a,
+                "interviews_conducted": delta_i,
+            },
+            "needs_alignment": bool(delta_s > 0 or delta_a > 0 or delta_i > 0),
+            "is_zero_funnel": bool(cur_s == 0 and cur_a == 0 and cur_i == 0),
+        }
+
+    async def _compute_missing_close_vacancy_fields(self, vacancy: Vacancy) -> list[str]:
+        missing: list[str] = []
+        if not vacancy.block_id:
+            missing.append("block_id")
+        if not vacancy.it_role_id:
+            missing.append("it_role_id")
+        if not vacancy.level_id:
+            missing.append("level_id")
+        if not vacancy.employment_type_id:
+            missing.append("employment_type_id")
+        if not vacancy.replacement_type_id:
+            missing.append("replacement_type_id")
+        else:
+            rep_val = (
+                vacancy.replacement_type.value
+                if vacancy.replacement_type
+                else await self._resolve_dict_value(vacancy.replacement_type_id)
+            )
+            if (rep_val or "").strip().lower() == "замена" and not (vacancy.ex_employee_name or "").strip():
+                missing.append("ex_employee_name")
+        if not vacancy.project_id:
+            missing.append("project_id")
+        return missing
+
+    async def get_close_check_for_vacancy(
+        self,
+        vacancy_id: int,
+        current_user: User,
+    ) -> dict[str, Any]:
+        vacancy = await self.load_vacancy_full(vacancy_id)
+        if not vacancy:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Вакансия не найдена",
+            )
+        await self.ensure_vacancy_write_access(vacancy, current_user)
+        missing_vac = await self._compute_missing_close_vacancy_fields(vacancy)
+        funnel = await self._compute_vacancy_funnel_alignment(vacancy.id)
+        return {
+            "vacancy": {
+                "id": vacancy.id,
+                "vacancy_id": vacancy.vacancy_id,
+                "position_name": vacancy.position_name,
+                "block_id": vacancy.block_id,
+                "it_role_id": vacancy.it_role_id,
+                "level_id": vacancy.level_id,
+                "employment_type_id": vacancy.employment_type_id,
+                "replacement_type_id": vacancy.replacement_type_id,
+                "replacement_type_name": vacancy.replacement_type.value if vacancy.replacement_type else None,
+                "ex_employee_name": vacancy.ex_employee_name,
+                "project_id": vacancy.project_id,
+            },
+            "missing_vacancy_fields": missing_vac,
+            "funnel": funnel,
+        }
+
+    async def _apply_close_vacancy_patch_and_validate(
+        self,
+        *,
+        vacancy: Vacancy,
+        vacancy_patch: Optional[dict[str, Any]],
+        enforce_close_validation: bool,
+        cand_name: Optional[str],
+        source_id: Optional[int],
+        source_name: Optional[str],
+        internal_transfer_id: Optional[int],
+        salary_gross: Optional[int],
+        candidate_company: Optional[str],
+        city_text: Optional[str],
+        exit_date: Optional[date],
+        current_user: User,
+    ) -> None:
+        before_patch_snap: Optional[dict[str, Any]] = None
+        patched_changed = False
+        if vacancy_patch:
+            from services.vacancy_history_service import VacancyHistoryService
+            _hist_svc = VacancyHistoryService(self.db)
+            before_patch_snap = _hist_svc.snapshot(vacancy)
+            vid = vacancy.id
+            for fkey in self._CLOSE_PATCH_FIELDS:
+                if fkey not in vacancy_patch:
+                    continue
+                new_val = vacancy_patch[fkey]
+                if fkey == "ex_employee_name":
+                    new_val = _parse_snap_str(new_val)
+                elif new_val in ("", None):
+                    new_val = None
+                else:
+                    new_val = int(new_val)
+                if getattr(vacancy, fkey, None) != new_val:
+                    setattr(vacancy, fkey, new_val)
+                    patched_changed = True
+            if patched_changed:
+                await self.db.flush()
+                self.db.expire(vacancy)
+                reloaded = await self.load_vacancy_full(vid)
+                if reloaded is not None:
+                    vacancy = reloaded
+
+        if enforce_close_validation:
+            missing_labels: list[str] = []
+            if not (cand_name or "").strip():
+                missing_labels.append("ФИО кандидата")
+            if not source_id:
+                missing_labels.append("Источник найма")
+            elif _is_internal_transfer_source(source_name) and not internal_transfer_id:
+                missing_labels.append("Тип внутреннего перевода")
+            if not salary_gross or int(salary_gross) <= 0:
+                missing_labels.append("Зарплата (Gross)")
+            if not (candidate_company or "").strip():
+                missing_labels.append("Компания кандидата")
+            if not (city_text or "").strip():
+                missing_labels.append("Город")
+            if not exit_date:
+                missing_labels.append("Дата выхода")
+
+            vac_field_labels = {
+                "block_id": "ИТ-блок",
+                "it_role_id": "ИТ-роль",
+                "level_id": "Уровень",
+                "employment_type_id": "Вид занятости",
+                "replacement_type_id": "Тип вакансии (Новая / Замена)",
+                "ex_employee_name": "ФИО бывшего сотрудника",
+                "project_id": "Проект",
+            }
+            missing_vac = await self._compute_missing_close_vacancy_fields(vacancy)
+            for key in missing_vac:
+                missing_labels.append(vac_field_labels.get(key, key))
+
+            if missing_labels:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Для закрытия вакансии заполните обязательные поля: {', '.join(missing_labels)}",
+                )
+
+        if patched_changed and before_patch_snap is not None:
+            from services.vacancy_history_service import VacancyHistoryService
+            await VacancyHistoryService(self.db).record_update(before_patch_snap, vacancy, current_user)
+
+    async def _auto_level_funnel_on_close(
+        self,
+        *,
+        vacancy: Vacancy,
+        action_week: int,
+        action_year: int,
+        funnel_adjustment: Optional[dict[str, int]],
+        current_user: User,
+    ) -> dict[str, int]:
+        alignment = await self._compute_vacancy_funnel_alignment(vacancy.id)
+        cur = alignment["current"]
+        req = alignment["delta"]
+
+        adj_i = req["interviews_conducted"]
+        adj_a = req["candidates_agreed"]
+        adj_s = req["resumes_sent"]
+
+        if isinstance(funnel_adjustment, dict):
+            user_i = max(0, int(funnel_adjustment.get("interviews_conducted") or 0))
+            user_a = max(0, int(funnel_adjustment.get("candidates_agreed") or 0))
+            user_s = max(0, int(funnel_adjustment.get("resumes_sent") or 0))
+            adj_i = max(adj_i, user_i)
+            adj_a = max(adj_a, user_a)
+            adj_s = max(adj_s, user_s)
+            # Гарантируем монотонность: передано >= одобрено >= собеседования >= 1
+            final_i = cur["interviews_conducted"] + adj_i
+            if cur["candidates_agreed"] + adj_a < final_i:
+                adj_a = final_i - cur["candidates_agreed"]
+            final_a = cur["candidates_agreed"] + adj_a
+            if cur["resumes_sent"] + adj_s < final_a:
+                adj_s = final_a - cur["resumes_sent"]
+
+        if adj_s <= 0 and adj_a <= 0 and adj_i <= 0:
+            return {"resumes_sent": 0, "candidates_agreed": 0, "interviews_conducted": 0}
+
+        rep = (
+            await self.db.execute(
+                select(WeeklyReport)
+                .where(
+                    WeeklyReport.vacancy_id == vacancy.id,
+                    WeeklyReport.week_number == action_week,
+                    WeeklyReport.year == action_year,
+                )
+                .order_by(WeeklyReport.id.desc())
+            )
+        ).scalars().first()
+
+        if rep is None:
+            rep = WeeklyReport(
+                vacancy_id=vacancy.id,
+                week_number=action_week,
+                year=action_year,
+                week_start=_iso_week_monday(action_year, action_week),
+                report_date=datetime.now(timezone.utc),
+                user_id=current_user.id,
+                resumes_sent=adj_s,
+                candidates_agreed=adj_a,
+                interviews_conducted=adj_i,
+                interviews_planned=0,
+                offer_made=0,
+                offer_accepted=0,
+            )
+            self.db.add(rep)
+        else:
+            rep.resumes_sent = (rep.resumes_sent or 0) + adj_s
+            rep.candidates_agreed = (rep.candidates_agreed or 0) + adj_a
+            rep.interviews_conducted = (rep.interviews_conducted or 0) + adj_i
+
+        await self.db.flush()
+
+        # Синхронизируем итоговые счётчики на карточке вакансии
+        tot_row = (
+            await self.db.execute(
+                select(
+                    func.coalesce(func.sum(WeeklyReport.resumes_sent), 0),
+                    func.coalesce(func.sum(WeeklyReport.candidates_agreed), 0),
+                    func.coalesce(func.sum(WeeklyReport.interviews_conducted), 0),
+                ).where(WeeklyReport.vacancy_id == vacancy.id)
+            )
+        ).one()
+        vacancy.resumes_sent_cnt = int(tot_row[0] or 0)
+        vacancy.candidates_agreed_cnt = int(tot_row[1] or 0)
+        vacancy.interviews_conducted_cnt = int(tot_row[2] or 0)
+
+        # Фиксируем автовыравнивание в Истории изменений
+        from services.vacancy_history_service import VacancyHistoryService
+        changes_map: dict[str, dict[str, Any]] = {}
+        if adj_s > 0:
+            changes_map["Автовыравнивание: Передано заказчику"] = {
+                "old": cur["resumes_sent"],
+                "new": f"{cur['resumes_sent'] + adj_s} (+{adj_s})",
+            }
+        if adj_a > 0:
+            changes_map["Автовыравнивание: Резюме одобрено"] = {
+                "old": cur["candidates_agreed"],
+                "new": f"{cur['candidates_agreed'] + adj_a} (+{adj_a})",
+            }
+        if adj_i > 0:
+            changes_map["Автовыравнивание: Собеседования (факт)"] = {
+                "old": cur["interviews_conducted"],
+                "new": f"{cur['interviews_conducted'] + adj_i} (+{adj_i})",
+            }
+        hist_svc = VacancyHistoryService(self.db)
+        snap = await hist_svc._snapshot_kwargs(
+            vacancy.id,
+            vacancy=vacancy,
+            extra={"week_number": action_week, "year": action_year},
+        )
+        self.db.add(
+            VacancyHistory(
+                vacancy_id=vacancy.id,
+                user_id=current_user.id,
+                action_type="REPORT",
+                changes=json.dumps(changes_map, ensure_ascii=False),
+                vacancy_snapshot=vacancy.position_name,
+                **snap,
+            )
+        )
+        await self.db.flush()
+        return {"resumes_sent": adj_s, "candidates_agreed": adj_a, "interviews_conducted": adj_i}
+
     async def create_event(
         self,
         payload: CandidateEventCreate,
@@ -1623,6 +1942,23 @@ class CandidateEventService:
         is_offer_val = infer_is_offer(stage, payload.is_offer)
         comment_clean = _parse_snap_str(payload.comment)
 
+        if stage == "Закрыта" and payload.sync_vacancy_card:
+            await self._apply_close_vacancy_patch_and_validate(
+                vacancy=vacancy,
+                vacancy_patch=payload.vacancy_patch,
+                enforce_close_validation=bool(payload.enforce_close_validation),
+                cand_name=cand_name,
+                source_id=src_id,
+                source_name=src_name,
+                internal_transfer_id=itr_id,
+                salary_gross=sal_val,
+                candidate_company=_parse_snap_str(payload.candidate_company),
+                city_text=city_val,
+                exit_date=exit_dt,
+                current_user=current_user,
+            )
+            vacancy = await self.load_vacancy_full(vacancy.id) or vacancy
+
         offer_made_wk = week_num if (is_offer_val or stage in REPORT_OFFER_MADE_STAGES) else None
         offer_made_yr = yr if offer_made_wk is not None else None
         offer_acc_wk = week_num if stage in ACCEPTED_STAGES else None
@@ -1701,6 +2037,14 @@ class CandidateEventService:
                     event if (sync_wk == week_num and sync_yr == yr) else None,
                     current_user,
                 )
+            if stage == "Закрыта":
+                await self._auto_level_funnel_on_close(
+                    vacancy=vacancy,
+                    action_week=week_num,
+                    action_year=yr,
+                    funnel_adjustment=payload.funnel_adjustment,
+                    current_user=current_user,
+                )
             await self.db.flush()
 
         from services.vacancy_history_service import VacancyHistoryService
@@ -1765,6 +2109,9 @@ class CandidateEventService:
         target_vacancy_id = update_data.pop("vacancy_id", None)
         req_report_week = update_data.pop("report_week_number", None)
         req_report_year = update_data.pop("report_year", None)
+        req_vacancy_patch = update_data.pop("vacancy_patch", None)
+        req_funnel_adjustment = update_data.pop("funnel_adjustment", None)
+        req_enforce_close_validation = bool(update_data.pop("enforce_close_validation", False))
 
         if current_user.role == UserRole.RECRUITER:
             # Рекрутер не может менять ответственного или доп. рекрутера на событии кандидата
@@ -2001,6 +2348,25 @@ class CandidateEventService:
         extra_weeks_to_sync: set[tuple[int, int]] = set()
         if sync_card and vacancy is not None:
             if event.stage == "Закрыта":
+                await self._apply_close_vacancy_patch_and_validate(
+                    vacancy=vacancy,
+                    vacancy_patch=req_vacancy_patch,
+                    enforce_close_validation=req_enforce_close_validation,
+                    cand_name=event.candidate_name,
+                    source_id=event.source_id,
+                    source_name=event.source_name,
+                    internal_transfer_id=event.internal_transfer_id,
+                    salary_gross=event.salary_gross,
+                    candidate_company=event.candidate_company,
+                    city_text=event.city_text,
+                    exit_date=event.exit_date,
+                    current_user=current_user,
+                )
+                vacancy = await self.load_vacancy_full(vacancy.id) or vacancy
+                event.project_id = vacancy.project_id
+                event.project_name = vacancy.project.value if vacancy.project else None
+                event.block_id = vacancy.block_id
+                event.block_name = vacancy.block.value if vacancy.block else None
                 extra_weeks_to_sync |= await self._auto_reject_other_active_candidates(
                     vacancy, event, action_week, action_year, current_user
                 )
@@ -2043,6 +2409,14 @@ class CandidateEventService:
                     event if (sync_wk == action_week and sync_yr == action_year) else None,
                     current_user,
                     allow_clear_reason=True,
+                )
+            if event.stage == "Закрыта" and (old_stage != "Закрыта" or req_funnel_adjustment):
+                await self._auto_level_funnel_on_close(
+                    vacancy=vacancy,
+                    action_week=action_week,
+                    action_year=action_year,
+                    funnel_adjustment=req_funnel_adjustment,
+                    current_user=current_user,
                 )
             await self.db.flush()
 
@@ -2162,6 +2536,29 @@ class CandidateEventService:
             if is_create
             else await self._find_recent_candidate_event(vacancy.id, effective_cand, ev_date)
         )
+        if existing is None and not is_create and status_val == "Закрыта":
+            # Для старых закрытых вакансий (>45 дней) ищем закрытое событие кандидата без ограничения окна,
+            # чтобы дозаполнение полей обновляло существующую запись, а не создавало дубль.
+            closed_evs = (
+                await self.db.execute(
+                    select(VacancyCandidateEvent)
+                    .where(
+                        VacancyCandidateEvent.vacancy_id == vacancy.id,
+                        VacancyCandidateEvent.stage == "Закрыта",
+                    )
+                    .order_by(VacancyCandidateEvent.id.desc())
+                )
+            ).scalars().all()
+            eff_cf = effective_cand.casefold()
+            existing = next(
+                (
+                    e
+                    for e in closed_evs
+                    if normalize_candidate_name(e.candidate_name)
+                    and normalize_candidate_name(e.candidate_name).casefold() == eff_cf
+                ),
+                closed_evs[0] if closed_evs else None,
+            )
 
         if reason_changed:
             stage = "Отказ от оффера"

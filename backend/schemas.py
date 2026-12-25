@@ -3,7 +3,7 @@
 \
    
 from pydantic import BaseModel, EmailStr, ConfigDict, Field, model_validator, field_validator
-from typing import Optional, List, Union
+from typing import Any, Dict, Optional, List, Union
 from datetime import date, datetime
 import re
 from models import UserRole, DictionaryType
@@ -277,6 +277,7 @@ class VacancyUpdate(BaseModel):
     block_id: Optional[int] = None
     hold_days: Optional[int] = None
     salary_gross: Optional[int] = None
+    from_data_quality: Optional[bool] = None
 
     @field_validator(
         "quantity", "level_id", "status_id", "it_role_id", "admin_manager_id",
@@ -583,6 +584,9 @@ class CandidateEventCreate(BaseModel):
     report_year: Optional[int] = None
     comment: Optional[str] = None
     sync_vacancy_card: bool = True
+    vacancy_patch: Optional[Dict[str, Any]] = None
+    funnel_adjustment: Optional[Dict[str, int]] = None
+    enforce_close_validation: bool = False
 
     @field_validator("offer_rejection_reason", mode="before")
     @classmethod
@@ -610,6 +614,9 @@ class CandidateEventUpdate(BaseModel):
     report_year: Optional[int] = None
     comment: Optional[str] = None
     sync_vacancy_card: bool = True
+    vacancy_patch: Optional[Dict[str, Any]] = None
+    funnel_adjustment: Optional[Dict[str, int]] = None
+    enforce_close_validation: bool = False
 
     @field_validator("offer_rejection_reason", mode="before")
     @classmethod

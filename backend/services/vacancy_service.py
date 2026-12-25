@@ -292,18 +292,19 @@ class VacancyService:
         new_status_id: Optional[int],
         current_user: Optional[User],
         is_create: bool,
+        allow_override: bool = False,
     ) -> None:
         """
         Ограничивает ручную смену статуса вакансии в «Редактировании вакансии»:
-        - Суперадмин может менять статус без ограничений (в т.ч. исправлять ошибочную Отмену/Закрыта).
-        - Для рекрутера и админа:
+        - Суперадмин (и Админ внутри «Контроля данных») может менять статус без ограничений.
+        - Для рекрутера и админа в обычной карточке вакансии:
           * «Закрыта» и кандидатские этапы выставляются только через карточку кандидата в отчёте;
           * из «Отмена» и «Закрыта» менять статус нельзя;
           * с активным кандидатом (кандидатский этап) нельзя переводить в «Открыта», «Hold», «Отмена», «Закрыта»;
           * перевести в «Открыта» вручную можно только из «Hold» (или при создании / если статус был пуст);
           * перевести в «Hold» или «Отмена» можно из «Открыта» (а из «Hold» — в «Открыта» или «Отмена»).
         """
-        if not current_user or current_user.role == UserRole.SUPERADMIN:
+        if not current_user or current_user.role == UserRole.SUPERADMIN or allow_override:
             return
 
         new_status_val = await self._resolve_status_value(new_status_id)
@@ -533,35 +534,90 @@ class VacancyService:
         vacancy = await self.get_vacancy_or_404(vacancy_id)
         await self.check_recruiter_access(vacancy, current_user)
 
+        from_data_quality = bool(update_data.pop("from_data_quality", False))
         is_superadmin = bool(current_user and current_user.role == UserRole.SUPERADMIN)
         is_admin = bool(current_user and current_user.role in (UserRole.ADMIN, UserRole.SUPERADMIN))
+        is_dq_privileged = is_superadmin or bool(
+            current_user and current_user.role == UserRole.ADMIN and from_data_quality
+        )
         has_explicit_status_date = "status_changed_at" in update_data
         explicit_status_date = update_data.get("status_changed_at")
 
-        if current_user and not is_superadmin:
-            # Причины отказа и дата закрытия заполняются через карточку кандидата (правка вручную — только суперадмин)
-            update_data.pop("offer_rejection_reason", None)
-            update_data.pop("finalist_rejection_reason", None)
+        old_status_id = vacancy.status_id
+        old_status_val = vacancy.status.value if vacancy.status else None
+        is_recruiter_on_closed = bool(
+            current_user
+            and current_user.role == UserRole.RECRUITER
+            and old_status_val == VACANCY_STATUS_CLOSED
+        )
+
+        recruiter_flagged_closed: set[str] = set()
+        if is_recruiter_on_closed:
+            from services.data_quality_service import (
+                RECRUITER_CLOSED_SAFE_FIELDS,
+                get_recruiter_flagged_closed_fields,
+            )
+            recruiter_flagged_closed = await get_recruiter_flagged_closed_fields(self.db, vacancy)
+
+        if current_user and not is_dq_privileged:
+            # Причины отказа и дата закрытия заполняются через карточку кандидата (вручную — Суперадмин / Админ в КД).
+            # Исключение: рекрутер в закрытой вакансии может исправить причину отказа, если по ней сработала проверка КД.
+            if not (is_recruiter_on_closed and "offer_rejection_reason" in recruiter_flagged_closed):
+                update_data.pop("offer_rejection_reason", None)
+            if not (is_recruiter_on_closed and "finalist_rejection_reason" in recruiter_flagged_closed):
+                update_data.pop("finalist_rejection_reason", None)
             update_data.pop("close_date", None)
 
         if current_user and current_user.role == UserRole.RECRUITER:
             update_data.pop("recruiter_id", None)
             update_data.pop("open_date", None)
             update_data.pop("status_changed_at", None)
-            # Preserve co_recruiter_id so recruiter can update co-recruiter
+            # Preserve co_recruiter_id so recruiter can update co-recruiter (on non-closed vacancies)
         elif not is_admin:
             update_data.pop("status_changed_at", None)
 
         # Проверяем правила ручной смены статуса вакансии (до снимка истории и любых изменений)
-        old_status_id = vacancy.status_id
-        old_status_val = vacancy.status.value if vacancy.status else None
         if "status_id" in update_data and update_data.get("status_id") != old_status_id:
             await self._validate_manual_status_change(
                 old_status_val=old_status_val,
                 new_status_id=update_data.get("status_id"),
                 current_user=current_user,
                 is_create=False,
+                allow_override=is_dq_privileged,
             )
+
+        # Лояльный вариант №2 для рекрутера на закрытой вакансии:
+        # разрешено дозаполнять пустые безопасные поля и исправлять поля с выявленными ошибками КД;
+        # перезаписывать уже заполненные корректные поля, статус, даты, количество или название запрещено.
+        if is_recruiter_on_closed:
+            def _norm_cmp(v):
+                if isinstance(v, str):
+                    s = v.strip()
+                    return s if s else None
+                return v
+
+            cleaned_closed_update: dict = {}
+            for field_key, new_val in list(update_data.items()):
+                cur_val = getattr(vacancy, field_key, None)
+                if _norm_cmp(new_val) == _norm_cmp(cur_val):
+                    continue
+                if field_key not in RECRUITER_CLOSED_SAFE_FIELDS:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="В закрытой вакансии рекрутер не может изменять это поле",
+                    )
+                cur_is_empty = (
+                    cur_val is None
+                    or (isinstance(cur_val, str) and not cur_val.strip())
+                    or (field_key == "salary_gross" and cur_val == 0)
+                )
+                if not cur_is_empty and field_key not in recruiter_flagged_closed:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="В закрытой вакансии рекрутер может заполнять только пустые поля или исправлять поля с выявленными ошибками",
+                    )
+                cleaned_closed_update[field_key] = new_val
+            update_data = cleaned_closed_update
 
                                             
         _hist_before = None

@@ -90,17 +90,18 @@ def rms_key_builder(
     kwargs: Dict[str, Any] = None,
 ) -> str:
     clean_kwargs = {}
-    user_role = ""
+    user_scope = ""
     for k, v in (kwargs or {}).items():
         if isinstance(v, User):
-            user_role = str(v.role.value if hasattr(v.role, 'value') else v.role)
+            role_val = str(v.role.value if hasattr(v.role, 'value') else v.role)
+            user_scope = f"{role_val}:{v.id}" if role_val == "recruiter" else role_val
         elif not isinstance(v, (AsyncSession, Request, Response)):
             clean_kwargs[k] = v
     query_str = ""
     if request:
         qp = sorted((k, v) for k, v in request.query_params.multi_items() if k != "_t")
         query_str = "&".join(f"{k}={v}" for k, v in qp)
-    raw = f"{func.__module__}:{func.__name__}:{user_role}:{query_str}:{sorted(str(x) for x in clean_kwargs.items())}"
+    raw = f"{func.__module__}:{func.__name__}:{user_scope}:{query_str}:{sorted(str(x) for x in clean_kwargs.items())}"
     cache_key = hashlib.md5(raw.encode()).hexdigest()
     return f"{namespace}:{cache_key}"
 
@@ -140,7 +141,7 @@ async def lifespan(app: FastAPI):
     logger.info("Shutting down RMS application...")
 
                             
-APP_VERSION = os.environ.get("APP_VERSION", "v0.6.2")
+APP_VERSION = os.environ.get("APP_VERSION", "v0.6.3")
 
 app = FastAPI(
     title="RMS - Recruitment Management System",

@@ -114,7 +114,7 @@ const processQueue = (error, token = null) => {
   failedQueue = [];
 };
 
-const rawVersion = process.env.REACT_APP_VERSION || 'v0.6.2';
+const rawVersion = process.env.REACT_APP_VERSION || 'v0.6.3';
 export const APP_VERSION = rawVersion.startsWith('v') ? rawVersion : `v${rawVersion}`;
 
 const forceLogout = () => {
@@ -491,14 +491,12 @@ const MainLayout = ({ children }) => {
     onClick: () => navigate('/notes'),
   });
 
-  if (isAdmin) {
-    menuItems.push({
-      key: 'dashboards',
-      icon: <BarChartOutlined />,
-      label: 'Дашборды',
-      onClick: () => navigate('/dashboards'),
-    });
-  }
+  menuItems.push({
+    key: 'dashboards',
+    icon: <BarChartOutlined />,
+    label: 'Дашборды',
+    onClick: () => navigate('/dashboards'),
+  });
 
   if (isAdmin) {
     menuItems.push({

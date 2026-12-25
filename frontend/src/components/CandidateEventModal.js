@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Modal,
   Form,
@@ -10,6 +10,7 @@ import {
   Col,
   Tag,
   Typography,
+  Spin,
   message,
   theme,
 } from 'antd';
@@ -17,6 +18,15 @@ import dayjs from 'dayjs';
 import { api } from '../App';
 
 const { Text } = Typography;
+
+const CLOSE_VAC_DICT_TYPES = [
+  'block',
+  'it_role',
+  'specialist_level',
+  'employment_type',
+  'replacement_type',
+  'project',
+];
 
 export const CANDIDATE_STAGE_OPTIONS = [
   { value: 'Преоффер', label: 'Преоффер' },
@@ -95,12 +105,26 @@ const CandidateEventModal = ({
   const sourcesRef = useRef(sourcesOptions);
   sourcesRef.current = sourcesOptions;
 
+  const [closeCheck, setCloseCheck] = useState(null);
+  const [closeCheckLoading, setCloseCheckLoading] = useState(false);
+  const [vacDicts, setVacDicts] = useState({});
+  const vacDictsLoadedRef = useRef(false);
+  const [confirmClose, setConfirmClose] = useState(null);
+  const [funnelDelta, setFunnelDelta] = useState({
+    resumes_sent: 0,
+    candidates_agreed: 0,
+    interviews_conducted: 0,
+  });
+
   const selectedVacId = Form.useWatch('vacancy_id', form);
   const selectedStage = Form.useWatch('stage', form);
   const selectedSourceId = Form.useWatch('source_id', form);
+  const selectedVpReplacementId = Form.useWatch('vp_replacement_type_id', form);
 
   const isEdit = Boolean(initialEvent?.id);
   const isRecruiter = currentUser?.role === 'recruiter';
+  const isClosingStage = selectedStage === 'Закрыта';
+  const effectiveVacId = presetVacancy?.id ?? selectedVacId ?? initialEvent?.vacancy_id;
   const isOfferRejectionStage = (st) => st === 'Отказ от оффера';
   const isFinalistRejectionStage = (st) =>
     st === 'Отказ финалисту' || st === 'Отказ / снят' || st === 'Отказ кандидату';
@@ -138,7 +162,11 @@ const CandidateEventModal = ({
     (!presetVacancy && !isEdit) || (isEdit && editableVacancySelectOptions.length > 0);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setCloseCheck(null);
+      setConfirmClose(null);
+      return;
+    }
     if (initialEvent) {
       form.setFieldsValue({
         vacancy_id: initialEvent.vacancy_id,
@@ -189,6 +217,73 @@ const CandidateEventModal = ({
     });
   }, [open, initialEvent, presetVacancy, currentUser, defaultEventDate, defaultRejectionReasons, fromReport, form]);
 
+  // При выборе этапа «Закрыта» запрашиваем проверку недостающих полей вакансии и состояния воронки
+  useEffect(() => {
+    if (!open || !isClosingStage || !effectiveVacId) {
+      setCloseCheck(null);
+      return undefined;
+    }
+    let cancelled = false;
+    setCloseCheckLoading(true);
+    (async () => {
+      try {
+        const res = await api.get(`/events/vacancies/${effectiveVacId}/close-check`);
+        if (cancelled) return;
+        const data = res.data;
+        setCloseCheck(data);
+
+        const missing = data?.missing_vacancy_fields || [];
+        if (missing.length > 0 && !vacDictsLoadedRef.current) {
+          const dictResponses = await Promise.all(
+            CLOSE_VAC_DICT_TYPES.map((t) =>
+              api.get(`/dictionaries/by-type/${t}`).catch(() => ({ data: [] }))
+            )
+          );
+          if (cancelled) return;
+          const nextDicts = {};
+          CLOSE_VAC_DICT_TYPES.forEach((t, idx) => {
+            nextDicts[t] = dictResponses[idx]?.data || [];
+          });
+          setVacDicts(nextDicts);
+          vacDictsLoadedRef.current = true;
+        }
+
+        const vc = data?.vacancy || {};
+        form.setFieldsValue({
+          vp_block_id: vc.block_id ?? undefined,
+          vp_it_role_id: vc.it_role_id ?? undefined,
+          vp_level_id: vc.level_id ?? undefined,
+          vp_employment_type_id: vc.employment_type_id ?? undefined,
+          vp_replacement_type_id: vc.replacement_type_id ?? undefined,
+          vp_ex_employee_name: vc.ex_employee_name || '',
+          vp_project_id: vc.project_id ?? undefined,
+        });
+      } catch {
+        if (!cancelled) setCloseCheck(null);
+      } finally {
+        if (!cancelled) setCloseCheckLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isClosingStage, effectiveVacId, form]);
+
+  const missingVacFieldsSet = useMemo(
+    () => new Set(closeCheck?.missing_vacancy_fields || []),
+    [closeCheck]
+  );
+
+  const showVpExEmployee = useMemo(() => {
+    if (!isClosingStage) return false;
+    if (missingVacFieldsSet.has('ex_employee_name')) return true;
+    if (!missingVacFieldsSet.has('replacement_type_id')) return false;
+    const rep = (vacDicts.replacement_type || []).find((d) => d.id === selectedVpReplacementId);
+    return Boolean(rep?.value && rep.value.trim().toLowerCase() === 'замена');
+  }, [isClosingStage, missingVacFieldsSet, vacDicts.replacement_type, selectedVpReplacementId]);
+
+  const hasVisibleMissingVacFields = isClosingStage && (missingVacFieldsSet.size > 0 || showVpExEmployee);
+
   const handleVacancyChange = (vacId) => {
     if (isEdit || presetVacancy) return;
     const vac = vacanciesOptions.find((v) => v.id === vacId);
@@ -223,13 +318,25 @@ const CandidateEventModal = ({
     }
   };
 
-  const handleOk = async () => {
+  const executeSave = async (values, explicitFunnelAdj = null) => {
     try {
-      const values = await form.validateFields();
       setSaving(true);
-
       const isRejection = isRejectionStage(values.stage);
       const singleReason = isRejection ? parseSingleReason(values.offer_rejection_reason) : undefined;
+      const isClose = values.stage === 'Закрыта';
+
+      let vacancyPatch = null;
+      if (isClose && hasVisibleMissingVacFields) {
+        vacancyPatch = {};
+        if (missingVacFieldsSet.has('block_id')) vacancyPatch.block_id = values.vp_block_id ?? null;
+        if (missingVacFieldsSet.has('it_role_id')) vacancyPatch.it_role_id = values.vp_it_role_id ?? null;
+        if (missingVacFieldsSet.has('level_id')) vacancyPatch.level_id = values.vp_level_id ?? null;
+        if (missingVacFieldsSet.has('employment_type_id')) vacancyPatch.employment_type_id = values.vp_employment_type_id ?? null;
+        if (missingVacFieldsSet.has('replacement_type_id')) vacancyPatch.replacement_type_id = values.vp_replacement_type_id ?? null;
+        if (showVpExEmployee) vacancyPatch.ex_employee_name = values.vp_ex_employee_name?.trim() || null;
+        if (missingVacFieldsSet.has('project_id')) vacancyPatch.project_id = values.vp_project_id ?? null;
+      }
+
       const payload = {
         candidate_name: values.candidate_name?.trim(),
         candidate_company: values.candidate_company?.trim() || null,
@@ -246,6 +353,9 @@ const CandidateEventModal = ({
         exit_date: values.exit_date ? values.exit_date.format('YYYY-MM-DD') : null,
         comment: values.comment?.trim() || null,
         sync_vacancy_card: true,
+        ...(isClose ? { enforce_close_validation: true } : {}),
+        ...(vacancyPatch ? { vacancy_patch: vacancyPatch } : {}),
+        ...(isClose && explicitFunnelAdj ? { funnel_adjustment: explicitFunnelAdj } : {}),
       };
 
       let saved;
@@ -260,7 +370,11 @@ const CandidateEventModal = ({
         const res = await api.patch(`/events/candidates/${initialEvent.id}`, payload);
         saved = res.data;
         message.success(
-          payload.vacancy_id ? 'Кандидат перенесён и обновлён' : 'Запись обновлена'
+          isClose
+            ? 'Вакансия закрыта'
+            : payload.vacancy_id
+              ? 'Кандидат перенесён и обновлён'
+              : 'Запись обновлена'
         );
       } else {
         const createPayload = {
@@ -275,9 +389,10 @@ const CandidateEventModal = ({
         }
         const res = await api.post('/events/candidates', createPayload);
         saved = res.data;
-        message.success('Кандидат зафиксирован');
+        message.success(isClose ? 'Вакансия закрыта' : 'Кандидат зафиксирован');
       }
 
+      setConfirmClose(null);
       onSaved?.(saved);
       onCancel?.();
     } catch (err) {
@@ -285,6 +400,32 @@ const CandidateEventModal = ({
       message.error(err?.response?.data?.detail || 'Не удалось сохранить запись');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleOk = async () => {
+    try {
+      const values = await form.validateFields();
+      const isTransitionToClosed =
+        values.stage === 'Закрыта' && initialEvent?.stage !== 'Закрыта';
+      if (isTransitionToClosed) {
+        const reqDelta = closeCheck?.funnel?.delta || {
+          resumes_sent: 0,
+          candidates_agreed: 0,
+          interviews_conducted: 0,
+        };
+        setFunnelDelta({
+          resumes_sent: reqDelta.resumes_sent || 0,
+          candidates_agreed: reqDelta.candidates_agreed || 0,
+          interviews_conducted: reqDelta.interviews_conducted || 0,
+        });
+        setConfirmClose({ values });
+        return;
+      }
+      await executeSave(values, null);
+    } catch (err) {
+      if (err?.errorFields) return;
+      message.error(err?.response?.data?.detail || 'Не удалось сохранить запись');
     }
   };
 
@@ -399,7 +540,11 @@ const CandidateEventModal = ({
             </Form.Item>
           </Col>
           <Col xs={24} sm={12}>
-            <Form.Item name="exit_date" label="Дата выхода">
+            <Form.Item
+              name="exit_date"
+              label="Дата выхода"
+              rules={isClosingStage ? [{ required: true, message: 'Укажите дату выхода' }] : undefined}
+            >
               <DatePicker format="DD.MM.YYYY" style={{ width: '100%' }} allowClear placeholder="Выберите дату выхода" />
             </Form.Item>
           </Col>
@@ -422,7 +567,11 @@ const CandidateEventModal = ({
 
         <Row gutter={12}>
           <Col xs={24} sm={12}>
-            <Form.Item name="source_id" label="Источник найма">
+            <Form.Item
+              name="source_id"
+              label="Источник найма"
+              rules={isClosingStage ? [{ required: true, message: 'Выберите источник найма' }] : undefined}
+            >
               <Select
                 allowClear
                 showSearch
@@ -433,7 +582,15 @@ const CandidateEventModal = ({
             </Form.Item>
           </Col>
           <Col xs={24} sm={12}>
-            <Form.Item name="salary_gross" label="Совокупный доход (Gross)">
+            <Form.Item
+              name="salary_gross"
+              label="Совокупный доход (Gross)"
+              rules={
+                isClosingStage
+                  ? [{ required: true, type: 'number', min: 1, message: 'Укажите зарплату (Gross)' }]
+                  : undefined
+              }
+            >
               <InputNumber
                 min={0}
                 step={5000}
@@ -467,7 +624,11 @@ const CandidateEventModal = ({
 
         <Row gutter={12}>
           <Col xs={24} sm={12}>
-            <Form.Item name="city_text" label="Город">
+            <Form.Item
+              name="city_text"
+              label="Город"
+              rules={isClosingStage ? [{ required: true, whitespace: true, message: 'Укажите город' }] : undefined}
+            >
               <Input placeholder="Например: Москва" />
             </Form.Item>
           </Col>
@@ -478,14 +639,226 @@ const CandidateEventModal = ({
           </Col>
         </Row>
 
-        <Form.Item name="candidate_company" label="Компания кандидата">
+        <Form.Item
+          name="candidate_company"
+          label="Компания кандидата"
+          rules={isClosingStage ? [{ required: true, whitespace: true, message: 'Укажите компанию кандидата' }] : undefined}
+        >
           <Input placeholder="Откуда кандидат" />
         </Form.Item>
+
+        {isClosingStage && (closeCheckLoading || hasVisibleMissingVacFields) && (
+          <div
+            data-testid="close-missing-vacancy-fields"
+            style={{
+              marginBottom: 14,
+              padding: '10px 12px',
+              borderRadius: 8,
+              background: token.colorFillAlter,
+              border: `1px solid ${token.colorBorderSecondary}`,
+            }}
+          >
+            <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 8, color: token.colorText }}>
+              Недостающие поля вакансии (обязательны для закрытия)
+            </div>
+            <Spin spinning={closeCheckLoading}>
+              <Row gutter={12}>
+                {missingVacFieldsSet.has('block_id') && (
+                  <Col xs={24} sm={12}>
+                    <Form.Item name="vp_block_id" label="ИТ-блок" rules={[{ required: true, message: 'Выберите ИТ-блок' }]} style={{ marginBottom: 10 }}>
+                      <Select showSearch optionFilterProp="label" placeholder="Выберите ИТ-блок" options={(vacDicts.block || []).map((d) => ({ value: d.id, label: d.value }))} />
+                    </Form.Item>
+                  </Col>
+                )}
+                {missingVacFieldsSet.has('project_id') && (
+                  <Col xs={24} sm={12}>
+                    <Form.Item name="vp_project_id" label="Проект" rules={[{ required: true, message: 'Выберите проект' }]} style={{ marginBottom: 10 }}>
+                      <Select showSearch optionFilterProp="label" placeholder="Выберите проект" options={(vacDicts.project || []).map((d) => ({ value: d.id, label: d.value }))} />
+                    </Form.Item>
+                  </Col>
+                )}
+                {missingVacFieldsSet.has('it_role_id') && (
+                  <Col xs={24} sm={12}>
+                    <Form.Item name="vp_it_role_id" label="ИТ-роль" rules={[{ required: true, message: 'Выберите ИТ-роль' }]} style={{ marginBottom: 10 }}>
+                      <Select showSearch optionFilterProp="label" placeholder="Выберите ИТ-роль" options={(vacDicts.it_role || []).map((d) => ({ value: d.id, label: d.value }))} />
+                    </Form.Item>
+                  </Col>
+                )}
+                {missingVacFieldsSet.has('level_id') && (
+                  <Col xs={24} sm={12}>
+                    <Form.Item name="vp_level_id" label="Уровень" rules={[{ required: true, message: 'Выберите уровень' }]} style={{ marginBottom: 10 }}>
+                      <Select placeholder="Выберите уровень" options={(vacDicts.specialist_level || []).map((d) => ({ value: d.id, label: d.value }))} />
+                    </Form.Item>
+                  </Col>
+                )}
+                {missingVacFieldsSet.has('employment_type_id') && (
+                  <Col xs={24} sm={12}>
+                    <Form.Item name="vp_employment_type_id" label="Вид занятости" rules={[{ required: true, message: 'Выберите вид занятости' }]} style={{ marginBottom: 10 }}>
+                      <Select placeholder="Выберите вид занятости" options={(vacDicts.employment_type || []).map((d) => ({ value: d.id, label: d.value }))} />
+                    </Form.Item>
+                  </Col>
+                )}
+                {missingVacFieldsSet.has('replacement_type_id') && (
+                  <Col xs={24} sm={12}>
+                    <Form.Item name="vp_replacement_type_id" label="Тип вакансии (Новая / Замена)" rules={[{ required: true, message: 'Выберите тип вакансии' }]} style={{ marginBottom: 10 }}>
+                      <Select placeholder="Выберите тип" options={(vacDicts.replacement_type || []).map((d) => ({ value: d.id, label: d.value }))} />
+                    </Form.Item>
+                  </Col>
+                )}
+                {showVpExEmployee && (
+                  <Col xs={24} sm={12}>
+                    <Form.Item name="vp_ex_employee_name" label="ФИО бывшего сотрудника" rules={[{ required: true, whitespace: true, message: 'Укажите ФИО бывшего сотрудника' }]} style={{ marginBottom: 10 }}>
+                      <Input placeholder="ФИО бывшего сотрудника" />
+                    </Form.Item>
+                  </Col>
+                )}
+              </Row>
+            </Spin>
+          </div>
+        )}
 
         <Form.Item name="comment" label="Комментарий" style={{ marginBottom: 0 }}>
           <Input.TextArea rows={2} placeholder="Краткие детали по кандидату или офферу" />
         </Form.Item>
       </Form>
+
+      {/* Окно подтверждения закрытия вакансии с предпросмотром автовыравнивания воронки */}
+      <Modal
+        open={Boolean(confirmClose)}
+        title="Подтверждение закрытия вакансии"
+        okText="Подтвердить закрытие"
+        cancelText="Назад"
+        confirmLoading={saving}
+        onCancel={() => setConfirmClose(null)}
+        onOk={() => {
+          if (!confirmClose?.values) return;
+          const adj = closeCheck?.funnel?.needs_alignment ? funnelDelta : null;
+          executeSave(confirmClose.values, adj);
+        }}
+        width={520}
+        destroyOnClose
+      >
+        {confirmClose && (() => {
+          const vals = confirmClose.values;
+          const vacCode = activeVac?.vacancy_id || initialEvent?.vacancy_code || closeCheck?.vacancy?.vacancy_id || `#${effectiveVacId}`;
+          const vacTitle = activeVac?.position_name || initialEvent?.position_name || closeCheck?.vacancy?.position_name || '';
+          const exitStr = vals.exit_date ? vals.exit_date.format('DD.MM.YYYY') : '—';
+          const funnel = closeCheck?.funnel;
+          const curF = funnel?.current || { resumes_sent: 0, candidates_agreed: 0, interviews_conducted: 0 };
+          const reqF = funnel?.delta || { resumes_sent: 0, candidates_agreed: 0, interviews_conducted: 0 };
+
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 4 }}>
+              <div style={{ fontSize: 14, lineHeight: 1.5, color: token.colorText }}>
+                Закрыть вакансию <b>№{vacCode}</b>{vacTitle ? ` «${vacTitle}»` : ''} кандидатом{' '}
+                <b>{vals.candidate_name?.trim()}</b> с датой выхода <b>{exitStr}</b>?
+              </div>
+
+              {funnel?.needs_alignment && (
+                <div
+                  data-testid="close-funnel-alignment-box"
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    background: token.colorFillAlter,
+                    border: `1px solid ${token.colorBorderSecondary}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ fontSize: 12.5, fontWeight: 600, color: token.colorText }}>
+                    {funnel.is_zero_funnel
+                      ? 'В воронке нет данных — при закрытии автоматически добавится минимум по 1 (можно указать реальные цифры):'
+                      : 'В воронке не хватает данных — при закрытии автоматически добавится в отчёт текущей недели (можно скорректировать):'}
+                  </div>
+
+                  <Row gutter={10}>
+                    <Col span={8}>
+                      <div style={{ fontSize: 12, color: token.colorTextSecondary, marginBottom: 4 }}>
+                        Передано (+)
+                      </div>
+                      <InputNumber
+                        min={reqF.resumes_sent}
+                        precision={0}
+                        size="small"
+                        style={{ width: '100%' }}
+                        value={funnelDelta.resumes_sent}
+                        onChange={(v) =>
+                          setFunnelDelta((prev) => ({
+                            ...prev,
+                            resumes_sent: Math.max(reqF.resumes_sent, Number(v) || 0),
+                          }))
+                        }
+                      />
+                      <div style={{ fontSize: 11, color: token.colorTextTertiary, marginTop: 3 }}>
+                        Было {curF.resumes_sent} → {curF.resumes_sent + (funnelDelta.resumes_sent || 0)}
+                      </div>
+                    </Col>
+                    <Col span={8}>
+                      <div style={{ fontSize: 12, color: token.colorTextSecondary, marginBottom: 4 }}>
+                        Одобрено (+)
+                      </div>
+                      <InputNumber
+                        min={reqF.candidates_agreed}
+                        precision={0}
+                        size="small"
+                        style={{ width: '100%' }}
+                        value={funnelDelta.candidates_agreed}
+                        onChange={(v) => {
+                          const nextA = Math.max(reqF.candidates_agreed, Number(v) || 0);
+                          setFunnelDelta((prev) => {
+                            const finalA = curF.candidates_agreed + nextA;
+                            const minS = Math.max(reqF.resumes_sent, finalA - curF.resumes_sent);
+                            return {
+                              ...prev,
+                              candidates_agreed: nextA,
+                              resumes_sent: Math.max(prev.resumes_sent, minS),
+                            };
+                          });
+                        }}
+                      />
+                      <div style={{ fontSize: 11, color: token.colorTextTertiary, marginTop: 3 }}>
+                        Было {curF.candidates_agreed} → {curF.candidates_agreed + (funnelDelta.candidates_agreed || 0)}
+                      </div>
+                    </Col>
+                    <Col span={8}>
+                      <div style={{ fontSize: 12, color: token.colorTextSecondary, marginBottom: 4 }}>
+                        Собеседования (+)
+                      </div>
+                      <InputNumber
+                        min={reqF.interviews_conducted}
+                        precision={0}
+                        size="small"
+                        style={{ width: '100%' }}
+                        value={funnelDelta.interviews_conducted}
+                        onChange={(v) => {
+                          const nextI = Math.max(reqF.interviews_conducted, Number(v) || 0);
+                          setFunnelDelta((prev) => {
+                            const finalI = curF.interviews_conducted + nextI;
+                            const minA = Math.max(reqF.candidates_agreed, finalI - curF.candidates_agreed);
+                            const nextA = Math.max(prev.candidates_agreed, minA);
+                            const finalA = curF.candidates_agreed + nextA;
+                            const minS = Math.max(reqF.resumes_sent, finalA - curF.resumes_sent);
+                            return {
+                              interviews_conducted: nextI,
+                              candidates_agreed: nextA,
+                              resumes_sent: Math.max(prev.resumes_sent, minS),
+                            };
+                          });
+                        }}
+                      />
+                      <div style={{ fontSize: 11, color: token.colorTextTertiary, marginTop: 3 }}>
+                        Было {curF.interviews_conducted} → {curF.interviews_conducted + (funnelDelta.interviews_conducted || 0)}
+                      </div>
+                    </Col>
+                  </Row>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+      </Modal>
     </Modal>
   );
 };

@@ -142,23 +142,35 @@ def _add_clean_closed_report(db: AsyncSession, vac_id: int, week_num: int = 49, 
 
 @pytest.mark.asyncio
 async def test_data_quality_rbac_superadmin_only():
+    from services.data_quality_service import RECRUITER_ALLOWED_CHECK_KEYS
+
     engine, _, _, _, tokens = await _setup_env()
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             r_unauth = await client.get("/api/dashboards/data-quality")
             assert r_unauth.status_code in (401, 403)
 
+            # Рекрутер видит только 11 исправляемых проверок по своим вакансиям
             r_rec = await client.get(
                 "/api/dashboards/data-quality",
                 headers={"Authorization": f"Bearer {tokens['rec']}"},
             )
-            assert r_rec.status_code == 403
+            assert r_rec.status_code == 200
+            rec_payload = r_rec.json()
+            assert rec_payload["role_mode"] == "recruiter"
+            assert {c["key"] for c in rec_payload["checks"]} == set(RECRUITER_ALLOWED_CHECK_KEYS)
+            assert rec_payload["summary"]["total_checks"] == len(RECRUITER_ALLOWED_CHECK_KEYS)
 
+            # Админ видит все 24 проверки наравне с Суперадмином
             r_adm = await client.get(
                 "/api/dashboards/data-quality",
                 headers={"Authorization": f"Bearer {tokens['adm']}"},
             )
-            assert r_adm.status_code == 403
+            assert r_adm.status_code == 200
+            adm_payload = r_adm.json()
+            assert adm_payload["role_mode"] == "admin"
+            assert adm_payload["summary"]["total_checks"] == 24
+            assert [c["key"] for c in adm_payload["checks"]] == [c["key"] for c in CHECK_DEFINITIONS]
 
             r_sa = await client.get(
                 "/api/dashboards/data-quality",

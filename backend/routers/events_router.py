@@ -468,6 +468,16 @@ async def get_report_vacancy_candidates(
     }
 
 
+@router.get("/vacancies/{vacancy_id}/close-check")
+async def get_vacancy_close_check(
+    vacancy_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    svc = CandidateEventService(db)
+    return await svc.get_close_check_for_vacancy(vacancy_id, current_user)
+
+
 @router.post("/candidates", response_model=CandidateEventResponse, status_code=status.HTTP_201_CREATED)
 async def create_candidate_event(
     payload: CandidateEventCreate,

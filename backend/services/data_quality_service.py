@@ -216,6 +216,75 @@ CHECK_DEFINITIONS: list[dict[str, Any]] = [
     },
 ]
 
+# Проверки, которые рекрутер реально может исправить сам (без дат, количества, назначения рекрутера и старых отчётов)
+RECRUITER_ALLOWED_CHECK_KEYS: frozenset[str] = frozenset({
+    "candidate_sync_mismatch",
+    "anomalous_salary",
+    "finalist_rejection_invalid",
+    "offer_rejection_invalid",
+    "missing_block",
+    "closed_missing_source",
+    "closed_missing_candidate_company",
+    "closed_missing_salary",
+    "missing_it_role_or_level",
+    "missing_replacement_or_employment",
+    "missing_transfer_or_ex_employee",
+})
+
+# Безопасные поля, которые рекрутер может дозаполнять (или исправлять при сработавшей ошибке) в закрытой вакансии
+RECRUITER_CLOSED_SAFE_FIELDS: frozenset[str] = frozenset({
+    "block_id",
+    "project_id",
+    "it_role_id",
+    "level_id",
+    "employment_type_id",
+    "replacement_type_id",
+    "ex_employee_name",
+    "feasibility_id",
+    "unit_id",
+    "iqhr_link",
+    "admin_manager_id",
+    "team_lead_text",
+    "candidate_name",
+    "candidate_company",
+    "source_id",
+    "internal_transfer_id",
+    "salary_gross",
+    "city_text",
+    "recommender_name",
+    "offer_rejection_reason",
+    "finalist_rejection_reason",
+})
+
+
+async def get_recruiter_flagged_closed_fields(db: AsyncSession, vacancy: Vacancy) -> set[str]:
+    """
+    Возвращает поля закрытой вакансии, по которым сработала ошибка качества данных
+    (например, аномальная ЗП или причина отказа вне справочника) — их рекрутер может
+    исправить даже если поле уже не пустое (лояльный вариант №2).
+    """
+    from routers.dashboards_router import _dict_map
+
+    flagged: set[str] = set()
+    if vacancy.salary_gross is not None and vacancy.salary_gross != 0 and (
+        vacancy.salary_gross < MIN_SALARY_GROSS or vacancy.salary_gross > MAX_SALARY_GROSS
+    ):
+        flagged.add("salary_gross")
+
+    if (vacancy.offer_rejection_reason or "").strip():
+        offer_map = await _dict_map(db, DictionaryType.OFFER_REJECTION_REASON)
+        allowed = {v.strip().casefold() for v in offer_map.values() if v and v.strip()}
+        if allowed and any(tok.casefold() not in allowed for tok in _split_reasons(vacancy.offer_rejection_reason)):
+            flagged.add("offer_rejection_reason")
+
+    if (vacancy.finalist_rejection_reason or "").strip():
+        fin_map = await _dict_map(db, DictionaryType.FINALIST_REJECTION_REASON)
+        allowed_fin = {v.strip().casefold() for v in fin_map.values() if v and v.strip()}
+        if allowed_fin and any(tok.casefold() not in allowed_fin for tok in _split_reasons(vacancy.finalist_rejection_reason)):
+            flagged.add("finalist_rejection_reason")
+
+    return flagged
+
 
 def _fmt_date(d: Optional[_date]) -> str:
     if not d:
@@ -248,10 +317,13 @@ def _event_in_period(ev_date: Optional[_date], dt_start: Optional[_date], dt_end
 async def run_data_quality_checks(
     db: AsyncSession,
     flt: dict[str, Any],
+    *,
+    recruiter_scope_id: Optional[int] = None,
+    recruiter_mode: bool = False,
 ) -> dict[str, Any]:
     """
-    Выполняет 24 проверки качества данных по вакансиям, отчётам и финалистам
-    с учётом активных фильтров дашбордов.
+    Выполняет проверки качества данных по вакансиям, отчётам и финалистам
+    с учётом активных фильтров дашбордов и роли пользователя.
     """
     from routers.dashboards_router import (
         UNSPECIFIED_ID,
@@ -355,6 +427,9 @@ async def run_data_quality_checks(
     for v in all_vacs:
         if getattr(v, "quantity", 1) == 0.001:
             continue
+        if recruiter_scope_id is not None:
+            if v.recruiter_id != recruiter_scope_id and v.co_recruiter_id != recruiter_scope_id:
+                continue
         if f_vac_tokens and not _matches_vac_tokens(v, f_vac_tokens, all_pk_strs):
             continue
         if not _matches_id_filter(v.it_role_id, f_it_roles):
@@ -365,7 +440,7 @@ async def run_data_quality_checks(
             continue
         if not _matches_id_filter(v.project_id, f_projects):
             continue
-        if not _matches_id_filter(v.recruiter_id, f_recruiters):
+        if recruiter_scope_id is None and not _matches_id_filter(v.recruiter_id, f_recruiters):
             continue
         if not _matches_id_filter(v.block_id, f_blocks):
             continue
@@ -636,15 +711,16 @@ async def run_data_quality_checks(
         active_events = [e for e in v_events if e.stage not in TERMINAL_EVENT_STAGES]
         cand_name = (v.candidate_name or "").strip()
         if raw_st in NON_FINALIST_VACANCY_STATUSES and active_events:
-            first_ev = active_events[0]
-            extra = f" (+{len(active_events) - 1})" if len(active_events) > 1 else ""
-            add_issue(
-                "candidate_sync_mismatch",
-                v,
-                raw_st,
-                f"Статус «{raw_st}», но есть активный финалист: {first_ev.candidate_name} ({first_ev.stage}){extra}",
-                ["status_id", "candidate_name", "__candidates__"],
-            )
+            if not (recruiter_mode and raw_st in ("Hold", "Отмена")):
+                first_ev = active_events[0]
+                extra = f" (+{len(active_events) - 1})" if len(active_events) > 1 else ""
+                add_issue(
+                    "candidate_sync_mismatch",
+                    v,
+                    raw_st,
+                    f"Статус «{raw_st}», но есть активный финалист: {first_ev.candidate_name} ({first_ev.stage}){extra}",
+                    ["status_id", "candidate_name", "__candidates__"],
+                )
         elif raw_st in VACANCY_CANDIDATE_STAGES:
             if not cand_name and not active_events:
                 add_issue(
@@ -877,7 +953,13 @@ async def run_data_quality_checks(
     total_issues = 0
     checks_with_issues = 0
 
-    for cdef in CHECK_DEFINITIONS:
+    active_defs = (
+        [c for c in CHECK_DEFINITIONS if c["key"] in RECRUITER_ALLOWED_CHECK_KEYS]
+        if recruiter_mode
+        else CHECK_DEFINITIONS
+    )
+
+    for cdef in active_defs:
         key = cdef["key"]
         cat = cdef["category"]
         items = items_by_check[key]
@@ -901,12 +983,13 @@ async def run_data_quality_checks(
         )
 
     return {
+        "role_mode": "recruiter" if recruiter_mode else "admin",
         "summary": {
             "total_issues": total_issues,
             "affected_vacancies": len(affected_vac_ids),
             "checked_vacancies": len(vacs_eval),
             "checks_with_issues": checks_with_issues,
-            "total_checks": len(CHECK_DEFINITIONS),
+            "total_checks": len(active_defs),
             "by_category": by_category,
         },
         "checks": checks_out,

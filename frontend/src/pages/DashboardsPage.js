@@ -21,11 +21,14 @@ import {
   DownOutlined, DownloadOutlined, SearchOutlined,
   TableOutlined, SettingOutlined, HolderOutlined,
   ArrowLeftOutlined, ArrowRightOutlined, UndoOutlined, CheckOutlined,
+  QuestionCircleOutlined,
 } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ThemeContext } from '../App';
 import { tokenStorage } from '../tokenStorage';
 import DataQualityTab, { fetchDataQuality } from '../components/DataQualityTab';
+import DashboardsTour, { getDashboardsTourStorageKey } from '../components/DashboardsTour';
+import DataQualityTour, { getDataQualityTourStorageKey } from '../components/DataQualityTour';
 
 const { Title, Text } = Typography;
 const { RangePicker } = DatePicker;
@@ -106,9 +109,9 @@ const CHART_FORMULAS = {
   },
   closed_by_recruiter: {
     title: 'Закрытые вакансии по рекрутерам',
-    formula: 'Количество вакансий со статусом «Закрыта» по дате закрытия (по месяцам, кварталам и году)',
-    description: 'Динамика закрытых вакансий по каждому рекрутеру за выбранный год с разбивкой по месяцам и кварталам (1Q–4Q).',
-    rules: 'Учитывается только основной рекрутер вакансии (без дублирования на дополнительного рекрутера), поэтому строка «Итого» точно совпадает с общим числом закрытых вакансий с заполненной датой закрытия.',
+    formula: 'Количество вакансий со статусом «Закрыта» по дате закрытия — учитывается только основной рекрутер (без дублирования)',
+    description: 'Динамика закрытых вакансий по каждому основному рекрутеру за выбранный год с разбивкой по месяцам и кварталам (1Q–4Q).',
+    rules: 'Учитывается только основной рекрутер вакансии (дополнительный и замещающий рекрутеры не дублируют закрытие), поэтому строка «Итого» точно совпадает с общим числом закрытых вакансий с заполненной датой закрытия.',
   },
   open_details: {
     title: 'Детализация «Открытых» вакансий',
@@ -2174,8 +2177,16 @@ export default function DashboardsPage() {
   const isMobile = useIsMobile();
   const { isDarkMode } = React.useContext(ThemeContext);
   const queryClient = useQueryClient();
-  const isSuperAdmin = useMemo(() => tokenStorage.getUser()?.role === 'superadmin', []);
+  const currentUser = useMemo(() => tokenStorage.getUser(), []);
+  const userRole = currentUser?.role;
+  const isSuperAdmin = userRole === 'superadmin';
+  const isAdmin = userRole === 'admin';
+  const isRecruiter = userRole === 'recruiter';
+  const canViewDataQuality = isSuperAdmin || isAdmin || isRecruiter;
   const savedDashboardsFilters = React.useMemo(() => loadSavedDashboardsFilters(), []);
+
+  const [dashTourOpen, setDashTourOpen] = useState(false);
+  const [dqTourOpen, setDqTourOpen] = useState(false);
 
   const [period,         setPeriod]        = useState(() => {
     if (savedDashboardsFilters?.period && savedDashboardsFilters.period.length === 2) {
@@ -2236,8 +2247,12 @@ export default function DashboardsPage() {
   const [dragOverIndex, setDragOverIndex] = useState(null);
 
   const currentCards = useMemo(() => {
-    return tabLayouts[contentTab] || DEFAULT_TAB_LAYOUTS[contentTab] || DEFAULT_TAB_LAYOUTS.all;
-  }, [tabLayouts, contentTab]);
+    const raw = tabLayouts[contentTab] || DEFAULT_TAB_LAYOUTS[contentTab] || DEFAULT_TAB_LAYOUTS.all;
+    if (isRecruiter) {
+      return raw.filter((c) => c.id !== 'ivakhin_statuses');
+    }
+    return raw;
+  }, [tabLayouts, contentTab, isRecruiter]);
 
   const updateCurrentCards = (newCards) => {
     const newLayouts = {
@@ -2332,7 +2347,7 @@ export default function DashboardsPage() {
     if (levelIds?.length)           p.append('level_ids',            levelIds.join(','));
     if (adminMgrIds?.length)        p.append('admin_manager_ids',    adminMgrIds.join(','));
     if (projectIds?.length)         p.append('project_ids',          projectIds.join(','));
-    if (recruiterIds?.length)       p.append('recruiter_ids',        recruiterIds.join(','));
+    if (!isRecruiter && recruiterIds?.length) p.append('recruiter_ids', recruiterIds.join(','));
     if (blockIds?.length)           p.append('block_ids',            blockIds.join(','));
     if (statusIds?.length)          p.append('status_ids',           statusIds.join(','));
     if (sourceIds?.length)          p.append('source_ids',           sourceIds.join(','));
@@ -2351,7 +2366,7 @@ export default function DashboardsPage() {
     if (levelIds?.length)           p.append('level_ids',            levelIds.join(','));
     if (adminMgrIds?.length)        p.append('admin_manager_ids',    adminMgrIds.join(','));
     if (projectIds?.length)         p.append('project_ids',          projectIds.join(','));
-    if (recruiterIds?.length)       p.append('recruiter_ids',        recruiterIds.join(','));
+    if (!isRecruiter && recruiterIds?.length) p.append('recruiter_ids', recruiterIds.join(','));
     if (blockIds?.length)           p.append('block_ids',            blockIds.join(','));
     if (statusIds?.length)          p.append('status_ids',           statusIds.join(','));
     if (sourceIds?.length)          p.append('source_ids',           sourceIds.join(','));
@@ -2360,7 +2375,7 @@ export default function DashboardsPage() {
     if (vacancyIds?.length)         p.append('vacancy_ids',          vacancyIds.join(','));
     return p.toString();
   }, [
-    period, itRoleIds, levelIds, adminMgrIds, projectIds, recruiterIds,
+    isRecruiter, period, itRoleIds, levelIds, adminMgrIds, projectIds, recruiterIds,
     blockIds, statusIds, sourceIds, replacementTypeIds, employmentTypeIds, vacancyIds,
   ]);
 
@@ -2369,9 +2384,9 @@ export default function DashboardsPage() {
     queryClient.invalidateQueries({ queryKey: ['dashboards'] });
   }, [queryClient]);
 
-  // Quietly warm up Data Quality cache for superadmin so switching to the tab is instant
+  // Quietly warm up Data Quality cache so switching to the tab is instant
   React.useEffect(() => {
-    if (!isSuperAdmin) return undefined;
+    if (!canViewDataQuality) return undefined;
     const timer = window.setTimeout(() => {
       queryClient.prefetchQuery({
         queryKey: ['dashboard-data-quality', dataQualityFilterString],
@@ -2380,7 +2395,7 @@ export default function DashboardsPage() {
       });
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [isSuperAdmin, dataQualityFilterString, queryClient]);
+  }, [canViewDataQuality, dataQualityFilterString, queryClient]);
 
   const fetchDashboardData = async () => {
     const params = buildParams();
@@ -2521,7 +2536,7 @@ export default function DashboardsPage() {
   };
 
   const f = data?.filters || {};
-  const hasFilters = period || itRoleIds || levelIds || adminMgrIds || projectIds || recruiterIds || blockIds || statusIds || sourceIds || replacementTypeIds || employmentTypeIds || vacancyIds;
+  const hasFilters = period || itRoleIds || levelIds || adminMgrIds || projectIds || (!isRecruiter && recruiterIds) || blockIds || statusIds || sourceIds || replacementTypeIds || employmentTypeIds || vacancyIds;
 
   const chart1 = data?.chart1_source    || [];
   const chart2 = data?.chart2_open_closed || { total: 0, open: 0, closed: 0, hold: 0, cancel: 0 };
@@ -2856,6 +2871,47 @@ export default function DashboardsPage() {
     ),
   };
 
+  // Автоматический запуск обучения для рекрутера при первом заходе на Дашборды / Контроль данных
+  React.useEffect(() => {
+    if (!isRecruiter || !currentUser?.id || isLoading || !data) return undefined;
+    if (contentTab === 'data_quality') return undefined;
+    try {
+      if (localStorage.getItem(getDashboardsTourStorageKey(currentUser.id)) === '1') return undefined;
+    } catch {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setDashTourOpen(true), 500);
+    return () => window.clearTimeout(timer);
+  }, [isRecruiter, currentUser?.id, isLoading, data, contentTab]);
+
+  React.useEffect(() => {
+    if (!isRecruiter || !currentUser?.id || contentTab !== 'data_quality') return undefined;
+    try {
+      if (localStorage.getItem(getDataQualityTourStorageKey(currentUser.id)) === '1') return undefined;
+    } catch {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      if (document.querySelector('[data-tour-dq="categories"]')) {
+        setDqTourOpen(true);
+      }
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [isRecruiter, currentUser?.id, contentTab]);
+
+  const handleOpenTour = React.useCallback(() => {
+    if (contentTab === 'data_quality') {
+      setDqTourOpen(true);
+      return;
+    }
+    if (activeTab !== 'all') {
+      handleTabChange('all');
+      window.setTimeout(() => setDashTourOpen(true), 220);
+    } else {
+      setDashTourOpen(true);
+    }
+  }, [contentTab, activeTab, handleTabChange]);
+
   return (
     <div style={{ padding: isMobile ? '12px 8px' : '20px 24px', background: T.bg, minHeight: '100vh' }}>
 
@@ -2869,7 +2925,7 @@ export default function DashboardsPage() {
             icon={<ReloadOutlined />} 
             onClick={() => {
               refetch();
-              if (isSuperAdmin && activeTab === 'data_quality') {
+              if (canViewDataQuality && activeTab === 'data_quality') {
                 queryClient.invalidateQueries({ queryKey: ['dashboard-data-quality'] });
               }
             }} 
@@ -2878,12 +2934,25 @@ export default function DashboardsPage() {
           >
             Обновить
           </Button>
+          {isRecruiter && (
+            <Tooltip title={activeTab === 'data_quality' ? 'Обучение по контролю данных' : 'Обучение по дашбордам'}>
+              <Button
+                icon={<QuestionCircleOutlined />}
+                onClick={handleOpenTour}
+                data-testid="dashboards-tour-button"
+                data-tour-dash="tour-btn"
+                data-tour-dq="tour-btn"
+                style={{ borderRadius: 6 }}
+              />
+            </Tooltip>
+          )}
           {activeTab !== 'data_quality' && (
             <Tooltip title={isConfigMode ? 'Завершить настройку' : 'Настройка дашбордов'}>
               <Button 
                 icon={<SettingOutlined />}
                 type={isConfigMode ? 'primary' : 'default'}
                 onClick={() => setIsConfigMode(!isConfigMode)}
+                data-tour-dash="config-btn"
                 style={{ borderRadius: 6 }}
               />
             </Tooltip>
@@ -2892,6 +2961,7 @@ export default function DashboardsPage() {
       </div>
 
       <Card
+        data-tour-dash="filters"
         style={{ borderRadius: 10, border: `1px solid ${T.border}`, marginBottom: 16 }}
         bodyStyle={{ padding: '14px 20px' }}
       >
@@ -2920,7 +2990,9 @@ export default function DashboardsPage() {
           <ExcelFilterSelect title="Уровень" allLabel="Все уровни" value={levelIds} onChange={setLevelIds} options={f.levels} isMobile={isMobile} />
           <ExcelFilterSelect title="Адм. руководитель" allLabel="Все руководители" value={adminMgrIds} onChange={setAdminMgrIds} options={f.admin_managers} isMobile={isMobile} style={{ minWidth: isMobile ? 130 : 160 }} />
           <ExcelFilterSelect title="Проект" allLabel="Все проекты" value={projectIds} onChange={setProjectIds} options={f.projects} isMobile={isMobile} />
-          <ExcelFilterSelect title="Рекрутер" allLabel="Все рекрутеры" value={recruiterIds} onChange={setRecruiterIds} options={f.recruiters} isMobile={isMobile} />
+          {!isRecruiter && (
+            <ExcelFilterSelect title="Рекрутер" allLabel="Все рекрутеры" value={recruiterIds} onChange={setRecruiterIds} options={f.recruiters} isMobile={isMobile} />
+          )}
           <ExcelFilterSelect title="ИТ Блок" allLabel="Все блоки" value={blockIds} onChange={setBlockIds} options={f.blocks} isMobile={isMobile} />
           <ExcelFilterSelect title="Статус" allLabel="Все статусы" value={statusIds} onChange={setStatusIds} options={f.statuses} isMobile={isMobile} style={{ minWidth: isMobile ? 120 : 140 }} />
           <ExcelFilterSelect title="Источник найма" allLabel="Все источники" value={sourceIds} onChange={setSourceIds} options={f.sources} isMobile={isMobile} style={{ minWidth: isMobile ? 130 : 150 }} />
@@ -2937,6 +3009,7 @@ export default function DashboardsPage() {
         </div>
       </Card>
 
+      <div data-tour-dash="tabs">
       <Tabs
         className="dashboards-smooth-tabs"
         activeKey={activeTab}
@@ -2947,11 +3020,12 @@ export default function DashboardsPage() {
           { key: 'statuses', label: 'Статусы и загрузка' },
           { key: 'funnel', label: 'Воронка и конверсия' },
           { key: 'analytics', label: 'Сроки и структура' },
-          ...(isSuperAdmin ? [{ key: 'data_quality', label: 'Контроль данных' }] : []),
+          ...(canViewDataQuality ? [{ key: 'data_quality', label: 'Контроль данных' }] : []),
         ]}
       />
+      </div>
 
-      {contentTab === 'data_quality' && isSuperAdmin ? (
+      {contentTab === 'data_quality' && canViewDataQuality ? (
         <DataQualityTab
           filterQueryString={dataQualityFilterString}
           isMobile={isMobile}
@@ -3021,6 +3095,7 @@ export default function DashboardsPage() {
                 }}
               >
                 <div
+                  data-tour-dash={`card-${card.id}`}
                   onDragOver={(e) => isConfigMode && handleDragOver(e, index)}
                   onDrop={(e) => isConfigMode && handleDrop(e, index)}
                   style={{
@@ -3117,6 +3192,22 @@ export default function DashboardsPage() {
         formulaKey={activeFormulaKey}
         onClose={() => setActiveFormulaKey(null)}
       />
+
+      {/* Recruiter Guided Tours */}
+      {isRecruiter && (
+        <>
+          <DashboardsTour
+            user={currentUser}
+            open={dashTourOpen}
+            onClose={() => setDashTourOpen(false)}
+          />
+          <DataQualityTour
+            user={currentUser}
+            open={dqTourOpen}
+            onClose={() => setDqTourOpen(false)}
+          />
+        </>
+      )}
 
     </div>
   );

@@ -119,6 +119,41 @@ const DICT_TYPES = [
   'finalist_rejection_reason',
 ];
 
+const RECRUITER_CLOSED_SAFE_FIELDS = new Set([
+  'block_id',
+  'project_id',
+  'it_role_id',
+  'level_id',
+  'employment_type_id',
+  'replacement_type_id',
+  'ex_employee_name',
+  'feasibility_id',
+  'unit_id',
+  'iqhr_link',
+  'admin_manager_id',
+  'team_lead_text',
+  'candidate_name',
+  'candidate_company',
+  'source_id',
+  'internal_transfer_id',
+  'salary_gross',
+  'city_text',
+  'recommender_name',
+  'offer_rejection_reason',
+  'finalist_rejection_reason',
+]);
+
+const RECRUITER_OPEN_LOCKED_FIELDS = new Set([
+  'status_id',
+  'quantity',
+  'recruiter_id',
+  'open_date',
+  'status_changed_at',
+  'close_date',
+  'offer_rejection_reason',
+  'finalist_rejection_reason',
+]);
+
 const TRACKED_VACANCY_FIELDS = [
   'position_name',
   'status_id',
@@ -145,6 +180,7 @@ const TRACKED_VACANCY_FIELDS = [
   'source_id',
   'internal_transfer_id',
   'salary_gross',
+  'city_text',
   'offer_rejection_reason',
   'finalist_rejection_reason',
 ];
@@ -223,6 +259,8 @@ function NativeVacancyEditDrawer({
   const { token } = theme.useToken();
   const [form] = Form.useForm();
   const currentUser = useMemo(() => tokenStorage.getUser(), []);
+  const isRecruiter = currentUser?.role === 'recruiter';
+  const isAdminOrSuper = currentUser?.role === 'admin' || currentUser?.role === 'superadmin';
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -231,6 +269,7 @@ function NativeVacancyEditDrawer({
   const [candModal, setCandModal] = useState({ open: false, initialEvent: null });
 
   const initialSnapshotRef = useRef({});
+  const [initialSnapshot, setInitialSnapshot] = useState({});
   const watchedStatusId = Form.useWatch('status_id', form);
   const watchedReplacementId = Form.useWatch('replacement_type_id', form);
   const watchedSourceId = Form.useWatch('source_id', form);
@@ -242,6 +281,29 @@ function NativeVacancyEditDrawer({
     });
     return s;
   }, [vacancyIssues]);
+
+  const isVacancyClosed = vacancy?.status?.value === 'Закрыта';
+  const isVacancyTerminalOrHold = ['Закрыта', 'Hold', 'Отмена'].includes(vacancy?.status?.value);
+  const isRecruiterClosedMode = isRecruiter && isVacancyClosed;
+
+  const isFieldDisabled = useCallback(
+    (fieldKey) => {
+      if (isAdminOrSuper) return false;
+      if (!isRecruiter) return true;
+      if (isVacancyClosed) {
+        if (!RECRUITER_CLOSED_SAFE_FIELDS.has(fieldKey)) return true;
+        const initVal = initialSnapshot[fieldKey];
+        const wasEmpty =
+          initVal === null ||
+          initVal === undefined ||
+          initVal === '' ||
+          (fieldKey === 'salary_gross' && Number(initVal) === 0);
+        return !(wasEmpty || flaggedFields.has(fieldKey));
+      }
+      return RECRUITER_OPEN_LOCKED_FIELDS.has(fieldKey);
+    },
+    [isAdminOrSuper, isRecruiter, isVacancyClosed, initialSnapshot, flaggedFields]
+  );
 
   const loadVacancy = useCallback(
     async (vacId) => {
@@ -282,12 +344,15 @@ function NativeVacancyEditDrawer({
           source_id: v.source_id ?? null,
           internal_transfer_id: v.internal_transfer_id ?? null,
           salary_gross: v.salary_gross ?? null,
+          city_text: v.city_text || '',
           offer_rejection_reason: v.offer_rejection_reason || null,
           finalist_rejection_reason: v.finalist_rejection_reason || null,
         };
-        initialSnapshotRef.current = Object.fromEntries(
+        const snapObj = Object.fromEntries(
           TRACKED_VACANCY_FIELDS.map((k) => [k, normalizeFieldVal(k, initVals[k])])
         );
+        initialSnapshotRef.current = snapObj;
+        setInitialSnapshot(snapObj);
         form.setFieldsValue(initVals);
       } catch (err) {
         message.error(err?.response?.data?.detail || 'Не удалось загрузить вакансию');
@@ -311,10 +376,13 @@ function NativeVacancyEditDrawer({
   const handleSave = async () => {
     if (!vacancy) return;
     try {
-      await form.validateFields(['position_name']);
+      if (!isFieldDisabled('position_name')) {
+        await form.validateFields(['position_name']);
+      }
       const vals = form.getFieldsValue(TRACKED_VACANCY_FIELDS);
       const payload = {};
       TRACKED_VACANCY_FIELDS.forEach((k) => {
+        if (isFieldDisabled(k)) return;
         const nextNorm = normalizeFieldVal(k, vals[k]);
         const prevNorm = initialSnapshotRef.current[k] ?? null;
         if (nextNorm !== prevNorm) {
@@ -324,6 +392,9 @@ function NativeVacancyEditDrawer({
       if (Object.keys(payload).length === 0) {
         message.info('Изменений нет');
         return;
+      }
+      if (isAdminOrSuper) {
+        payload.from_data_quality = true;
       }
       setSaving(true);
       await api.patch(`/vacancies/${vacancy.id}`, payload);
@@ -413,7 +484,7 @@ function NativeVacancyEditDrawer({
         }
         extra={
           <Space size={8}>
-            {vacancy && (
+            {vacancy && (isAdminOrSuper || !isVacancyTerminalOrHold) && (
               <Button icon={<FileTextOutlined />} onClick={() => onOpenReport?.(vacancy.id)}>
                 Отчёт
               </Button>
@@ -478,6 +549,23 @@ function NativeVacancyEditDrawer({
               </div>
             )}
 
+            {isRecruiterClosedMode && (
+              <div
+                data-testid="recruiter-closed-mode-banner"
+                style={{
+                  padding: '8px 12px',
+                  marginBottom: 12,
+                  borderRadius: 8,
+                  background: token.colorInfoBg,
+                  border: `1px solid ${token.colorInfoBorder}`,
+                  fontSize: 12.5,
+                  color: token.colorText,
+                }}
+              >
+                Закрытая вакансия: можно заполнить пустые поля и исправить выявленные расхождения. Статус, даты и корректно заполненные поля заблокированы.
+              </div>
+            )}
+
             <Form form={form} layout="vertical">
               <div className="vd-header-block">
                 <Form.Item
@@ -485,7 +573,7 @@ function NativeVacancyEditDrawer({
                   className="vd-title-item"
                   rules={[{ required: true, message: 'Укажите название вакансии' }]}
                 >
-                  <Input className="vd-title-input" placeholder="Название вакансии" />
+                  <Input className="vd-title-input" placeholder="Название вакансии" disabled={isFieldDisabled('position_name')} />
                 </Form.Item>
 
                 <div className="vd-meta-bar">
@@ -496,7 +584,8 @@ function NativeVacancyEditDrawer({
                       style={{ minWidth: 168 }}
                       placeholder="Статус"
                       options={dictOpts('vacancy_status')}
-                      allowClear
+                      allowClear={!isFieldDisabled('status_id')}
+                      disabled={isFieldDisabled('status_id')}
                       optionRender={(option) => (
                         <span className={`vd-status-option ${getVacancyStatusToneClass(option.label)}`}>
                           <span className="vd-status-dot" />
@@ -517,7 +606,7 @@ function NativeVacancyEditDrawer({
                     className={flaggedFields.has('quantity') ? 'vd-row--flagged' : ''}
                     rules={[{ required: true, type: 'number', min: 1, message: 'Минимум 1' }]}
                   >
-                    <InputNumber min={1} precision={0} style={{ width: 92 }} suffix="шт." />
+                    <InputNumber min={1} precision={0} style={{ width: 92 }} suffix="шт." disabled={isFieldDisabled('quantity')} />
                   </Form.Item>
                 </div>
               </div>
@@ -529,42 +618,42 @@ function NativeVacancyEditDrawer({
                     <div className={rowCls('level_id')}>
                       <span className="vd-prop-label">Уровень</span>
                       <Form.Item name="level_id">
-                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('specialist_level')} allowClear />
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('specialist_level')} allowClear={!isFieldDisabled('level_id')} disabled={isFieldDisabled('level_id')} />
                       </Form.Item>
                     </div>
 
                     <div className={rowCls('it_role_id')}>
                       <span className="vd-prop-label">ИТ-роль</span>
                       <Form.Item name="it_role_id">
-                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('it_role')} allowClear showSearch optionFilterProp="label" />
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('it_role')} allowClear={!isFieldDisabled('it_role_id')} showSearch optionFilterProp="label" disabled={isFieldDisabled('it_role_id')} />
                       </Form.Item>
                     </div>
 
                     <div className={rowCls('project_id')}>
                       <span className="vd-prop-label">Проект</span>
                       <Form.Item name="project_id">
-                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('project')} allowClear showSearch optionFilterProp="label" />
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('project')} allowClear={!isFieldDisabled('project_id')} showSearch optionFilterProp="label" disabled={isFieldDisabled('project_id')} />
                       </Form.Item>
                     </div>
 
                     <div className={rowCls('block_id')}>
                       <span className="vd-prop-label">Блок</span>
                       <Form.Item name="block_id">
-                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('block')} allowClear showSearch optionFilterProp="label" />
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('block')} allowClear={!isFieldDisabled('block_id')} showSearch optionFilterProp="label" disabled={isFieldDisabled('block_id')} />
                       </Form.Item>
                     </div>
 
                     <div className={rowCls('employment_type_id')}>
                       <span className="vd-prop-label">Вид занятости</span>
                       <Form.Item name="employment_type_id">
-                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('employment_type')} allowClear />
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('employment_type')} allowClear={!isFieldDisabled('employment_type_id')} disabled={isFieldDisabled('employment_type_id')} />
                       </Form.Item>
                     </div>
 
                     <div className={rowCls('replacement_type_id')}>
                       <span className="vd-prop-label">Новая / замена</span>
                       <Form.Item name="replacement_type_id">
-                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('replacement_type')} allowClear />
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('replacement_type')} allowClear={!isFieldDisabled('replacement_type_id')} disabled={isFieldDisabled('replacement_type_id')} />
                       </Form.Item>
                     </div>
 
@@ -572,7 +661,7 @@ function NativeVacancyEditDrawer({
                       <div className={rowCls('ex_employee_name')}>
                         <span className="vd-prop-label">Бывший сотр.</span>
                         <Form.Item name="ex_employee_name">
-                          <Input placeholder="ФИО бывшего сотрудника" allowClear />
+                          <Input placeholder="ФИО бывшего сотрудника" allowClear={!isFieldDisabled('ex_employee_name')} disabled={isFieldDisabled('ex_employee_name')} />
                         </Form.Item>
                       </div>
                     )}
@@ -580,21 +669,21 @@ function NativeVacancyEditDrawer({
                     <div className={rowCls('feasibility_id')}>
                       <span className="vd-prop-label">ТЭО проекта</span>
                       <Form.Item name="feasibility_id">
-                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('feasibility')} allowClear showSearch optionFilterProp="label" />
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('feasibility')} allowClear={!isFieldDisabled('feasibility_id')} showSearch optionFilterProp="label" disabled={isFieldDisabled('feasibility_id')} />
                       </Form.Item>
                     </div>
 
                     <div className={rowCls('unit_id')}>
                       <span className="vd-prop-label">ID ШЕ</span>
                       <Form.Item name="unit_id">
-                        <Input placeholder="Не указан" />
+                        <Input placeholder="Не указан" disabled={isFieldDisabled('unit_id')} />
                       </Form.Item>
                     </div>
 
                     <div className={rowCls('iqhr_link')}>
                       <span className="vd-prop-label">Ссылка IQHR</span>
                       <Form.Item name="iqhr_link">
-                        <Input placeholder="Ссылка или «нет»" />
+                        <Input placeholder="Ссылка или «нет»" disabled={isFieldDisabled('iqhr_link')} />
                       </Form.Item>
                     </div>
                   </div>
@@ -606,28 +695,28 @@ function NativeVacancyEditDrawer({
                     <div className={rowCls('admin_manager_id')}>
                       <span className="vd-prop-label">Адм. руководитель</span>
                       <Form.Item name="admin_manager_id">
-                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('admin_manager')} allowClear showSearch optionFilterProp="label" />
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('admin_manager')} allowClear={!isFieldDisabled('admin_manager_id')} showSearch optionFilterProp="label" disabled={isFieldDisabled('admin_manager_id')} />
                       </Form.Item>
                     </div>
 
                     <div className={rowCls('team_lead_text')}>
                       <span className="vd-prop-label">Тимлид</span>
                       <Form.Item name="team_lead_text">
-                        <Input placeholder="ФИО тимлида" />
+                        <Input placeholder="ФИО тимлида" disabled={isFieldDisabled('team_lead_text')} />
                       </Form.Item>
                     </div>
 
                     <div className={rowCls('recruiter_id')}>
                       <span className="vd-prop-label">Рекрутер</span>
                       <Form.Item name="recruiter_id">
-                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={userOpts} allowClear showSearch optionFilterProp="label" />
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={userOpts} allowClear={!isFieldDisabled('recruiter_id')} showSearch optionFilterProp="label" disabled={isFieldDisabled('recruiter_id')} />
                       </Form.Item>
                     </div>
 
                     <div className={rowCls('co_recruiter_id')}>
                       <span className="vd-prop-label">Доп. рекрутер</span>
                       <Form.Item name="co_recruiter_id">
-                        <Select popupMatchSelectWidth={false} placeholder="Не указан" options={userOpts} allowClear showSearch optionFilterProp="label" />
+                        <Select popupMatchSelectWidth={false} placeholder="Не указан" options={userOpts} allowClear={!isFieldDisabled('co_recruiter_id')} showSearch optionFilterProp="label" disabled={isFieldDisabled('co_recruiter_id')} />
                       </Form.Item>
                     </div>
                   </div>
@@ -637,21 +726,21 @@ function NativeVacancyEditDrawer({
                       <div className={rowCls('open_date')}>
                         <span className="vd-prop-label">Дата открытия</span>
                         <Form.Item name="open_date">
-                          <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" />
+                          <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" disabled={isFieldDisabled('open_date')} />
                         </Form.Item>
                       </div>
 
                       <div className={rowCls('status_changed_at')}>
                         <span className="vd-prop-label">Дата изм. статуса</span>
                         <Form.Item name="status_changed_at">
-                          <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" placeholder="Авто" />
+                          <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" placeholder="Авто" disabled={isFieldDisabled('status_changed_at')} />
                         </Form.Item>
                       </div>
 
                       <div className={rowCls('close_date')}>
                         <span className="vd-prop-label">Дата закрытия</span>
                         <Form.Item name="close_date">
-                          <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" />
+                          <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" disabled={isFieldDisabled('close_date')} />
                         </Form.Item>
                       </div>
                     </div>
@@ -682,41 +771,50 @@ function NativeVacancyEditDrawer({
                       </Tag>
                     )}
                   </div>
-                  <Button
-                    size="small"
-                    icon={<PlusOutlined style={{ fontSize: 11 }} />}
-                    onClick={() => setCandModal({ open: true, initialEvent: null })}
-                  >
-                    Добавить кандидата
-                  </Button>
+                  {(isAdminOrSuper || !isVacancyTerminalOrHold) && (
+                    <Button
+                      size="small"
+                      icon={<PlusOutlined style={{ fontSize: 11 }} />}
+                      onClick={() => setCandModal({ open: true, initialEvent: null })}
+                    >
+                      Добавить кандидата
+                    </Button>
+                  )}
                 </div>
 
                 <div className="vd-finalist-grid">
                   <div className={rowCls('candidate_name', 'vd-finalist-row vd-finalist-row--edit')}>
                     <span className="vd-prop-label">ФИО кандидата</span>
                     <Form.Item name="candidate_name">
-                      <Input placeholder="Не указано" allowClear />
+                      <Input placeholder="Не указано" allowClear={!isFieldDisabled('candidate_name')} disabled={isFieldDisabled('candidate_name')} />
                     </Form.Item>
                   </div>
 
                   <div className={rowCls('source_id', 'vd-finalist-row vd-finalist-row--edit')}>
                     <span className="vd-prop-label">Источник найма</span>
                     <Form.Item name="source_id">
-                      <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('source')} allowClear showSearch optionFilterProp="label" />
+                      <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('source')} allowClear={!isFieldDisabled('source_id')} showSearch optionFilterProp="label" disabled={isFieldDisabled('source_id')} />
                     </Form.Item>
                   </div>
 
                   <div className={rowCls('salary_gross', 'vd-finalist-row vd-finalist-row--edit')}>
                     <span className="vd-prop-label">Доход (Gross), ₽</span>
                     <Form.Item name="salary_gross">
-                      <InputNumber min={0} step={10000} style={{ width: '100%' }} placeholder="Не указан" />
+                      <InputNumber min={0} step={10000} style={{ width: '100%' }} placeholder="Не указан" disabled={isFieldDisabled('salary_gross')} />
                     </Form.Item>
                   </div>
 
                   <div className={rowCls('candidate_company', 'vd-finalist-row vd-finalist-row--edit')}>
                     <span className="vd-prop-label">Компания</span>
                     <Form.Item name="candidate_company">
-                      <Input placeholder="Не указана" allowClear />
+                      <Input placeholder="Не указана" allowClear={!isFieldDisabled('candidate_company')} disabled={isFieldDisabled('candidate_company')} />
+                    </Form.Item>
+                  </div>
+
+                  <div className={rowCls('city_text', 'vd-finalist-row vd-finalist-row--edit')}>
+                    <span className="vd-prop-label">Город</span>
+                    <Form.Item name="city_text">
+                      <Input placeholder="Не указан" allowClear={!isFieldDisabled('city_text')} disabled={isFieldDisabled('city_text')} />
                     </Form.Item>
                   </div>
 
@@ -724,7 +822,7 @@ function NativeVacancyEditDrawer({
                     <div className={rowCls('internal_transfer_id', 'vd-finalist-row vd-finalist-row--edit')}>
                       <span className="vd-prop-label">Внутр. перевод</span>
                       <Form.Item name="internal_transfer_id">
-                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('internal_transfer')} allowClear />
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictOpts('internal_transfer')} allowClear={!isFieldDisabled('internal_transfer_id')} disabled={isFieldDisabled('internal_transfer_id')} />
                       </Form.Item>
                     </div>
                   )}
@@ -733,7 +831,7 @@ function NativeVacancyEditDrawer({
                     <div className={rowCls('offer_rejection_reason', 'vd-finalist-row vd-finalist-row--edit')}>
                       <span className="vd-prop-label">Отказ от оффера</span>
                       <Form.Item name="offer_rejection_reason">
-                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictValOpts('offer_rejection_reason')} allowClear showSearch optionFilterProp="label" />
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictValOpts('offer_rejection_reason')} allowClear={!isFieldDisabled('offer_rejection_reason')} showSearch optionFilterProp="label" disabled={isFieldDisabled('offer_rejection_reason')} />
                       </Form.Item>
                     </div>
                   )}
@@ -742,7 +840,7 @@ function NativeVacancyEditDrawer({
                     <div className={rowCls('finalist_rejection_reason', 'vd-finalist-row vd-finalist-row--edit')}>
                       <span className="vd-prop-label">Отказ финалисту</span>
                       <Form.Item name="finalist_rejection_reason">
-                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictValOpts('finalist_rejection_reason')} allowClear showSearch optionFilterProp="label" />
+                        <Select popupMatchSelectWidth={false} placeholder="Выберите" options={dictValOpts('finalist_rejection_reason')} allowClear={!isFieldDisabled('finalist_rejection_reason')} showSearch optionFilterProp="label" disabled={isFieldDisabled('finalist_rejection_reason')} />
                       </Form.Item>
                     </div>
                   )}
@@ -761,16 +859,17 @@ function NativeVacancyEditDrawer({
                         ]
                           .filter(Boolean)
                           .join(' · ');
+                        const canOpenEv = isAdminOrSuper || !isVacancyTerminalOrHold;
                         return (
                           <div
                             key={ev.id}
-                            role="button"
-                            tabIndex={0}
+                            role={canOpenEv ? 'button' : undefined}
+                            tabIndex={canOpenEv ? 0 : undefined}
                             className="vd-other-candidate-item"
-                            style={{ cursor: 'pointer' }}
-                            onClick={() => setCandModal({ open: true, initialEvent: ev })}
+                            style={{ cursor: canOpenEv ? 'pointer' : 'default' }}
+                            onClick={() => canOpenEv && setCandModal({ open: true, initialEvent: ev })}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
+                              if (canOpenEv && (e.key === 'Enter' || e.key === ' ')) {
                                 e.preventDefault();
                                 setCandModal({ open: true, initialEvent: ev });
                               }
@@ -786,7 +885,7 @@ function NativeVacancyEditDrawer({
                               <Tag color={getStageTagColor(ev.stage)} style={{ margin: 0, border: 'none', fontSize: 11 }}>
                                 {ev.stage}
                               </Tag>
-                              <EditOutlined style={{ fontSize: 12, color: token.colorTextTertiary }} />
+                              {canOpenEv && <EditOutlined style={{ fontSize: 12, color: token.colorTextTertiary }} />}
                             </Space>
                           </div>
                         );
@@ -1295,6 +1394,9 @@ function NativeReportEditModal({
 const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, isMobile, onDataChanged }) {
   const { isDarkMode } = useContext(ThemeContext);
   const { token } = theme.useToken();
+  const currentUser = useMemo(() => tokenStorage.getUser(), []);
+  const isRecruiter = currentUser?.role === 'recruiter';
+  const isAdminOrSuper = currentUser?.role === 'admin' || currentUser?.role === 'superadmin';
 
   const [categoryFilter, setCategoryFilter] = useState(null); // null = all, or 'critical' | 'metrics' | 'missing'
   const [hideClean, setHideClean] = useState(true);
@@ -1432,6 +1534,10 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
   };
 
   const allChecks = useMemo(() => data?.checks || [], [data]);
+  const visibleCategories = useMemo(
+    () => CATEGORY_META.filter((cat) => allChecks.some((c) => c.category === cat.key)),
+    [allChecks]
+  );
 
   const leftPaneChecks = useMemo(() => {
     const filtered = allChecks.filter((chk) => {
@@ -1564,30 +1670,37 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
         width: ACTIONS_COL_WIDTH,
         align: 'center',
         resizable: false,
-        render: (_, rec) => (
-          <Space size={4}>
-            <Tooltip title="Редактировать вакансию">
-              <Button
-                type="text"
-                size="small"
-                icon={<EditOutlined />}
-                style={{ color: isReportPrimary ? token.colorTextSecondary : '#1677ff' }}
-                onClick={() => openVacancyEditor(rec.id)}
-                data-dq-action="vacancy"
-              />
-            </Tooltip>
-            <Tooltip title="Редактировать отчёт и финалистов">
-              <Button
-                type="text"
-                size="small"
-                icon={<FileTextOutlined />}
-                style={{ color: isReportPrimary ? '#1677ff' : token.colorTextSecondary }}
-                onClick={() => openReportEditor(rec.id)}
-                data-dq-action="report"
-              />
-            </Tooltip>
-          </Space>
-        ),
+        render: (_, rec) => {
+          const canEditReport =
+            isAdminOrSuper ||
+            (rec.status !== 'Закрыта' && rec.status !== 'Hold' && rec.status !== 'Отмена');
+          return (
+            <Space size={4}>
+              <Tooltip title={isRecruiter && rec.status === 'Закрыта' ? 'Дозаполнить вакансию' : 'Редактировать вакансию'}>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<EditOutlined />}
+                  style={{ color: isReportPrimary && canEditReport ? token.colorTextSecondary : '#1677ff' }}
+                  onClick={() => openVacancyEditor(rec.id)}
+                  data-dq-action="vacancy"
+                />
+              </Tooltip>
+              {canEditReport && (
+                <Tooltip title="Редактировать отчёт и финалистов">
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<FileTextOutlined />}
+                    style={{ color: isReportPrimary ? '#1677ff' : token.colorTextSecondary }}
+                    onClick={() => openReportEditor(rec.id)}
+                    data-dq-action="report"
+                  />
+                </Tooltip>
+              )}
+            </Space>
+          );
+        },
       },
       {
         title: 'ID',
@@ -1691,7 +1804,9 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
     colWidths,
     effectiveDetailWidth,
     handleResizeColumn,
+    isAdminOrSuper,
     isMobile,
+    isRecruiter,
     isReportPrimary,
     openVacancyEditor,
     openReportEditor,
@@ -1770,6 +1885,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {/* Top Panel: Clean underline category tabs + borderless readable checks list */}
       <div
+        data-tour-dq="checks-panel"
         style={{
           background: cardBg,
           border: `1px solid ${borderColor}`,
@@ -1779,6 +1895,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
       >
         {/* Underline tab strip */}
         <div
+          data-tour-dq="categories"
           style={{
             padding: '0 16px',
             borderBottom: checksCollapsed ? 'none' : `1px solid ${borderColor}`,
@@ -1802,7 +1919,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
               </span>
             </button>
 
-            {CATEGORY_META.map((cat) => {
+            {visibleCategories.map((cat) => {
               const cnt = summary.by_category?.[cat.key] ?? 0;
               const active = categoryFilter === cat.key;
               const accent = isDarkMode ? cat.accentDark : cat.accentLight;
@@ -1910,6 +2027,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
 
       {/* Main Full-Width Native RMS Bordered Table */}
       <div
+        data-tour-dq="table"
         style={{
           width: '100%',
           background: cardBg,
@@ -1963,6 +2081,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
                   </Button>
                 )}
                 <Input
+                  data-tour-dq="search"
                   size="small"
                   allowClear
                   prefix={<SearchOutlined style={{ color: token.colorTextTertiary }} />}

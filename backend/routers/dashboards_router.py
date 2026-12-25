@@ -1122,15 +1122,17 @@ async def get_dashboard_metrics(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if current_user.role not in (UserRole.ADMIN, UserRole.SUPERADMIN):
+    if current_user.role not in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.RECRUITER):
         raise HTTPException(
             status_code=403,
-            detail="Доступ к дашбордам разрешен только администраторам и супер-администраторам",
+            detail="Недостаточно прав для просмотра дашбордов",
         )
+
+    is_recruiter = current_user.role == UserRole.RECRUITER
 
     flt = _parse_dashboard_filters(
         start_date, end_date, it_role_ids, level_ids, admin_manager_ids,
-        project_ids, recruiter_ids, block_ids, status_ids, vacancy_ids,
+        project_ids, None if is_recruiter else recruiter_ids, block_ids, status_ids, vacancy_ids,
         block_id, project_id, source_ids, replacement_type_ids, employment_type_ids,
     )
     dt_start = flt["dt_start"]
@@ -1176,6 +1178,12 @@ async def get_dashboard_metrics(
             Vacancy.offer_accepted_cnt,
         )
     )).all()
+
+    if is_recruiter:
+        all_vacs = [
+            v for v in all_vacs
+            if v.recruiter_id == current_user.id or v.co_recruiter_id == current_user.id
+        ]
 
     all_pk_strs = {str(v.id) for v in all_vacs}
     hold_intervals = await _load_hold_intervals(db)
@@ -1426,10 +1434,11 @@ async def get_dashboard_metrics(
     # Chart 8 & Recruiter load matrix:
     # Единственный блок, где учитываются основной + доп. рекрутер + замещающий (делегирование)
     vacs_for_recruiter_load = [v for v in all_vacs if matches_filters(v, "recruiter")]
+    effective_load_recruiters = [current_user.id] if is_recruiter else f_recruiters
     recruiter_load: dict = defaultdict(int)
     for v in vacs_for_recruiter_load:
         for uid in _get_vacancy_recruiter_ids(v, active_delegations):
-            if f_recruiters and uid not in f_recruiters:
+            if effective_load_recruiters and uid not in effective_load_recruiters:
                 continue
             name = user_name_map.get(uid, f"ID {uid}")
             recruiter_load[name] += 1
@@ -1444,11 +1453,16 @@ async def get_dashboard_metrics(
         status_map,
         eff_status_fn=get_effective_status,
         active_delegations=active_delegations,
-        f_recruiters=f_recruiters,
+        f_recruiters=effective_load_recruiters,
     )
 
+    vacs_for_closed_by_rec = (
+        [v for v in vacs if v.recruiter_id == current_user.id]
+        if is_recruiter
+        else vacs
+    )
     chart_closed_by_recruiter = _calculate_closed_by_recruiter(
-        vacs,
+        vacs_for_closed_by_rec,
         user_name_map,
         eff_status_fn=get_effective_status,
         dt_start=dt_start,
@@ -1759,8 +1773,8 @@ async def get_dashboard_metrics(
     filter_it_roles          = _opts(it_role_map, avail_it_roles, include_unspecified=has_empty_it_roles)
     filter_levels            = _opts(level_map, avail_levels, include_unspecified=has_empty_levels)
     filter_admin_managers    = _opts(admin_mgr_map, avail_admin_mgrs, include_unspecified=has_empty_admin_mgrs)
-    filter_recruiters        = [r for r in recruiters_opts if r["id"] in avail_recruiters]
-    if has_empty_recruiters:
+    filter_recruiters        = [] if is_recruiter else [r for r in recruiters_opts if r["id"] in avail_recruiters]
+    if not is_recruiter and has_empty_recruiters:
         filter_recruiters.append({"id": UNSPECIFIED_ID, "value": UNSPECIFIED_LABEL})
     filter_statuses          = _opts(status_map, avail_statuses)
     filter_sources           = _opts(source_map, avail_sources, include_unspecified=has_empty_sources)
@@ -1782,26 +1796,28 @@ async def get_dashboard_metrics(
     filter_vacancies = sorted(vac_items, key=_vac_sort_key)
     filter_vacancies = [{"id": x["id"], "value": x["value"]} for x in filter_vacancies]
 
-    # График «Вакансии по статусам для Ивахина А»
-    # Использует единый набор нестатичных фильтров + месячную оценку статуса + allowed_status_names
-    ivakhin_vacs = [
-        v for v in all_vacs
-        if (v.quantity != 0.001) and
-        (not f_vac_tokens or _matches_vac_tokens(v, f_vac_tokens, all_pk_strs)) and
-        _matches_id_filter(v.it_role_id, f_it_roles) and
-        _matches_id_filter(v.level_id, f_levels) and
-        _matches_id_filter(v.admin_manager_id, f_admin_mgrs) and
-        _matches_id_filter(v.project_id, f_projects) and
-        _matches_id_filter(v.recruiter_id, f_recruiters) and
-        _matches_id_filter(v.block_id, f_blocks) and
-        _matches_id_filter(v.source_id, f_sources) and
-        _matches_id_filter(v.replacement_type_id, f_replacement_types) and
-        _matches_id_filter(v.employment_type_id, f_employment_types)
-    ]
-    chart_ivakhin_statuses = _calculate_ivakhin_statuses(
-        ivakhin_vacs, block_map, status_map, hold_intervals, dt_start, dt_end,
-        allowed_status_names=allowed_status_names,
-    )
+    # График «Вакансии по статусам для Ивахина А» (рекрутерам не нужен и не отдаётся)
+    if is_recruiter:
+        chart_ivakhin_statuses = []
+    else:
+        ivakhin_vacs = [
+            v for v in all_vacs
+            if (v.quantity != 0.001) and
+            (not f_vac_tokens or _matches_vac_tokens(v, f_vac_tokens, all_pk_strs)) and
+            _matches_id_filter(v.it_role_id, f_it_roles) and
+            _matches_id_filter(v.level_id, f_levels) and
+            _matches_id_filter(v.admin_manager_id, f_admin_mgrs) and
+            _matches_id_filter(v.project_id, f_projects) and
+            _matches_id_filter(v.recruiter_id, f_recruiters) and
+            _matches_id_filter(v.block_id, f_blocks) and
+            _matches_id_filter(v.source_id, f_sources) and
+            _matches_id_filter(v.replacement_type_id, f_replacement_types) and
+            _matches_id_filter(v.employment_type_id, f_employment_types)
+        ]
+        chart_ivakhin_statuses = _calculate_ivakhin_statuses(
+            ivakhin_vacs, block_map, status_map, hold_intervals, dt_start, dt_end,
+            allowed_status_names=allowed_status_names,
+        )
 
     return {
         "chart1_source":           chart1,
@@ -1860,15 +1876,17 @@ async def export_recruiter_load(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if current_user.role not in (UserRole.ADMIN, UserRole.SUPERADMIN):
+    if current_user.role not in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.RECRUITER):
         raise HTTPException(
             status_code=403,
-            detail="Доступ к дашбордам разрешен только администраторам и супер-администраторам",
+            detail="Недостаточно прав для выгрузки отчёта",
         )
+
+    is_recruiter = current_user.role == UserRole.RECRUITER
 
     flt = _parse_dashboard_filters(
         start_date, end_date, it_role_ids, level_ids, admin_manager_ids,
-        project_ids, recruiter_ids, block_ids, status_ids, vacancy_ids,
+        project_ids, None if is_recruiter else recruiter_ids, block_ids, status_ids, vacancy_ids,
         block_id, project_id, source_ids, replacement_type_ids, employment_type_ids,
     )
     dt_start, dt_end = flt["dt_start"], flt["dt_end"]
@@ -1876,7 +1894,7 @@ async def export_recruiter_load(
     f_levels = flt["f_levels"]
     f_admin_mgrs = flt["f_admin_mgrs"]
     f_projects = flt["f_projects"]
-    f_recruiters = flt["f_recruiters"]
+    f_recruiters = [current_user.id] if is_recruiter else flt["f_recruiters"]
     f_blocks = flt["f_blocks"]
     f_statuses = flt["f_statuses"]
     f_sources = flt["f_sources"]
@@ -1897,6 +1915,11 @@ async def export_recruiter_load(
             Vacancy.status_changed_at, Vacancy.quantity,
         )
     )).all()
+    if is_recruiter:
+        all_vacs = [
+            v for v in all_vacs
+            if v.recruiter_id == current_user.id or v.co_recruiter_id == current_user.id
+        ]
 
     cutoff_date = dt_end or _local_today()
     active_delegations = await _load_active_delegations(db, cutoff_date)
@@ -2059,15 +2082,17 @@ async def export_closed_by_recruiter(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if current_user.role not in (UserRole.ADMIN, UserRole.SUPERADMIN):
+    if current_user.role not in (UserRole.ADMIN, UserRole.SUPERADMIN, UserRole.RECRUITER):
         raise HTTPException(
             status_code=403,
-            detail="Доступ к дашбордам разрешен только администраторам и супер-администраторам",
+            detail="Недостаточно прав для выгрузки отчёта",
         )
+
+    is_recruiter = current_user.role == UserRole.RECRUITER
 
     flt = _parse_dashboard_filters(
         start_date, end_date, it_role_ids, level_ids, admin_manager_ids,
-        project_ids, recruiter_ids, block_ids, status_ids, vacancy_ids,
+        project_ids, None if is_recruiter else recruiter_ids, block_ids, status_ids, vacancy_ids,
         block_id, project_id, source_ids, replacement_type_ids, employment_type_ids,
     )
     dt_start, dt_end = flt["dt_start"], flt["dt_end"]
@@ -2075,7 +2100,7 @@ async def export_closed_by_recruiter(
     f_levels = flt["f_levels"]
     f_admin_mgrs = flt["f_admin_mgrs"]
     f_projects = flt["f_projects"]
-    f_recruiters = flt["f_recruiters"]
+    f_recruiters = [current_user.id] if is_recruiter else flt["f_recruiters"]
     f_blocks = flt["f_blocks"]
     f_statuses = flt["f_statuses"]
     f_sources = flt["f_sources"]
@@ -2098,6 +2123,8 @@ async def export_closed_by_recruiter(
             Vacancy.status_changed_at, Vacancy.quantity,
         )
     )).all()
+    if is_recruiter:
+        all_vacs = [v for v in all_vacs if v.recruiter_id == current_user.id]
 
     cutoff_date = dt_end or _local_today()
     active_delegations = await _load_active_delegations(db, cutoff_date)
@@ -2167,16 +2194,22 @@ async def get_dashboard_data_quality(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if current_user.role != UserRole.SUPERADMIN:
+    if current_user.role not in (UserRole.SUPERADMIN, UserRole.ADMIN, UserRole.RECRUITER):
         raise HTTPException(
             status_code=403,
-            detail="Доступ к контролю данных разрешен только суперадминистраторам",
+            detail="Недостаточно прав для доступа к контролю данных",
         )
 
+    is_recruiter = current_user.role == UserRole.RECRUITER
     flt = _parse_dashboard_filters(
         start_date, end_date, it_role_ids, level_ids, admin_manager_ids,
-        project_ids, recruiter_ids, block_ids, status_ids, vacancy_ids,
+        project_ids, None if is_recruiter else recruiter_ids, block_ids, status_ids, vacancy_ids,
         block_id, project_id, source_ids, replacement_type_ids, employment_type_ids,
     )
     from services.data_quality_service import run_data_quality_checks
-    return await run_data_quality_checks(db, flt)
+    return await run_data_quality_checks(
+        db,
+        flt,
+        recruiter_scope_id=current_user.id if is_recruiter else None,
+        recruiter_mode=is_recruiter,
+    )

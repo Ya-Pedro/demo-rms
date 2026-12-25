@@ -1,9 +1,9 @@
 """
-Полный сквозной (E2E) тест всей системы RMS v0.6.2 с нуля (из пустой БД).
+Полный сквозной (E2E) тест всей системы RMS v0.6.3 с нуля (из пустой БД).
 
 Покрывает все 3 роли (recruiter, admin, superadmin) с реальной JWT-авторизацией
 и все разделы системы:
-1. Версия v0.6.2 (/api, /api/version, /api/health) + Auth / Refresh / 2FA / Logout.
+1. Версия v0.6.3 (/api, /api/version, /api/health) + Auth / Refresh / 2FA / Logout.
 2. Пользователи (/api/users): CRUD, RBAC, смена/сброс пароля, завершение туров.
 3. Справочники (/api/dictionaries): все 15 типов, RBAC, защита используемых значений (409),
    мгновенное распространение в вакансии, события и дашборды (сброс кэша).
@@ -152,12 +152,12 @@ async def test_entire_rms_system_from_zero_all_roles_and_modules(full_system_ctx
     sf = full_system_ctx["session_factory"]
 
     # =========================================================================
-    # 1. VERSION v0.6.2 & HEALTH ENDPOINTS
+    # 1. VERSION v0.6.3 & HEALTH ENDPOINTS
     # =========================================================================
     for ep in ("/api", "/api/version", "/api/health"):
         r = await client.get(ep)
         assert r.status_code == 200, f"{ep} -> {r.status_code}"
-        assert r.json()["version"] == "v0.6.2", f"{ep} returned {r.json()}"
+        assert r.json()["version"] == "v0.6.3", f"{ep} returned {r.json()}"
 
     # =========================================================================
     # 2. AUTH, REAL JWT LOGIN, USERS CRUD, RBAC, 2FA, REFRESH, TOURS
@@ -1039,10 +1039,12 @@ async def test_entire_rms_system_from_zero_all_roles_and_modules(full_system_ctx
     # =========================================================================
     # 7. DASHBOARDS TAB: RBAC, 100% FILTER PARITY WITH VACANCIES, EVERY CHART
     # =========================================================================
-    # Recruiter blocked (403)
-    assert (await client.get("/api/dashboards/metrics", headers=_auth_hdr(rec_a_tok))).status_code == 403
-    assert (await client.get("/api/dashboards/export/recruiter-load", headers=_auth_hdr(rec_a_tok))).status_code == 403
-    assert (await client.get("/api/dashboards/export/closed-by-recruiter", headers=_auth_hdr(rec_a_tok))).status_code == 403
+    # Recruiter sees own dashboards (without Ivakhin chart/export)
+    r_rec_dash = await client.get("/api/dashboards/metrics", headers=_auth_hdr(rec_a_tok))
+    assert r_rec_dash.status_code == 200
+    assert r_rec_dash.json()["chart_ivakhin_statuses"] == []
+    assert (await client.get("/api/dashboards/export/recruiter-load", headers=_auth_hdr(rec_a_tok))).status_code == 200
+    assert (await client.get("/api/dashboards/export/closed-by-recruiter", headers=_auth_hdr(rec_a_tok))).status_code == 200
     assert (await client.get("/api/dashboards/export/ivakhin-statuses", headers=_auth_hdr(rec_a_tok))).status_code == 403
 
     # Test Fix A (dictionary cache invalidation): fetch metrics, add NEW finalist rejection reason -> immediately visible!
@@ -1348,7 +1350,7 @@ async def test_entire_rms_system_from_zero_all_roles_and_modules(full_system_ctx
 async def _run_standalone():
     async with _create_full_system_ctx() as ctx:
         await test_entire_rms_system_from_zero_all_roles_and_modules(ctx)
-    print("FULL SYSTEM E2E v0.6.2 (ALL ROLES, ALL TABS, ALL FILTERS & PARITY) PASSED 100%!")
+    print("FULL SYSTEM E2E v0.6.3 (ALL ROLES, ALL TABS, ALL FILTERS & PARITY) PASSED 100%!")
 
 
 if __name__ == "__main__":

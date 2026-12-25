@@ -1031,12 +1031,19 @@ const DashboardPage = () => {
       
       const [year, week] = values.week_period.split('-').map(Number);
 
-      // offer_made, offer_accepted и offer_rejection_reason рассчитываются автоматически из финалистов
+      // offer_made и offer_accepted рассчитываются автоматически из финалистов;
+      // администратор и суперадминистратор могут скорректировать их вручную (например, убрать задвоение)
       const payload = {
         resumes_sent: values.resumes_sent || 0,
         candidates_agreed: values.candidates_agreed || 0,
         interviews_planned: values.interviews_planned || 0,
         interviews_conducted: values.interviews_conducted || 0,
+        ...(isAdmin
+          ? {
+              offer_made: values.offer_made ?? 0,
+              offer_accepted: values.offer_accepted ?? 0,
+            }
+          : {}),
       };
 
       if (editingReportId) {
@@ -1267,17 +1274,33 @@ const DashboardPage = () => {
 
                     <Form.Item
                       name="offer_made"
-                      label={<span style={{ fontSize: 13 }}>Оффер сделан</span>}
+                      label={
+                        isAdmin ? (
+                          <Tooltip title="Обычно считается автоматически из финалистов; администратор может скорректировать вручную">
+                            <span style={{ fontSize: 13 }}>Оффер сделан</span>
+                          </Tooltip>
+                        ) : (
+                          <span style={{ fontSize: 13 }}>Оффер сделан</span>
+                        )
+                      }
                       style={{ marginBottom: 0 }}
                     >
-                      <InputNumber min={0} disabled style={{ width: '100%' }} data-testid="report-offer-made" />
+                      <InputNumber min={0} disabled={!isAdmin || !isReportEditable} style={{ width: '100%' }} data-testid="report-offer-made" />
                     </Form.Item>
                     <Form.Item
                       name="offer_accepted"
-                      label={<span style={{ fontSize: 13 }}>Оффер принят</span>}
+                      label={
+                        isAdmin ? (
+                          <Tooltip title="Обычно считается автоматически из финалистов; администратор может скорректировать вручную">
+                            <span style={{ fontSize: 13 }}>Оффер принят</span>
+                          </Tooltip>
+                        ) : (
+                          <span style={{ fontSize: 13 }}>Оффер принят</span>
+                        )
+                      }
                       style={{ marginBottom: 0 }}
                     >
-                      <InputNumber min={0} disabled style={{ width: '100%' }} data-testid="report-offer-accepted" />
+                      <InputNumber min={0} disabled={!isAdmin || !isReportEditable} style={{ width: '100%' }} data-testid="report-offer-accepted" />
                     </Form.Item>
                   </div>
                 </div>
