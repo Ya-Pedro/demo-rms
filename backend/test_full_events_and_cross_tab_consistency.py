@@ -296,8 +296,11 @@ async def test_cross_tab_numbers_and_sync_all_roles(cross_ctx):
         assert r1_row["total_offer_made"] == 2
         assert r1_row["total_offer_accepted"] == 1
 
-    # Dashboard consistency for admin & superadmin (recruiters get 403 on dashboards)
-    assert (await client.get("/api/dashboards/metrics", headers=_hdr(3))).status_code == 403
+    # Dashboard consistency for admin, superadmin & recruiter (recruiter sees own scope, no Ivakhin chart)
+    rec_dash = await client.get("/api/dashboards/metrics", headers=_hdr(3))
+    assert rec_dash.status_code == 200
+    assert rec_dash.json()["chart_ivakhin_statuses"] == []
+    assert (await client.get("/api/dashboards/export/ivakhin-statuses", headers=_hdr(3))).status_code == 403
     for uid in (1, 2):
         dash_resp = await client.get("/api/dashboards/metrics", headers=_hdr(uid))
         assert dash_resp.status_code == 200

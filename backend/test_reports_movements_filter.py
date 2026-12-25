@@ -975,7 +975,8 @@ async def test_e2e_historical_snapshots_multi_candidates_rollbacks_rejections_an
             assert v5_back["offer_accepted_cnt"] == 0
             assert v5_back["close_date"] is None
 
-            # Снова закрываем, а затем откатываем в Отказ финалисту (по ТЗ: offer_made=1 ОСТАЁТСЯ, offer_accepted=0!)
+            # Снова закрываем: рекрутер уже не может откатывать закрытую вакансию (403), откат делает SA/админ
+            # (по ТЗ: offer_made=1 ОСТАЁТСЯ, offer_accepted=0!)
             assert (await client.patch(f"/api/events/candidates/{ev_maria['id']}", json={
                 "stage": "Закрыта",
                 "report_week_number": w0_wk,
@@ -986,7 +987,13 @@ async def test_e2e_historical_snapshots_multi_candidates_rollbacks_rejections_an
                 "offer_rejection_reason": "Отмена потребности",
                 "report_week_number": w0_wk,
                 "report_year": w0_yr,
-            }, headers=rec_hdr)).status_code == 200
+            }, headers=rec_hdr)).status_code == 403
+            assert (await client.patch(f"/api/events/candidates/{ev_maria['id']}", json={
+                "stage": "Отказ финалисту",
+                "offer_rejection_reason": "Отмена потребности",
+                "report_week_number": w0_wk,
+                "report_year": w0_yr,
+            }, headers=sa_hdr)).status_code == 200
 
             v5_final = (await client.get(f"/api/vacancies/{v5_id}", headers=rec_hdr)).json()
             assert v5_final["status"]["value"] == "Открыта"
