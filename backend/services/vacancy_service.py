@@ -409,9 +409,13 @@ class VacancyService:
                 )
 
         if current_user and current_user.role == UserRole.RECRUITER:
+            from services.data_quality_service import RECRUITER_CANDIDATE_FIELDS
             vacancy_data["recruiter_id"] = current_user.id
             vacancy_data["open_date"] = date.today()
             vacancy_data.pop("status_changed_at", None)
+            # Рекрутер добавляет кандидатов только через отчёт — при создании вакансии поля кандидата не принимаются
+            for cand_field in RECRUITER_CANDIDATE_FIELDS:
+                vacancy_data.pop(cand_field, None)
             # Preserve co_recruiter_id so recruiter can assign a co-recruiter
         elif not vacancy_data.get("open_date"):
             vacancy_data["open_date"] = date.today()

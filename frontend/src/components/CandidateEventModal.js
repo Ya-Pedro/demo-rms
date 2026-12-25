@@ -772,7 +772,7 @@ const CandidateEventModal = ({
           }
           executeSave(confirmClose.values, adj);
         }}
-        width={780}
+        width={820}
         destroyOnClose
       >
         {confirmClose && (() => {
@@ -861,15 +861,15 @@ const CandidateEventModal = ({
                 >
                   <div
                     style={{
-                      padding: '12px 16px',
+                      padding: '14px 16px',
                       background: token.colorFillQuaternary,
                       borderBottom: `1px solid ${token.colorBorderSecondary}`,
                     }}
                   >
-                    <div style={{ fontSize: 13, fontWeight: 600, color: token.colorText, lineHeight: 1.4 }}>
+                    <div style={{ fontSize: 15, fontWeight: 600, color: token.colorText, lineHeight: 1.4 }}>
                       Выравнивание воронки
                     </div>
-                    <div style={{ fontSize: 12, color: token.colorTextSecondary, marginTop: 2, lineHeight: 1.45 }}>
+                    <div style={{ fontSize: 13.5, color: token.colorTextSecondary, marginTop: 4, lineHeight: 1.5 }}>
                       {funnel.is_zero_funnel
                         ? 'В отчётах сейчас пусто — при закрытии добавится минимум по 1, при необходимости укажите реальный итог'
                         : 'Недостающая разница добавится в отчёт текущей недели — при необходимости скорректируйте итог'}
@@ -880,18 +880,19 @@ const CandidateEventModal = ({
                     <div
                       style={{
                         display: 'grid',
-                        gridTemplateColumns: 'minmax(160px, 1fr) 72px 116px 96px',
-                        gap: 20,
+                        gridTemplateColumns: 'minmax(160px, 1fr) 64px 24px 116px 96px',
+                        gap: 12,
                         alignItems: 'center',
                         padding: '8px 0',
                         borderBottom: `1px solid ${token.colorBorderSecondary}`,
-                        fontSize: 12,
+                        fontSize: 12.5,
                         fontWeight: 500,
                         color: token.colorTextTertiary,
                       }}
                     >
                       <div>Этап воронки</div>
                       <div style={{ textAlign: 'right' }}>Было</div>
+                      <div style={{ textAlign: 'center', color: token.colorTextQuaternary }}>→</div>
                       <div>Станет</div>
                       <div style={{ textAlign: 'right' }}>В отчёт</div>
                     </div>
@@ -902,19 +903,29 @@ const CandidateEventModal = ({
                         data-testid={`close-funnel-row-${row.key}`}
                         style={{
                           display: 'grid',
-                          gridTemplateColumns: 'minmax(160px, 1fr) 72px 116px 96px',
-                          gap: 20,
+                          gridTemplateColumns: 'minmax(160px, 1fr) 64px 24px 116px 96px',
+                          gap: 12,
                           alignItems: 'center',
                           padding: '10px 0',
                           borderBottom: idx < funnelRows.length - 1 ? `1px solid ${token.colorBorderSecondary}` : 'none',
                           fontVariantNumeric: 'tabular-nums',
                         }}
                       >
-                        <div style={{ fontSize: 13, color: token.colorText }}>
+                        <div style={{ fontSize: 13.5, color: token.colorText }}>
                           {row.label}
                         </div>
-                        <div style={{ fontSize: 13, color: token.colorTextSecondary, textAlign: 'right' }}>
+                        <div style={{ fontSize: 13.5, color: token.colorTextSecondary, textAlign: 'right' }}>
                           {row.cur}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 14,
+                            color: row.delta > 0 ? token.colorPrimary : token.colorTextQuaternary,
+                            textAlign: 'center',
+                            userSelect: 'none',
+                          }}
+                        >
+                          →
                         </div>
                         <div>
                           <InputNumber
@@ -930,7 +941,7 @@ const CandidateEventModal = ({
                         </div>
                         <div
                           style={{
-                            fontSize: 13,
+                            fontSize: 13.5,
                             fontWeight: row.delta > 0 ? 600 : 400,
                             color: row.delta > 0 ? token.colorPrimary : token.colorTextQuaternary,
                             textAlign: 'right',

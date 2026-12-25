@@ -399,6 +399,35 @@ async def test_data_quality_admin_parity_and_recruiter_loyal_closed_editing():
             assert r_open_cand.json()["candidate_name"] is None
             assert r_open_cand.json()["salary_gross"] is None
 
+            # Create vacancy: recruiter CANNOT sneak candidate fields into POST /api/vacancies!
+            r_cr_rec = await client.post(
+                "/api/vacancies",
+                json={
+                    "position_name": "Created By Recruiter",
+                    "status_id": dicts["st_open"].id,
+                    "candidate_name": "Обход создания",
+                    "candidate_company": "ООО Тест",
+                    "salary_gross": 220000,
+                },
+                headers={"Authorization": f"Bearer {tokens['rec_a']}"},
+            )
+            assert r_cr_rec.status_code == 201
+            assert r_cr_rec.json()["candidate_name"] is None
+            assert r_cr_rec.json()["candidate_company"] is None
+            assert r_cr_rec.json()["salary_gross"] is None
+
+            # Closed vacancy: recruiter CANNOT create or edit candidate events via /api/events/candidates!
+            assert (await client.post(
+                "/api/events/candidates",
+                json={"vacancy_id": v_a_id, "candidate_name": "Лишний", "stage": "Оффер"},
+                headers={"Authorization": f"Bearer {tokens['rec_a']}"},
+            )).status_code == 403
+            assert (await client.patch(
+                f"/api/events/candidates/{ev_a_id}",
+                json={"candidate_name": "Подмена"},
+                headers={"Authorization": f"Bearer {tokens['rec_a']}"},
+            )).status_code == 403
+
             # 5) ADMIN has full parity with SUPERADMIN in Data Quality (can see & fix close_date via from_data_quality=True!)
             r_dq_adm = await client.get(
                 "/api/dashboards/data-quality",
@@ -415,6 +444,13 @@ async def test_data_quality_admin_parity_and_recruiter_loyal_closed_editing():
             )
             assert r_adm_fix.status_code == 200
             assert r_adm_fix.json()["close_date"] == "2026-09-10"
+
+            # Admin CAN still edit candidate event on a closed vacancy if needed
+            assert (await client.patch(
+                f"/api/events/candidates/{ev_a_id}",
+                json={"comment": "Админская правка"},
+                headers={"Authorization": f"Bearer {tokens['adm']}"},
+            )).status_code == 200
     finally:
         app.dependency_overrides.clear()
         await engine.dispose()

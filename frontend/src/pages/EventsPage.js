@@ -942,7 +942,8 @@ const EventsPage = () => {
       render: (_, r) => {
         const vacOpt = (options.vacancies || []).find((v) => v.id === r.vacancy_id);
         const vacBlocked = vacOpt?.status_name === 'Hold' || vacOpt?.status_name === 'Отмена';
-        const canEditRow = !vacBlocked && (isAdmin || vacOpt?.writable !== false);
+        // Для рекрутера единая точка входа по кандидатам — только через «Отчёт → Добавить / редактировать кандидата»
+        const canEditRow = !vacBlocked && isAdmin;
         return (
           <Space size={2}>
             {r.vacancy_id && (

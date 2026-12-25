@@ -1857,6 +1857,11 @@ class CandidateEventService:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Нельзя добавлять кандидата для вакансии в статусе «{vac_status_val}»",
             )
+        if current_user.role == UserRole.RECRUITER and vac_status_val == "Закрыта":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Нельзя добавлять кандидата для закрытой вакансии",
+            )
 
         if current_user.role == UserRole.RECRUITER:
             # Рекрутер не может назначать другого ответственного или доп. рекрутера на событие
@@ -2126,6 +2131,11 @@ class CandidateEventService:
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=f"Нельзя редактировать кандидата для вакансии в статусе «{old_vac_status_val}»",
                 )
+            if current_user.role == UserRole.RECRUITER and old_vac_status_val == "Закрыта":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Нельзя редактировать кандидата для закрытой вакансии",
+                )
         transferred = target_vacancy_id is not None and target_vacancy_id != old_vacancy_id
         new_vacancy = old_vacancy
         if transferred:
@@ -2141,6 +2151,11 @@ class CandidateEventService:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=f"Нельзя перенести кандидата в вакансию со статусом «{new_vac_status_val}»",
+                )
+            if current_user.role == UserRole.RECRUITER and new_vac_status_val == "Закрыта":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Нельзя перенести кандидата в закрытую вакансию",
                 )
 
         if "candidate_name" in update_data:

@@ -202,14 +202,86 @@ const normalizeFieldVal = (key, val) => {
   return val;
 };
 
-const getStatusTagColor = (statusLabel) => {
-  if (!statusLabel || statusLabel === 'Не указан') return 'default';
-  if (statusLabel === 'Hold') return 'orange';
-  if (statusLabel === 'Отмена') return 'error';
-  if (statusLabel === 'Закрыта') return 'success';
-  if (statusLabel === 'Открыта') return 'default';
-  return getStageTagColor(statusLabel);
+// Единая цветовая палитра статусов вакансий (синхронизирована с вкладкой «Вакансии» / App.css --row-*)
+const VACANCY_STATUS_TONE_KEY = {
+  'Открыта':                  'open',
+  'Преоффер':                 'beige',
+  'Согласование фин условий': 'beige',
+  'Проверка СБ':              'beige',
+  'Проверка сб':              'beige',
+  'Оффер':                    'lgreen',
+  'Оффер принят':             'lgreen',
+  'Подготовка документов':    'lgreen',
+  'Выход':                    'lgreen',
+  'Закрыта':                  'green',
+  'Hold':                     'blue',
+  'Отмена':                   'red',
 };
+
+const getVacancyStatusTagStyle = (statusLabel, isDarkMode) => {
+  const tone = VACANCY_STATUS_TONE_KEY[statusLabel];
+  switch (tone) {
+    case 'open':
+      return {
+        background: 'var(--row-open)',
+        color: 'var(--text-color)',
+        border: '1px solid var(--border-color)',
+      };
+    case 'beige':
+      return {
+        background: 'var(--row-beige)',
+        color: isDarkMode ? '#f3d5a5' : '#7c5319',
+        border: `1px solid ${isDarkMode ? '#4a3d2b' : '#e6cfa8'}`,
+      };
+    case 'lgreen':
+      return {
+        background: 'var(--row-lgreen)',
+        color: isDarkMode ? '#a5d6a7' : '#2e6b34',
+        border: `1px solid ${isDarkMode ? '#2c4732' : '#c5e1c7'}`,
+      };
+    case 'green':
+      return {
+        background: 'var(--row-green)',
+        color: isDarkMode ? '#81c784' : '#1b5e20',
+        border: `1px solid ${isDarkMode ? '#2e5938' : '#81c784'}`,
+      };
+    case 'blue':
+      return {
+        background: 'var(--row-blue)',
+        color: isDarkMode ? '#90caf9' : '#1565c0',
+        border: `1px solid ${isDarkMode ? '#2b405c' : '#90caf9'}`,
+      };
+    case 'red':
+      return {
+        background: 'var(--row-red)',
+        color: isDarkMode ? '#ef9a9a' : '#b71c1c',
+        border: `1px solid ${isDarkMode ? '#592a2c' : '#ef9a9a'}`,
+      };
+    default:
+      return {
+        background: 'var(--table-header-bg)',
+        color: 'var(--text-secondary)',
+        border: '1px solid var(--border-color)',
+      };
+  }
+};
+
+function VacancyStatusTag({ status, fontSize = 12, style }) {
+  const { isDarkMode } = useContext(ThemeContext);
+  return (
+    <Tag
+      style={{
+        margin: 0,
+        fontSize,
+        fontWeight: 500,
+        ...getVacancyStatusTagStyle(status, isDarkMode),
+        ...style,
+      }}
+    >
+      {status}
+    </Tag>
+  );
+}
 
 const formatWeekLabel = (year, week) => {
   try {
@@ -268,7 +340,6 @@ function NativeVacancyEditDrawer({
   const [saving, setSaving] = useState(false);
   const [vacancy, setVacancy] = useState(null);
   const [events, setEvents] = useState([]);
-  const [candModal, setCandModal] = useState({ open: false, initialEvent: null });
 
   const initialSnapshotRef = useRef({});
   const [initialSnapshot, setInitialSnapshot] = useState({});
@@ -823,19 +894,8 @@ function NativeVacancyEditDrawer({
 
               {!hasEditableCandidateFields && !readOnlyFinalistSummary.hasAny ? (
                 <div className="vd-finalist-empty" data-testid="dq-finalist-readonly-empty">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <span style={{ fontWeight: 600, color: 'var(--text-color)' }}>Финалист</span>
-                    <span>Не назначен</span>
-                  </div>
-                  {(isAdminOrSuper || !isVacancyTerminalOrHold) && (
-                    <Button
-                      size="small"
-                      icon={<PlusOutlined style={{ fontSize: 11 }} />}
-                      onClick={() => setCandModal({ open: true, initialEvent: null })}
-                    >
-                      Добавить кандидата
-                    </Button>
-                  )}
+                  <span style={{ fontWeight: 600, color: 'var(--text-color)' }}>Финалист</span>
+                  <span>Не назначен</span>
                 </div>
               ) : (
               <div className="vd-finalist-card" data-testid={hasEditableCandidateFields ? 'dq-finalist-editable' : 'dq-finalist-readonly'}>
@@ -845,20 +905,9 @@ function NativeVacancyEditDrawer({
                       {hasEditableCandidateFields ? 'Финалист и данные кандидата' : 'Финалист'}
                     </span>
                     {selectedStatusLabel && (
-                      <Tag color={getStatusTagColor(selectedStatusLabel)} style={{ margin: 0, border: 'none', fontSize: 11.5 }}>
-                        {selectedStatusLabel}
-                      </Tag>
+                      <VacancyStatusTag status={selectedStatusLabel} fontSize={11.5} />
                     )}
                   </div>
-                  {(isAdminOrSuper || !isVacancyTerminalOrHold) && (
-                    <Button
-                      size="small"
-                      icon={<PlusOutlined style={{ fontSize: 11 }} />}
-                      onClick={() => setCandModal({ open: true, initialEvent: null })}
-                    >
-                      Добавить кандидата
-                    </Button>
-                  )}
                 </div>
 
                 {hasEditableCandidateFields ? (
@@ -949,21 +998,11 @@ function NativeVacancyEditDrawer({
                         ]
                           .filter(Boolean)
                           .join(' · ');
-                        const canOpenEv = isAdminOrSuper || !isVacancyTerminalOrHold;
                         return (
                           <div
                             key={ev.id}
-                            role={canOpenEv ? 'button' : undefined}
-                            tabIndex={canOpenEv ? 0 : undefined}
                             className="vd-other-candidate-item"
-                            style={{ cursor: canOpenEv ? 'pointer' : 'default' }}
-                            onClick={() => canOpenEv && setCandModal({ open: true, initialEvent: ev })}
-                            onKeyDown={(e) => {
-                              if (canOpenEv && (e.key === 'Enter' || e.key === ' ')) {
-                                e.preventDefault();
-                                setCandModal({ open: true, initialEvent: ev });
-                              }
-                            }}
+                            style={{ cursor: 'default' }}
                           >
                             <div style={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: '2px 8px', minWidth: 0 }}>
                               <span style={{ fontWeight: 500, color: 'var(--text-color)' }}>
@@ -971,12 +1010,9 @@ function NativeVacancyEditDrawer({
                               </span>
                               {meta && <span className="vd-other-candidate-meta">{meta}</span>}
                             </div>
-                            <Space size={6} style={{ flexShrink: 0 }}>
-                              <Tag color={getStageTagColor(ev.stage)} style={{ margin: 0, border: 'none', fontSize: 11 }}>
-                                {ev.stage}
-                              </Tag>
-                              {canOpenEv && <EditOutlined style={{ fontSize: 12, color: token.colorTextTertiary }} />}
-                            </Space>
+                            <Tag color={getStageTagColor(ev.stage)} style={{ margin: 0, border: 'none', fontSize: 11, flexShrink: 0 }}>
+                              {ev.stage}
+                            </Tag>
                           </div>
                         );
                       })}
@@ -989,24 +1025,6 @@ function NativeVacancyEditDrawer({
           </Spin>
         )}
       </Drawer>
-
-      <CandidateEventModal
-        open={candModal.open}
-        onCancel={() => setCandModal({ open: false, initialEvent: null })}
-        onSaved={async () => {
-          setCandModal({ open: false, initialEvent: null });
-          if (vacancy?.id) await loadVacancy(vacancy.id);
-          onDataChanged?.();
-        }}
-        initialEvent={candModal.initialEvent}
-        presetVacancy={vacancy}
-        recruitersOptions={users}
-        sourcesOptions={dicts.source || []}
-        internalTransferOptions={dicts.internal_transfer || []}
-        rejectionReasonsOptions={(dicts.offer_rejection_reason || []).map((d) => d.value)}
-        finalistRejectionReasonsOptions={(dicts.finalist_rejection_reason || []).map((d) => d.value)}
-        currentUser={currentUser}
-      />
     </>
   );
 }
@@ -1028,6 +1046,8 @@ function NativeReportEditModal({
   const { token } = theme.useToken();
   const [form] = Form.useForm();
   const currentUser = useMemo(() => tokenStorage.getUser(), []);
+  const isRecruiter = currentUser?.role === 'recruiter';
+  const isAdminOrSuper = currentUser?.role === 'admin' || currentUser?.role === 'superadmin';
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -1037,7 +1057,24 @@ function NativeReportEditModal({
   const [selectedReportId, setSelectedReportId] = useState(null);
   const [candModal, setCandModal] = useState({ open: false, initialEvent: null });
 
-  const weekOptions = useMemo(() => buildWeekOptionsForVacancy(reports), [reports]);
+  const weekOptions = useMemo(() => {
+    if (isRecruiter) {
+      const curD = dayjs();
+      const prevD = curD.subtract(1, 'week');
+      const allowed = [
+        { year: curD.isoWeekYear(), week: curD.isoWeek() },
+        { year: prevD.isoWeekYear(), week: prevD.isoWeek() },
+      ];
+      return allowed.map(({ year, week }) => {
+        const hasRep = (reports || []).some((r) => r.year === year && r.week_number === week);
+        return {
+          value: `${year}-${week}`,
+          label: `${formatWeekLabel(year, week)}${hasRep ? ' · есть отчёт' : ''}`,
+        };
+      });
+    }
+    return buildWeekOptionsForVacancy(reports);
+  }, [reports, isRecruiter]);
 
   const applyPeriodToForm = useCallback(
     (periodKey, repList) => {
@@ -1093,7 +1130,9 @@ function NativeReportEditModal({
 
         let initialKey = keepPeriodKey;
         if (!initialKey) {
-          if (repItems.length > 0) {
+          if (isRecruiter) {
+            initialKey = `${dayjs().isoWeekYear()}-${dayjs().isoWeek()}`;
+          } else if (repItems.length > 0) {
             const sorted = [...repItems].sort((a, b) => (b.year - a.year) || (b.week_number - a.week_number));
             const validOffReasons = new Set(
               (offerRejDictRef.current || []).map((d) => String(d.value || '').trim().toLowerCase())
@@ -1117,7 +1156,7 @@ function NativeReportEditModal({
         setLoading(false);
       }
     },
-    [applyPeriodToForm]
+    [applyPeriodToForm, isRecruiter]
   );
 
   useEffect(() => {
@@ -1136,9 +1175,13 @@ function NativeReportEditModal({
         candidates_agreed: Number(vals.candidates_agreed) || 0,
         interviews_conducted: Number(vals.interviews_conducted) || 0,
         interviews_planned: Number(vals.interviews_planned) || 0,
-        offer_made: Number(vals.offer_made) || 0,
-        offer_accepted: Number(vals.offer_accepted) || 0,
-        offer_rejection_reason: vals.offer_rejection_reason || null,
+        ...(isAdminOrSuper
+          ? {
+              offer_made: Number(vals.offer_made) || 0,
+              offer_accepted: Number(vals.offer_accepted) || 0,
+              offer_rejection_reason: vals.offer_rejection_reason || null,
+            }
+          : {}),
       };
       if (selectedReportId) {
         await api.patch(`/reports/${selectedReportId}`, body);
@@ -1163,12 +1206,21 @@ function NativeReportEditModal({
   };
 
   const vacStatus = vacancy?.status?.value || null;
-  const isBlockedStatus = vacStatus === 'Hold' || vacStatus === 'Отмена';
+  const isBlockedStatus = vacStatus === 'Hold' || vacStatus === 'Отмена' || (isRecruiter && vacStatus === 'Закрыта');
+  const canEditCandidatesInReport = !isBlockedStatus;
+  const watchedPeriod = Form.useWatch('week_period', form);
+  const selectedReportWeekObj = useMemo(() => {
+    if (!watchedPeriod) return null;
+    const [yr, wk] = String(watchedPeriod).split('-').map(Number);
+    return yr && wk ? { week: wk, year: yr } : null;
+  }, [watchedPeriod]);
+
   const showOfferReasonField = useMemo(() => {
+    if (!isAdminOrSuper) return false;
     if ((vacancyIssues || []).some((i) => i.checkKey === 'offer_rejection_invalid')) return true;
     const cur = reports.find((r) => r.id === selectedReportId);
     return Boolean(cur?.offer_rejection_reason);
-  }, [vacancyIssues, reports, selectedReportId]);
+  }, [isAdminOrSuper, vacancyIssues, reports, selectedReportId]);
 
   const offerReasonOpts = (dicts.offer_rejection_reason || []).map((d) => ({ value: d.value, label: d.value }));
   const vacMeta = [
@@ -1236,9 +1288,7 @@ function NativeReportEditModal({
                     {vacancy.position_name}
                   </div>
                   {vacStatus && (
-                    <Tag color={getStatusTagColor(vacStatus)} style={{ margin: 0, border: 'none', fontSize: 11, flexShrink: 0 }}>
-                      {vacStatus}
-                    </Tag>
+                    <VacancyStatusTag status={vacStatus} fontSize={11} style={{ flexShrink: 0 }} />
                   )}
                 </div>
                 {vacMeta && (
@@ -1342,10 +1392,10 @@ function NativeReportEditModal({
                       <InputNumber min={0} disabled={isBlockedStatus} style={{ width: '100%' }} />
                     </Form.Item>
                     <Form.Item name="offer_made" label={<span style={{ fontSize: 13 }}>Оффер сделан</span>} style={{ marginBottom: 0 }}>
-                      <InputNumber min={0} disabled={isBlockedStatus} style={{ width: '100%' }} />
+                      <InputNumber min={0} disabled={!isAdminOrSuper || isBlockedStatus} style={{ width: '100%' }} />
                     </Form.Item>
                     <Form.Item name="offer_accepted" label={<span style={{ fontSize: 13 }}>Оффер принят</span>} style={{ marginBottom: 0 }}>
-                      <InputNumber min={0} disabled={isBlockedStatus} style={{ width: '100%' }} />
+                      <InputNumber min={0} disabled={!isAdminOrSuper || isBlockedStatus} style={{ width: '100%' }} />
                     </Form.Item>
                   </div>
 
@@ -1394,14 +1444,16 @@ function NativeReportEditModal({
                         {events.length}
                       </span>
                     </div>
-                    <Button
-                      size="small"
-                      icon={<PlusOutlined style={{ fontSize: 12 }} />}
-                      style={{ fontSize: 13, fontWeight: 500, height: 28, padding: '0 10px' }}
-                      onClick={() => setCandModal({ open: true, initialEvent: null })}
-                    >
-                      Добавить кандидата
-                    </Button>
+                    {canEditCandidatesInReport && (
+                      <Button
+                        size="small"
+                        icon={<PlusOutlined style={{ fontSize: 12 }} />}
+                        style={{ fontSize: 13, fontWeight: 500, height: 28, padding: '0 10px' }}
+                        onClick={() => setCandModal({ open: true, initialEvent: null })}
+                      >
+                        Добавить кандидата
+                      </Button>
+                    )}
                   </div>
 
                   {events.length > 0 && (
@@ -1409,11 +1461,11 @@ function NativeReportEditModal({
                       {events.map((ev) => (
                         <div
                           key={ev.id}
-                          role="button"
-                          tabIndex={0}
-                          onClick={() => setCandModal({ open: true, initialEvent: ev })}
+                          role={canEditCandidatesInReport ? 'button' : undefined}
+                          tabIndex={canEditCandidatesInReport ? 0 : undefined}
+                          onClick={() => canEditCandidatesInReport && setCandModal({ open: true, initialEvent: ev })}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
+                            if (canEditCandidatesInReport && (e.key === 'Enter' || e.key === ' ')) {
                               e.preventDefault();
                               setCandModal({ open: true, initialEvent: ev });
                             }
@@ -1427,7 +1479,7 @@ function NativeReportEditModal({
                             borderRadius: 6,
                             background: token.colorBgContainer,
                             border: `1px solid ${token.colorBorderSecondary}`,
-                            cursor: 'pointer',
+                            cursor: canEditCandidatesInReport ? 'pointer' : 'default',
                           }}
                         >
                           <div style={{ minWidth: 0, flex: 1 }}>
@@ -1444,7 +1496,7 @@ function NativeReportEditModal({
                             <Tag color={getStageTagColor(ev.stage)} style={{ margin: 0, border: 'none', fontSize: 11, lineHeight: '19px' }}>
                               {ev.stage}
                             </Tag>
-                            <EditOutlined style={{ fontSize: 12, color: token.colorTextTertiary }} />
+                            {canEditCandidatesInReport && <EditOutlined style={{ fontSize: 12, color: token.colorTextTertiary }} />}
                           </Space>
                         </div>
                       ))}
@@ -1473,6 +1525,8 @@ function NativeReportEditModal({
         internalTransferOptions={dicts.internal_transfer || []}
         rejectionReasonsOptions={(dicts.offer_rejection_reason || []).map((d) => d.value)}
         finalistRejectionReasonsOptions={(dicts.finalist_rejection_reason || []).map((d) => d.value)}
+        reportWeek={selectedReportWeekObj}
+        fromReport
         currentUser={currentUser}
       />
     </>
@@ -1852,9 +1906,7 @@ const DataQualityTab = React.memo(function DataQualityTab({ filterQueryString, i
         sortOrder: sortState.field === 'status' ? sortState.order : null,
         sorter: (a, b) => String(a.status || '').localeCompare(String(b.status || ''), 'ru'),
         render: (val) => (
-          <Tag color={getStatusTagColor(val)} style={{ margin: 0, border: 'none', fontSize: 12 }}>
-            {val}
-          </Tag>
+          <VacancyStatusTag status={val} fontSize={12} />
         ),
       },
       {
